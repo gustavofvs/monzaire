@@ -118,6 +118,11 @@ pub struct Vehicle {
     /// −1 reverse, 0 neutral, 1… forward
     pub gear: i32,
     pub auto_shift: bool,
+    /// Driver aids: traction control and anti-lock brakes
+    pub traction_control: bool,
+    pub abs: bool,
+    tc_cut: f64,
+    abs_release: [f64; 4],
     engine_omega: f64,
     clutch_locked: bool,
     shift_timer: f64,
@@ -197,6 +202,10 @@ impl Vehicle {
             wheels,
             gear: 1,
             auto_shift: true,
+            traction_control: true,
+            abs: true,
+            tc_cut: 0.0,
+            abs_release: [0.0; 4],
             engine_omega: 0.0,
             clutch_locked: false,
             shift_timer: 0.0,
@@ -282,6 +291,13 @@ impl Vehicle {
         self.cfg.drivetrain.gear_ratios.len() as i32
     }
 
+    /// Engine speed the car's road speed turns it at in `gear` (rpm): a spinning or locked tyre does not move it
+    fn road_rpm(&self, gear: i32) -> f64 {
+        let speed = self.velocity.dot(self.forward()).max(0.0);
+        let r = 0.5 * (self.wheels[2].rolling_radius + self.wheels[3].rolling_radius);
+        speed / r.max(0.2) * self.total_ratio(gear) * RPM_PER_RADS
+    }
+
     pub fn rpm(&self) -> f64 {
         self.engine_omega * RPM_PER_RADS
     }
@@ -351,11 +367,12 @@ impl Vehicle {
         if !self.auto_shift || self.shift_timer > 0.0 || self.gear <= 0 {
             return;
         }
-        let rpm = self.rpm();
+        // From the road speed, not the engine's or a wheel's: a slipping clutch or a spinning tyre does not change gear
+        let road = self.road_rpm(self.gear);
         let d = &self.cfg.drivetrain;
-        if self.clutch_locked && rpm > d.auto_upshift_rpm && (self.gear as usize) < d.gear_ratios.len() {
+        if road > d.auto_upshift_rpm - 250.0 && (self.gear as usize) < d.gear_ratios.len() {
             self.request_shift(self.gear + 1);
-        } else if self.gear > 1 && rpm < d.auto_downshift_rpm {
+        } else if self.gear > 1 && road < d.auto_downshift_rpm {
             self.request_shift(self.gear - 1);
         }
     }
@@ -577,7 +594,13 @@ impl Vehicle {
             self.limiter_timer = e.limiter_cut_s;
         }
         let cut = shifting || self.limiter_timer > 0.0;
-        let t_ice = if cut { 0.0 } else { e.torque_curve.evaluate(rpm) * (1.0 + self.boost) * inp.throttle };
+        // Traction control: trims the drive while a rear tyre slips past its peak
+        let peak = self.tyres[1].spec.peak_slip_ratio;
+        let slip = self.wheels[2].slip_ratio.max(self.wheels[3].slip_ratio);
+        let tc_target = if self.traction_control { ((slip - 1.2 * peak) / (1.5 * peak)).clamp(0.0, 0.95) } else { 0.0 };
+        self.tc_cut += (tc_target - self.tc_cut) * (h / if tc_target > self.tc_cut { 0.01 } else { 0.06 }).min(1.0);
+        let drive = inp.throttle * (1.0 - self.tc_cut);
+        let t_ice = if cut { 0.0 } else { e.torque_curve.evaluate(rpm) * (1.0 + self.boost) * drive };
         let t_coast = e.coast_curve.evaluate(rpm) * (1.0 - inp.throttle);
 
         // MGU-K deploy: up to its power on the pedal, tapered off at the top of the speed range, while the store lasts
@@ -585,7 +608,7 @@ impl Vehicle {
         self.ers_power_w = 0.0;
         if !cut && self.gear > 0 && inp.throttle > 0.05 && self.ers_soc_j > 0.0 {
             let taper = ((ers.taper_to_kmh - speed_kmh) / (ers.taper_to_kmh - ers.taper_from_kmh)).clamp(0.0, 1.0);
-            let p_max = ers.max_power_w * taper * inp.throttle;
+            let p_max = ers.max_power_w * taper * drive;
             t_k = ers.kinetic_torque.evaluate(rpm).min(p_max / self.engine_omega.max(1.0));
             self.ers_power_w = t_k * self.engine_omega;
             self.ers_soc_j = (self.ers_soc_j - self.ers_power_w * h).max(0.0);
@@ -609,7 +632,8 @@ impl Vehicle {
                 if w_eq < idle * 0.95 {
                     self.clutch_locked = false;
                 }
-            } else if w_eq >= launch_target.max(idle) {
+            } else if w_eq >= idle {
+                // The auto-clutch bites as soon as the wheels can hold the engine above its anti-stall speed
                 self.clutch_locked = true;
             }
             if self.clutch_locked {
@@ -651,10 +675,15 @@ impl Vehicle {
         }
 
         // Brakes: torque that can stop the wheel but never turn it backwards
-        let b = &self.cfg.brakes;
+        let b = self.cfg.brakes.clone();
         for i in 0..4 {
             let front = i < 2;
-            let mut tb = inp.brake * b.max_torque_nm * if front { b.front_bias } else { 1.0 - b.front_bias };
+            // ABS: releases a wheel whose slip passes the tyre's peak under braking
+            let peak = self.tyres[if front { 0 } else { 1 }].spec.peak_slip_ratio;
+            let lock = -self.wheels[i].slip_ratio;
+            let target = if self.abs && inp.brake > 0.0 { ((lock - 1.3 * peak) / peak).clamp(0.0, 0.9) } else { 0.0 };
+            self.abs_release[i] += (target - self.abs_release[i]) * (h / if target > self.abs_release[i] { 0.005 } else { 0.03 }).min(1.0);
+            let mut tb = inp.brake * (1.0 - self.abs_release[i]) * b.max_torque_nm * if front { b.front_bias } else { 1.0 - b.front_bias };
             if !front {
                 tb += 0.5 * harvest_t;
             }
