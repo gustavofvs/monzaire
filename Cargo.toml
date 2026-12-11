@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["crates/monzaire_physics"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+# Fast enough to drive in debug builds, while our own code stays debuggable
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

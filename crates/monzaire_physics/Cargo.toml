@@ -1,0 +1,9 @@
+[package]
+name = "monzaire_physics"
+description = "Monzaire's vehicle model: a 500 Hz rigid body on Pacejka tyres, translated from LibreCorsa (MIT)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+glam = "0.30"
