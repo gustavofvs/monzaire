@@ -72,8 +72,44 @@ const EFFECT_DURATION_MS = 90;
 /** Magnitude change that counts as a new effect while the previous one is still running */
 const MAGNITUDE_EPS = 0.03;
 const KERB_PULSE_HZ = 12;
-/** Whether the kerb pulse is in its on half at `timeS` */
-export const kerbPulseOn = (timeS: number) => (timeS * KERB_PULSE_HZ) % 1 < 0.5;
+/** A pad's motors follow pulses up to about this rate (Hz): faster kerb hits pulse at it */
+const KERB_PULSE_MAX_HZ = 15;
+/** The kerb pulse's rate: `hitHz`, the rate the tyres are being hit (`kerbHitHz`), up to KERB_PULSE_MAX_HZ, or KERB_PULSE_HZ without it */
+const kerbPulseHz = (hitHz: number) => (hitHz > 0 ? Math.min(KERB_PULSE_MAX_HZ, hitHz) : KERB_PULSE_HZ);
+/**
+ * Whether the kerb pulse is in its on half at `timeS`, for a call with no state carried between frames. A frame loop
+ * reads `RumbleMixState.kerbPhase` instead: the rate follows the car's speed, and `timeS · hz` would jump at every
+ * change of it
+ */
+export const kerbPulseOn = (timeS: number, hitHz = 0) => (timeS * kerbPulseHz(hitHz)) % 1 < 0.5;
+
+/**
+ * How hard a kerb hits the car's left and right tyres, 0..1: combines the physics' vertical load hits
+ * (`wheelKerbHit`, which peak on deep slotted/block kerbs) with surface-table kerb contact (`wheelSurfaces` /
+ * `onKerbLeft` / `onKerbRight`, so painted and 2 mm serrated kerbs whose load delta sits below the physics spike
+ * threshold are still clearly felt once rolling).
+ */
+export function kerbSides(t: CarTelemetry): [number, number] {
+  const h = t.wheelKerbHit;
+  const s = t.wheelSurfaces;
+  const fl = s ? s[0] === "kerb" : false;
+  const fr = s ? s[1] === "kerb" : false;
+  const rl = s ? s[2] === "kerb" : false;
+  const rr = s ? s[3] === "kerb" : false;
+  const leftSurface = fl || rl || t.onKerbLeft;
+  const rightSurface = fr || rr || t.onKerbRight;
+  if (!h) return [leftSurface ? 1 : 0, rightSurface ? 1 : 0];
+  const speedScale = smoothstep(5, 25, t.speedKmh);
+  const leftFloor = leftSurface ? (fl && rl ? 0.8 : 0.65) * speedScale : 0;
+  const rightFloor = rightSurface ? (fr && rr ? 0.8 : 0.65) * speedScale : 0;
+  return [
+    Math.min(1, Math.max(h[0] ?? 0, h[2] ?? 0, leftFloor)),
+    Math.min(1, Math.max(h[1] ?? 0, h[3] ?? 0, rightFloor)),
+  ];
+}
+
+/** The rate the tyres are being hit (Hz, the busier side), 0 without it */
+export const kerbHitRateHz = (t: CarTelemetry): number => (t.kerbHitHz ? Math.max(t.kerbHitHz[0], t.kerbHitHz[1]) : 0);
 const ABS_PULSE_HZ = 20;
 const TC_PULSE_HZ = 25;
 
@@ -136,10 +172,12 @@ export interface RumbleMixState {
   weightN: number;
   /** The last car-to-car contact felt (`CarTelemetry.carContact.seq`) */
   contactSeq: number;
+  /** Where the kerb pulse is in its cycle, 0..1 (on in the first half), moved on each frame at the pulse's rate */
+  kerbPhase: number;
 }
 
 export function createRumbleMixState(): RumbleMixState {
-  return { lastTimeS: NaN, roughHold: [0, 0, 0, 0], impactEnvelope: 0, weightN: 0, contactSeq: 0 };
+  return { lastTimeS: NaN, roughHold: [0, 0, 0, 0], impactEnvelope: 0, weightN: 0, contactSeq: 0, kerbPhase: 0 };
 }
 
 /** Back to a fresh state (pause, toggle off, unmount) */
@@ -148,6 +186,7 @@ export function resetRumbleMixState(state: RumbleMixState): void {
   state.roughHold.fill(0);
   state.impactEnvelope = 0;
   state.weightN = 0;
+  state.kerbPhase = 0;
 }
 
 const finiteOr = (v: number | undefined, fallback: number) => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
@@ -247,18 +286,19 @@ export function layerRumble(acc: number, effect: number): number {
 
 /**
  * Which pulses are running and in which half of their cycle (a bitmask that changes on every pulse edge), and the
- * shortest running half-period (s; 0 with no pulse)
+ * shortest running half-period (s; 0 with no pulse). The kerb pulse is where `kerbPhase` has it, at the rate the motors
+ * play it
  */
-function pulseState(t: CarTelemetry, timeS: number, triggers: boolean): { key: number; halfS: number } {
+function pulseState(t: CarTelemetry, timeS: number, triggers: boolean, kerbPhase: number): { key: number; halfS: number } {
   let key = 0;
   let halfS = 0;
-  const add = (bit: number, hz: number) => {
+  const add = (bit: number, hz: number, phase = (timeS * hz) % 1) => {
     key |= 1 << (2 * bit);
-    if ((timeS * hz) % 1 < 0.5) key |= 1 << (2 * bit + 1);
+    if (phase < 0.5) key |= 1 << (2 * bit + 1);
     const h = 0.5 / hz;
     halfS = halfS === 0 ? h : Math.min(halfS, h);
   };
-  if (t.onKerbLeft || t.onKerbRight) add(0, KERB_PULSE_HZ);
+  if (t.onKerbLeft || t.onKerbRight || t.wheelSurfaces?.includes("kerb")) add(0, kerbPulseHz(kerbHitRateHz(t)), kerbPhase);
   if (triggers) {
     const minSlip = Math.min(...t.wheelSlipRatios);
     if (t.brake > 0.05 && (t.f12026?.absActive === true || (t.speedKmh > 30 && minSlip < -0.12))) add(1, ABS_PULSE_HZ);
@@ -319,10 +359,20 @@ export function hapticMagnitudes(
 
   const speedFactor = clamp01(t.speedKmh / 300);
 
-  // Weak motor: kerb strikes pulse on and off, front-tyre scrub near the limit, faint road texture
-  const onKerb = t.onKerbLeft || t.onKerbRight;
-  const kerbLevel = onKerb ? 0.55 + 0.35 * speedFactor : 0;
-  const kerb = kerbPulseOn(timeS) ? kerbLevel : 0;
+  // Weak motor: kerb strikes, as hard as the kerb hits the tyres and pulsing at the rate it does; front-tyre scrub near
+  // the limit, faint road texture
+  const [kerbL, kerbR] = kerbSides(t);
+  const kerbHit = Math.max(kerbL, kerbR);
+  const kerbLevel = kerbHit > 0 ? (0.55 + 0.35 * speedFactor) * kerbHit : 0;
+  // The pulse's phase moves on at its rate, so a change of rate (the car speeding up over the kerb) does not jump it
+  let kerbOn: boolean;
+  if (mix) {
+    mix.kerbPhase = (mix.kerbPhase + kerbPulseHz(kerbHitRateHz(t)) * decayDt) % 1;
+    kerbOn = mix.kerbPhase < 0.5;
+  } else {
+    kerbOn = kerbPulseOn(timeS, kerbHitRateHz(t));
+  }
+  const kerb = kerbOn ? kerbLevel : 0;
   const scrub = 0.4 * pastPeak(Math.max(t.tireSlipRatio[0], t.tireSlipRatio[1]));
   const texture = 0.04 * speedFactor;
   let weak = layerRumble(0, kerb);
@@ -565,7 +615,7 @@ export class GamepadHaptics {
       this.outputs.set(key, out);
 
       const useTriggers = wantTriggers && supportsTriggerRumble(actuator);
-      const pulse = pulseState(t, this.timeS, useTriggers);
+      const pulse = pulseState(t, this.timeS, useTriggers, this.mix.kerbPhase);
       // A pulse edge or a hit goes out when it happens: the gate below would otherwise alias 12-25 Hz pulses and
       // hold a hit back by up to a send interval
       const impact = this.mix.impactEnvelope;

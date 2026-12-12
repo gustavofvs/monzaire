@@ -14,6 +14,7 @@
  *
  * Wheel arrays are in the simulator's wheel order: FR, FL, RR, RL. Car frame: +X left, +Z forward (model axes).
  */
+import { text as t } from '@/lib/text';
 import { CLEAN_AIR_WAKE_STATE, type AeroWakeState } from './aero-wake';
 
 export type DamageLevel = 'off' | 'reduced' | 'full';
@@ -21,9 +22,9 @@ export type DamageLevel = 'off' | 'reduced' | 'full';
 export const DAMAGE_LEVELS: readonly DamageLevel[] = ['off', 'reduced', 'full'];
 
 export const DAMAGE_LEVEL_LABELS: Record<DamageLevel, string> = {
-  off: 'Off',
-  reduced: 'Reduced',
-  full: 'Full',
+  get off() { return t('game.damage.off'); },
+  get reduced() { return t('game.damage.reduced'); },
+  get full() { return t('game.damage.full'); },
 };
 
 /** What the damage costs the car; all 1 / 0 on an undamaged car */
@@ -70,6 +71,75 @@ export interface DamageReport {
 
 export type DamageZone = 'front' | 'rear' | 'left' | 'right';
 
+/** Which way bent front suspension pulls the car */
+export type SteeringPullDirection = 'left' | 'right';
+
+/** A wheel corner, in the damage's wheel order (FR, FL, RR, RL) */
+export type DamageWheelCorner = 'fr' | 'fl' | 'rr' | 'rl';
+
+export const DAMAGE_WHEEL_CORNERS: readonly DamageWheelCorner[] = ['fr', 'fl', 'rr', 'rl'];
+
+/** What a damage alert is about, the most urgent last (see `ALERT_PRIORITY`) */
+export type DamageAlertKind = 'terminal' | 'puncture' | 'steering' | 'suspension' | 'front' | 'rear' | 'side';
+
+/** Damage that changes how the car drives, newly taken: for the HUD's alert */
+export interface DamageAlertEvent {
+  kind: DamageAlertKind;
+  /** Crimson (the car is badly hurt) or amber */
+  severity: 'critical' | 'warn';
+  /** The wheel, for a puncture or one bent corner */
+  corner?: DamageWheelCorner;
+  /** Which way the car pulls, for steering damage */
+  pull?: SteeringPullDirection | null;
+  /** The car's overall damage (%) when it was taken */
+  overallPct: number;
+  /** Counts up with each alert, so the same words twice still show again */
+  seq: number;
+}
+
+/** The damage readout the alert compares (the HUD's damage status has this shape) */
+export interface DamageAlertSnapshot {
+  front: number;
+  rear: number;
+  left: number;
+  right: number;
+  suspension: readonly [number, number, number, number];
+  punctured: readonly [boolean, boolean, boolean, boolean];
+  overall: number;
+  terminal: boolean;
+  steerPull?: SteeringPullDirection | null;
+}
+
+/** What `detectDamageAlert` remembers between frames */
+export interface DamageAlertTrackerState {
+  /** Damage last seen; null while there is none */
+  prev: DamageAlertSnapshot | null;
+  /**
+   * The first look has been taken. The first damage a tracker sees is only remembered: a HUD mounted again with the
+   * damage already there (a layout switch mid-race) does not call it out a second time
+   */
+  seeded: boolean;
+  lastAlertAtMs: number;
+  lastAlertPriority: number;
+  seq: number;
+}
+
+/** Why a car's damage became terminal */
+export type TerminalDamageReason = 'collision' | 'wall_impact' | 'suspension';
+
+/** Plain copy of a `CarDamage` instance's state, for Flashback history restore */
+export interface CarDamageSnapshot {
+  front: number;
+  rear: number;
+  left: number;
+  right: number;
+  suspension: [number, number, number, number];
+  toeSign: [number, number, number, number];
+  punctured: [boolean, boolean, boolean, boolean];
+  terminal: boolean;
+  terminalReason?: TerminalDamageReason | null;
+}
+
 /** What a level does: damage scale, the terminal impact speed (m/s), whether punctures happen */
 const LEVEL: Record<DamageLevel, { scale: number; terminalMs: number; punctures: boolean }> = {
   off: { scale: 0, terminalMs: Infinity, punctures: false },
@@ -79,11 +149,18 @@ const LEVEL: Record<DamageLevel, { scale: number; terminalMs: number; punctures:
 
 /** Barriers do not give like another car's bodywork */
 const WALL_SEVERITY = 1.25;
-const AERO_FROM_MS = 2;
-const AERO_FULL_MS = 20;
-const SUSPENSION_FROM_MS = 6;
+const WALL_AERO_FROM_MS = 2;
+const WALL_AERO_FULL_MS = 20;
+const WALL_AERO_EXP = 1.3;
+const WALL_SUSPENSION_FROM_MS = 6;
+const WALL_PUNCTURE_FROM_MS = 4;
+/** Car-to-car contact: bumpers/bodywork flex and share momentum, so light low-delta taps break nothing */
+const CAR_AERO_FROM_MS = 4;
+const CAR_AERO_FULL_MS = 24;
+const CAR_AERO_EXP = 1.85;
+const CAR_SUSPENSION_FROM_MS = 8;
+const CAR_PUNCTURE_FROM_MS = 6.5;
 const SUSPENSION_FULL_MS = 22;
-const PUNCTURE_FROM_MS = 4;
 /** Toe a fully bent corner gets (rad): ~2.3°, a car that pulls hard */
 const BENT_TOE_RAD = 0.04;
 
@@ -100,6 +177,10 @@ export class CarDamage {
   public readonly punctured: [boolean, boolean, boolean, boolean] = [false, false, false, false];
   /** Out of the race */
   public terminal = false;
+  /** Why damage became terminal (null while the car is still running) */
+  public terminalReason: TerminalDamageReason | null = null;
+  /** Monotonic counter incremented on every damage mutation/reset/restore so Flashback history captures non-terminal hits immediately */
+  public version = 0;
   /** Damage changed since effects() was last read */
   private dirty = true;
   private cached: CarDamageEffects = { ...NO_DAMAGE_EFFECTS, wheelGripMult: [1, 1, 1, 1], wheelToeRad: [0, 0, 0, 0] };
@@ -110,7 +191,9 @@ export class CarDamage {
     private readonly halfLengthM = 2.5,
     private readonly halfWidthM = 0.975,
     /** Dice for punctures and which way a bent corner toes (a race reseeds it from its own seed) */
-    public rng: () => number = Math.random
+    public rng: () => number = Math.random,
+    /** How far the box above is centred ahead of the centre of gravity, which impacts are placed from (m) */
+    private readonly centreAheadM = 0
   ) {}
 
   public reset(): void {
@@ -119,7 +202,41 @@ export class CarDamage {
     this.toeSign.fill(0);
     this.punctured.fill(false);
     this.terminal = false;
+    this.terminalReason = null;
     this.dirty = true;
+    this.version++;
+  }
+
+  /** Captures a plain copy of all damage fields for Flashback rewind */
+  public snapshot(): CarDamageSnapshot {
+    return {
+      front: this.front,
+      rear: this.rear,
+      left: this.left,
+      right: this.right,
+      suspension: [this.suspension[0], this.suspension[1], this.suspension[2], this.suspension[3]],
+      toeSign: [this.toeSign[0], this.toeSign[1], this.toeSign[2], this.toeSign[3]],
+      punctured: [this.punctured[0], this.punctured[1], this.punctured[2], this.punctured[3]],
+      terminal: this.terminal,
+      terminalReason: this.terminalReason,
+    };
+  }
+
+  /** Restores all damage fields from a snapshot and marks cached effects dirty */
+  public restore(s: CarDamageSnapshot): void {
+    this.front = s.front;
+    this.rear = s.rear;
+    this.left = s.left;
+    this.right = s.right;
+    for (let i = 0; i < 4; i++) {
+      this.suspension[i] = s.suspension[i];
+      this.toeSign[i] = s.toeSign[i];
+      this.punctured[i] = s.punctured[i];
+    }
+    this.terminal = s.terminal;
+    this.terminalReason = s.terminalReason ?? null;
+    this.dirty = true;
+    this.version++;
   }
 
   /** Nothing broken */
@@ -139,35 +256,64 @@ export class CarDamage {
     return Math.min(1, worst * 0.8 + (this.punctured.some(Boolean) ? 0.25 : 0));
   }
 
+  /**
+   * Which way the bent front suspension pulls the car, or null when the front toe is (nearly) even: the same toe
+   * `effects()` puts on the wheels, where toe-in on the front right steers the car left and on the front left right
+   */
+  public steeringPull(thresholdRad = 0.004): SteeringPullDirection | null {
+    const toeFr = this.toeSign[0] * BENT_TOE_RAD * this.suspension[0];
+    const toeFl = this.toeSign[1] * BENT_TOE_RAD * this.suspension[1];
+    const net = 0.5 * (toeFr - toeFl);
+    if (Math.abs(net) < thresholdRad) return null;
+    return net > 0 ? 'left' : 'right';
+  }
+
   /** Records an impact; null when it broke nothing */
   public registerImpact(hit: DamageImpact): DamageReport | null {
     const L = LEVEL[this.level];
-    if (L.scale === 0 || this.terminal || !(hit.speedMs > AERO_FROM_MS)) return null;
-    const v = hit.speedMs * (hit.source === 'wall' ? WALL_SEVERITY : 1);
-    const zone = zoneOf(hit.localX, hit.localZ, this.halfLengthM, this.halfWidthM);
-    const aero = L.scale * Math.pow(Math.min(1, (v - AERO_FROM_MS) / (AERO_FULL_MS - AERO_FROM_MS)), 1.3);
+    const isWall = hit.source === 'wall';
+    const aeroFrom = isWall ? WALL_AERO_FROM_MS : CAR_AERO_FROM_MS;
+    if (L.scale === 0 || this.terminal || !(hit.speedMs > aeroFrom)) return null;
+    const v = hit.speedMs * (isWall ? WALL_SEVERITY : 1);
+    const aeroFull = isWall ? WALL_AERO_FULL_MS : CAR_AERO_FULL_MS;
+    const aeroExp = isWall ? WALL_AERO_EXP : CAR_AERO_EXP;
+    const suspFrom = isWall ? WALL_SUSPENSION_FROM_MS : CAR_SUSPENSION_FROM_MS;
+    const puncFrom = isWall ? WALL_PUNCTURE_FROM_MS : CAR_PUNCTURE_FROM_MS;
+    const boxZ = hit.localZ - this.centreAheadM;
+    const zone = zoneOf(hit.localX, boxZ, this.halfLengthM, this.halfWidthM);
+    const aero = L.scale * Math.pow(Math.min(1, Math.max(0, (v - aeroFrom) / (aeroFull - aeroFrom))), aeroExp);
     let severity = aero;
-    this[zone] = Math.min(1, this[zone] + aero);
+    if (aero >= 0.02) this[zone] = Math.min(1, this[zone] + aero);
 
     // A corner: within the outer 40 % of the length and the outer half of the width (wheels stick out on an open-wheeler)
-    const corner = cornerOf(hit.localX, hit.localZ, this.halfLengthM, this.halfWidthM);
+    const corner = cornerOf(hit.localX, boxZ, this.halfLengthM, this.halfWidthM);
     let puncture = false;
     if (corner >= 0) {
-      if (v > SUSPENSION_FROM_MS) {
-        const bend = L.scale * Math.min(1, (v - SUSPENSION_FROM_MS) / (SUSPENSION_FULL_MS - SUSPENSION_FROM_MS));
+      if (v > suspFrom) {
+        const bend = L.scale * Math.min(1, (v - suspFrom) / (SUSPENSION_FULL_MS - suspFrom));
         if (this.toeSign[corner] === 0) this.toeSign[corner] = this.rng() < 0.6 ? -1 : 1;
         this.suspension[corner] = Math.min(1, this.suspension[corner] + bend);
         severity = Math.max(severity, bend);
       }
-      if (L.punctures && !this.punctured[corner] && v > PUNCTURE_FROM_MS && this.rng() < Math.min(0.6, (v - PUNCTURE_FROM_MS) / 14)) {
+      if (L.punctures && !this.punctured[corner] && v > puncFrom && this.rng() < Math.min(0.6, (v - puncFrom) / 14)) {
         this.punctured[corner] = true;
         puncture = true;
       }
     }
-    const terminal = hit.speedMs >= L.terminalMs || this.suspension.some((s) => s >= 1);
-    if (terminal) this.terminal = true;
-    this.dirty = true;
+    const suspensionBroken = this.suspension.some((s) => s >= 1);
+    const terminal = hit.speedMs >= L.terminalMs || suspensionBroken;
+    if (terminal) {
+      this.terminal = true;
+      this.terminalReason =
+        suspensionBroken && hit.speedMs < L.terminalMs
+          ? 'suspension'
+          : isWall
+            ? 'wall_impact'
+            : 'collision';
+    }
     if (severity < 0.02 && !puncture && !terminal) return null;
+    this.dirty = true;
+    this.version++;
     return { severity, zone, puncture, terminal };
   }
 
@@ -231,4 +377,133 @@ export function withDamage(wake: AeroWakeState | null, damage: Readonly<CarDamag
     rearDownforceMultiplier: rear,
     totalDownforceMultiplier: 0.5 * (front + rear),
   };
+}
+
+/** Between two alerts of the same or lower urgency (ms); a more urgent one comes through at once */
+export const DAMAGE_ALERT_COOLDOWN_MS = 2500;
+
+const ALERT_PRIORITY: Record<DamageAlertKind, number> = {
+  side: 1,
+  rear: 1,
+  front: 1,
+  suspension: 2,
+  steering: 3,
+  puncture: 4,
+  terminal: 5,
+};
+
+export function createDamageAlertTracker(): DamageAlertTrackerState {
+  return { prev: null, seeded: false, lastAlertAtMs: -Infinity, lastAlertPriority: 0, seq: 0 };
+}
+
+function cloneDamageSnapshot(d: DamageAlertSnapshot): DamageAlertSnapshot {
+  return {
+    front: d.front,
+    rear: d.rear,
+    left: d.left,
+    right: d.right,
+    suspension: [d.suspension[0], d.suspension[1], d.suspension[2], d.suspension[3]],
+    punctured: [d.punctured[0], d.punctured[1], d.punctured[2], d.punctured[3]],
+    overall: d.overall,
+    terminal: d.terminal,
+    steerPull: d.steerPull ?? null,
+  };
+}
+
+/** A part's damage went up past a tier that changes the car (25 %, 55 %), or jumped a long way in one hit */
+function crossedDamageTier(prev: number, next: number, moderate = 0.25, severe = 0.55, jump = 0.2): boolean {
+  if (next <= prev + 1e-4) return false;
+  return (prev < moderate && next >= moderate) || (prev < severe && next >= severe) || next - prev >= jump;
+}
+
+/**
+ * The damage just taken that changes how the car drives, or null: the car out, a puncture, steering that pulls, bent
+ * suspension, or a part past 25 % / 55 %. Compared with the damage the tracker saw last; damage going down (a
+ * Flashback) says nothing. Within `cooldownMs` of an alert only a more urgent one comes through.
+ */
+export function detectDamageAlert(
+  next: DamageAlertSnapshot | undefined,
+  nowMs: number,
+  state: DamageAlertTrackerState,
+  cooldownMs = DAMAGE_ALERT_COOLDOWN_MS
+): DamageAlertEvent | null {
+  if (!state.seeded) {
+    state.seeded = true;
+    state.prev = next ? cloneDamageSnapshot(next) : null;
+    return null;
+  }
+  if (!next) {
+    state.prev = null;
+    state.lastAlertAtMs = -Infinity;
+    state.lastAlertPriority = 0;
+    return null;
+  }
+
+  const prev = state.prev;
+  state.prev = cloneDamageSnapshot(next);
+
+  const overallPct = Math.round(next.overall * 100);
+  let candidate: Omit<DamageAlertEvent, 'seq'> | null = null;
+
+  if (next.terminal && !prev?.terminal) candidate = { kind: 'terminal', severity: 'critical', overallPct };
+
+  if (!candidate) {
+    for (let i = 0; i < 4; i++) {
+      if (next.punctured[i] && !(prev?.punctured[i] ?? false)) {
+        candidate = { kind: 'puncture', severity: 'critical', corner: DAMAGE_WHEEL_CORNERS[i], overallPct };
+        break;
+      }
+    }
+  }
+
+  // Bent front suspension that pulls the car one way
+  if (!candidate) {
+    const prevFront = prev ? Math.max(prev.suspension[0], prev.suspension[1]) : 0;
+    const nextFront = Math.max(next.suspension[0], next.suspension[1]);
+    const prevPull = prev?.steerPull ?? null;
+    const nextPull = next.steerPull ?? null;
+    if (nextPull && ((nextPull !== prevPull && nextFront >= 0.18) || crossedDamageTier(prevFront, nextFront))) {
+      candidate = {
+        kind: 'steering',
+        severity: nextFront >= 0.45 ? 'critical' : 'warn',
+        corner: next.suspension[1] >= next.suspension[0] ? 'fl' : 'fr',
+        pull: nextPull,
+        overallPct,
+      };
+    }
+  }
+
+  // Suspension bent anywhere else (or evenly at the front)
+  if (!candidate) {
+    const prevSusp = prev ? Math.max(...prev.suspension) : 0;
+    const nextSusp = Math.max(...next.suspension);
+    if (crossedDamageTier(prevSusp, nextSusp)) {
+      let worst = 0;
+      for (let i = 1; i < 4; i++) if (next.suspension[i] > next.suspension[worst]) worst = i;
+      candidate = { kind: 'suspension', severity: nextSusp >= 0.5 ? 'critical' : 'warn', corner: DAMAGE_WHEEL_CORNERS[worst], overallPct };
+    }
+  }
+
+  // The front, the rear, the sides: the one that took the most in this hit
+  if (!candidate) {
+    const prevSide = prev ? Math.max(prev.left, prev.right) : 0;
+    const nextSide = Math.max(next.left, next.right);
+    const hits: { kind: DamageAlertKind; val: number; delta: number; crit: number }[] = [];
+    if (crossedDamageTier(prev?.front ?? 0, next.front, 0.25, 0.55, 0.22)) hits.push({ kind: 'front', val: next.front, delta: next.front - (prev?.front ?? 0), crit: 0.55 });
+    if (crossedDamageTier(prev?.rear ?? 0, next.rear, 0.25, 0.55, 0.22)) hits.push({ kind: 'rear', val: next.rear, delta: next.rear - (prev?.rear ?? 0), crit: 0.55 });
+    if (crossedDamageTier(prevSide, nextSide, 0.3, 0.6, 0.25)) hits.push({ kind: 'side', val: nextSide, delta: nextSide - prevSide, crit: 0.6 });
+    if (hits.length > 0) {
+      hits.sort((a, b) => b.delta - a.delta || b.val - a.val);
+      const top = hits[0];
+      candidate = { kind: top.kind, severity: top.val >= top.crit ? 'critical' : 'warn', overallPct };
+    }
+  }
+
+  if (!candidate) return null;
+  const priority = ALERT_PRIORITY[candidate.kind];
+  if (nowMs - state.lastAlertAtMs < cooldownMs && priority <= state.lastAlertPriority) return null;
+  state.lastAlertAtMs = nowMs;
+  state.lastAlertPriority = priority;
+  state.seq += 1;
+  return { ...candidate, seq: state.seq };
 }

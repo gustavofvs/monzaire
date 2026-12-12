@@ -1,12 +1,13 @@
 /**
  * Ground queries against a circuit's glTF track colliders for `VehiclePhysics`.
  *
- * Node contract (see scripts/rwanda-official/bl_track.py):
+ * Node contract (see scripts/tracks/rwanda-official/bl_track.py):
  *  - `Track_Collider_Road` (`userData.collider = 'road'`): low-res drivable surface, road ± (half width + 1.6 m).
  *    It carries no grip/surface tags, so it reads as `surface: 'road'`, `grip: 1` unless tagged.
  *  - Visual surfaces tagged with `userData.surface` and optionally `userData.grip`:
  *    `Track_Asphalt_Road` (road, 1.0), `Track_Kerbs` (kerb), `Track_Kerbs_Sausage` (sausage),
- *    `Track_Runoff_Paint` (runoff, 0.75), `Track_Pitlane` (pitlane), `Terrain` (grass).
+ *    `Track_Runoff_Paint` (runoff), `Track_Pitlane` (pitlane), `Terrain` (grass). A run-off node's `grip` is ignored
+ *    (its table friction applies).
  *
  * Height comes from the highest drivable visual surface under the wheel (road, run-off, pit lane, gravel): those
  * are swept at the full sample resolution, so they carry the real vertical curves. The road collider (one row every
@@ -59,15 +60,39 @@ const CELL_SIZE_M = 4;
  * triangle's size outside it (microns on the largest terrain triangles), so the box test never rejects one it keeps
  */
 const TRI_BOX_MARGIN_M = 1e-3;
+/**
+ * A grid cell listing more triangles than this is split into finer cells (`splitDenseCells`): a busy stretch of a
+ * circuit (Spielberg had one 4 m cell of 458 triangles, against 9 for a typical one) cost a car a whole frame there
+ */
+const DENSE_CELL_TRIS = 64;
+/** A split cell aims for about this many triangles in each of its finer cells, in at most 8 × 8 of them */
+const SPLIT_CELL_TRIS = 16;
+const SPLIT_MAX = 8;
 /** Most points one `queryMany` answers (a contact patch takes five) */
 export const GROUND_QUERY_MANY_MAX = 8;
 /** Tagged surfaces kept per point to classify its contact */
 const MAX_TAGS = 32;
-/** Candidate slots per scanned point: the highest road-collider, raised (kerb, sausage), any and drivable surface */
+/**
+ * Candidate slots per scanned point: the highest road-collider, raised (kerb, sausage), any and drivable surface, and
+ * the highest ground that overrides the rest (`Layer.override`)
+ */
 const CAND_ROAD = 0;
 const CAND_RAISED = 1;
 const CAND_ANY = 2;
 const CAND_DRIVE = 3;
+const CAND_OVERRIDE = 4;
+const CAND_FALLBACK = 5;
+const CAND_SLOTS = 6;
+/** Drivable ground more than this far over an overriding layer is a level of its own, not a band over it (m) */
+const OVERRIDE_REACH_M = 1.0;
+/** A fallback layer is the ground where there is none, or none within this far under it (an underpass) (m) */
+const FALLBACK_OVER_M = 1.0;
+/**
+ * The layer of the pit road's margin (track-colliders.ts `buildPitRoad`): the circuit's run-off and grass within reach
+ * of the lap's road edge where the pit road runs by, at the drawn road's height. A car coming out of the pits crosses
+ * it on its way back onto the track
+ */
+export const PIT_MARGIN_SOURCE = 'Track_Surface_Pitlane_Margin';
 
 export interface GroundHit {
   /** Contact height (world Y, m) */
@@ -88,6 +113,8 @@ export interface GroundHit {
 /** Anything that can answer "what is under this XZ point, at or below probeY" */
 export interface GroundQuery {
   query(x: number, z: number, probeY: number, out: GroundHit): boolean;
+  /** The ground with the kerbs left out (the circuit's colliders only): what a kerb stands on */
+  queryBase?(x: number, z: number, probeY: number, out: GroundHit): boolean;
   /**
    * The ground is a smooth analytic surface (flat, or interpolated from the track samples) with no texture or seams for
    * a tyre's contact patch to envelope: the tyres probe it at their centre alone
@@ -126,6 +153,18 @@ interface Layer {
   drivable: boolean;
   /** Metres along the surface per texture u; 0 when the layer has no ripple */
   uvScaleM: number;
+  /**
+   * The ground wherever it lies (`userData.overrideGround`): under a point it covers, the contact is its own height and
+   * surface whatever else lies over or under it (a kerb on it still carries the wheel), so a band swept out from the
+   * lap over it or under it is not driven on there (the pit road, track-colliders.ts)
+   */
+  override?: boolean;
+  /**
+   * Ground only where there is no other (`userData.fallbackGround`): the bridge over the pit lane's holes
+   * (track-colliders.ts), which lay over the ground beside a hole too and, as a drivable band, won over the lap's road
+   * collider there 2 cm under it (a dip at the lap's edge by the pit entry and exit)
+   */
+  fallback?: boolean;
 }
 
 /**
@@ -147,6 +186,9 @@ export interface TrackColliderBuffers {
   nz: number;
   cellStart: Uint32Array;
   cellTris: Uint32Array;
+  /** Per grid cell: -1, or the first of the k × k finer cells it is split into (`cellSplitK` holds k) */
+  cellSplit: Int32Array;
+  cellSplitK: Uint8Array;
   fitted: boolean;
 }
 
@@ -203,6 +245,64 @@ function buildCsrGrid(
   const fill = cellStart.slice(0, cellCount);
   for (let i = 0; i < count; i++) forEachCell(i, (cell) => (items[fill[cell]++] = i));
   return { nx, nz, cellStart, items };
+}
+
+/**
+ * Splits each grid cell of more than `DENSE_CELL_TRIS` items into k × k finer cells, each listing the cell's items
+ * whose box (grown by `TRI_BOX_MARGIN_M`, so every triangle a point there could be inside is kept) overlaps it, in the
+ * cell's own order. A query in a split cell then scans only its finer cell's list, and finds the same triangles in the
+ * same order as it found in the whole cell's: the same answer, ties included. The finer cells follow the grid's cells
+ * in `cellStart` (a split cell's own range is left empty); `cellAt` maps a point to one with the same arithmetic.
+ */
+function splitDenseCells(
+  grid: { nx: number; nz: number; cellStart: Uint32Array; items: Uint32Array },
+  minX: number,
+  minZ: number,
+  tris: Float32Array
+): { cellStart: Uint32Array; items: Uint32Array; cellSplit: Int32Array; cellSplitK: Uint8Array } {
+  const cells = grid.nx * grid.nz;
+  const cellSplit = new Int32Array(cells).fill(-1);
+  const cellSplitK = new Uint8Array(cells);
+  let leaves = cells;
+  for (let c = 0; c < cells; c++) {
+    const count = grid.cellStart[c + 1] - grid.cellStart[c];
+    if (count <= DENSE_CELL_TRIS) continue;
+    const k = Math.min(SPLIT_MAX, Math.max(2, Math.ceil(Math.sqrt(count / SPLIT_CELL_TRIS))));
+    cellSplit[c] = leaves;
+    cellSplitK[c] = k;
+    leaves += k * k;
+  }
+  if (leaves === cells) return { cellStart: grid.cellStart, items: grid.items, cellSplit, cellSplitK };
+  /** A coordinate's finer column / row within its cell (`cellAt`'s arithmetic), clamped to the cell */
+  const sub = (v: number, min: number, cell: number, k: number) => Math.min(k - 1, Math.max(0, Math.floor(((v - min) / CELL_SIZE_M - cell) * k)));
+  const forEachLeaf = (c: number, t: number, fn: (leaf: number) => void) => {
+    const k = cellSplitK[c];
+    const cx = c % grid.nx;
+    const cz = (c - cx) / grid.nx;
+    const o = t * 9;
+    const x0 = Math.min(tris[o], tris[o + 3], tris[o + 6]) - TRI_BOX_MARGIN_M;
+    const x1 = Math.max(tris[o], tris[o + 3], tris[o + 6]) + TRI_BOX_MARGIN_M;
+    const z0 = Math.min(tris[o + 2], tris[o + 5], tris[o + 8]) - TRI_BOX_MARGIN_M;
+    const z1 = Math.max(tris[o + 2], tris[o + 5], tris[o + 8]) + TRI_BOX_MARGIN_M;
+    const sx0 = sub(x0, minX, cx, k);
+    const sx1 = sub(x1, minX, cx, k);
+    const sz0 = sub(z0, minZ, cz, k);
+    const sz1 = sub(z1, minZ, cz, k);
+    for (let sz = sz0; sz <= sz1; sz++) for (let sx = sx0; sx <= sx1; sx++) fn(cellSplit[c] + sz * k + sx);
+  };
+  const cellStart = new Uint32Array(leaves + 1);
+  for (let c = 0; c < cells; c++) {
+    if (cellSplit[c] < 0) cellStart[c + 1] = grid.cellStart[c + 1] - grid.cellStart[c];
+    else for (let i = grid.cellStart[c]; i < grid.cellStart[c + 1]; i++) forEachLeaf(c, grid.items[i], (leaf) => cellStart[leaf + 1]++);
+  }
+  for (let l = 0; l < leaves; l++) cellStart[l + 1] += cellStart[l];
+  const items = new Uint32Array(cellStart[leaves]);
+  const fill = cellStart.slice(0, leaves);
+  for (let c = 0; c < cells; c++) {
+    if (cellSplit[c] < 0) items.set(grid.items.subarray(grid.cellStart[c], grid.cellStart[c + 1]), fill[c]);
+    else for (let i = grid.cellStart[c]; i < grid.cellStart[c + 1]; i++) forEachLeaf(c, grid.items[i], (leaf) => (items[fill[leaf]++] = grid.items[i]));
+  }
+  return { cellStart, items, cellSplit, cellSplitK };
 }
 
 /** Closest point in XZ on triangle (a, b, c) to (px, pz), writing the interpolated 3D point and squared XZ distance */
@@ -304,9 +404,11 @@ function closestPointOnTriXZ(
 /**
  * Conforms `Track_Collider_Road`, `Track_Surface_Runoff`, `Track_Surface_Gravel`, and `Track_Surface_Grass`
  * vertices near `Track_Surface_Road` so off-road bands and 3-column road colliders meet the smoothed road edge
- * without vertical steps or wall-foot spikes.
+ * without vertical steps or wall-foot spikes. `scanRunoff` (`metadata.mesh.scanRunoff`): the bands already lie on
+ * the mod's own heights from the road's edge, and only the road collider is fitted. Carried on from a road that ends
+ * at an oval's crease, the road's plane runs under the flat apron beside it: a ditch along the foot of the banking.
  */
-export function conformTrackSurfaceColliders(root: THREE.Object3D): void {
+export function conformTrackSurfaceColliders(root: THREE.Object3D, scanRunoff = false): void {
   root.updateMatrixWorld(true);
   const roadMeshes: THREE.Mesh[] = [];
   const offroadMeshes: { mesh: THREE.Mesh; kind: string }[] = [];
@@ -316,9 +418,7 @@ export function conformTrackSurfaceColliders(root: THREE.Object3D): void {
       roadMeshes.push(o);
     } else if (
       o.name === 'Track_Collider_Road' ||
-      o.name === 'Track_Surface_Runoff' ||
-      o.name === 'Track_Surface_Gravel' ||
-      o.name === 'Track_Surface_Grass'
+      (!scanRunoff && (o.name === 'Track_Surface_Runoff' || o.name === 'Track_Surface_Gravel' || o.name === 'Track_Surface_Grass'))
     ) {
       offroadMeshes.push({ mesh: o, kind: o.name });
     }
@@ -383,52 +483,125 @@ export function conformTrackSurfaceColliders(root: THREE.Object3D): void {
     return;
   }
 
+  // The search below (`evalRoad`) takes, of the road triangles in the 3 × 3 block of 12 m cells around a vertex, the
+  // nearest (of several as near, the first in the block's order: its cells row by row, each cell's triangles in build
+  // order). A fine grid of the same triangles finds that one from the vertex outwards, measuring only the triangles
+  // near it: a mod's own road (Chang's, ~300k triangles) puts thousands in a block, which took the load 17 s.
   const CELL = 12;
   const nx = Math.max(1, Math.ceil((maxX - minX) / CELL));
   const nz = Math.max(1, Math.ceil((maxZ - minZ) / CELL));
-  const buckets: number[][] = Array.from({ length: nx * nz }, () => []);
+  /** Each triangle's XZ bounds (min x, max x, min z, max z), and the 12 m cells they span (first x, last x, first z, last z) */
+  const tBox = new Float64Array(numT * 4);
+  const tCell = new Int32Array(numT * 4);
+  // Fine cells of 3 m, larger on a circuit so wide that they would pass about a million
+  const FINE = Math.max(3, Math.sqrt(((maxX - minX) * (maxZ - minZ)) / (1 << 20)));
+  const fnx = Math.floor((maxX - minX) / FINE) + 1;
+  const fnz = Math.floor((maxZ - minZ) / FINE) + 1;
+  /** Fine cell c's triangles are fineTris[fineStart[c] .. fineStart[c + 1]) */
+  const fineStart = new Int32Array(fnx * fnz + 1);
   for (let t = 0; t < numT; t++) {
     const o = t * 9;
-    const x0 = Math.max(0, Math.floor((Math.min(rTris[o], rTris[o + 3], rTris[o + 6]) - minX) / CELL));
-    const x1 = Math.min(nx - 1, Math.floor((Math.max(rTris[o], rTris[o + 3], rTris[o + 6]) - minX) / CELL));
-    const z0 = Math.max(0, Math.floor((Math.min(rTris[o + 2], rTris[o + 5], rTris[o + 8]) - minZ) / CELL));
-    const z1 = Math.min(nz - 1, Math.floor((Math.max(rTris[o + 2], rTris[o + 5], rTris[o + 8]) - minZ) / CELL));
-    for (let cz = z0; cz <= z1; cz++) {
-      for (let cx = x0; cx <= x1; cx++) buckets[cz * nx + cx].push(t);
+    const b = t * 4;
+    const bx0 = Math.min(rTris[o], rTris[o + 3], rTris[o + 6]);
+    const bx1 = Math.max(rTris[o], rTris[o + 3], rTris[o + 6]);
+    const bz0 = Math.min(rTris[o + 2], rTris[o + 5], rTris[o + 8]);
+    const bz1 = Math.max(rTris[o + 2], rTris[o + 5], rTris[o + 8]);
+    tBox[b] = bx0;
+    tBox[b + 1] = bx1;
+    tBox[b + 2] = bz0;
+    tBox[b + 3] = bz1;
+    tCell[b] = Math.max(0, Math.floor((bx0 - minX) / CELL));
+    tCell[b + 1] = Math.min(nx - 1, Math.floor((bx1 - minX) / CELL));
+    tCell[b + 2] = Math.max(0, Math.floor((bz0 - minZ) / CELL));
+    tCell[b + 3] = Math.min(nz - 1, Math.floor((bz1 - minZ) / CELL));
+    const fx1 = Math.floor((bx1 - minX) / FINE);
+    const fz1 = Math.floor((bz1 - minZ) / FINE);
+    for (let fz = Math.floor((bz0 - minZ) / FINE); fz <= fz1; fz++) {
+      for (let fx = Math.floor((bx0 - minX) / FINE); fx <= fx1; fx++) fineStart[fz * fnx + fx + 1]++;
+    }
+  }
+  for (let c = 0; c < fnx * fnz; c++) fineStart[c + 1] += fineStart[c];
+  const fineTris = new Int32Array(fineStart[fnx * fnz]);
+  {
+    const fill = fineStart.slice(0, fnx * fnz);
+    for (let t = 0; t < numT; t++) {
+      const b = t * 4;
+      const fx1 = Math.floor((tBox[b + 1] - minX) / FINE);
+      const fz1 = Math.floor((tBox[b + 3] - minZ) / FINE);
+      for (let fz = Math.floor((tBox[b + 2] - minZ) / FINE); fz <= fz1; fz++) {
+        for (let fx = Math.floor((tBox[b] - minX) / FINE); fx <= fx1; fx++) fineTris[fill[fz * fnx + fx]++] = t;
+      }
     }
   }
 
-  const vNormMap = new Map<string, [number, number, number]>();
+  // Each road vertex's normal sums those of the triangles sharing it (welded to 0.1 m across and 0.2 m up), in build
+  // order: one slot per welded vertex, found by a number key over the rounded coordinates' extent
+  const vertSlot = new Int32Array(numT * 3);
+  let slotCount = 0;
+  {
+    let rx0 = Infinity;
+    let ry0 = Infinity;
+    let rz0 = Infinity;
+    let rx1 = -Infinity;
+    let ry1 = -Infinity;
+    let rz1 = -Infinity;
+    for (let i = 0; i < numT * 3; i++) {
+      const rx = Math.round(rTris[i * 3] * 10);
+      const ry = Math.round(rTris[i * 3 + 1] * 5);
+      const rz = Math.round(rTris[i * 3 + 2] * 10);
+      rx0 = Math.min(rx0, rx);
+      rx1 = Math.max(rx1, rx);
+      ry0 = Math.min(ry0, ry);
+      ry1 = Math.max(ry1, ry);
+      rz0 = Math.min(rz0, rz);
+      rz1 = Math.max(rz1, rz);
+    }
+    const spanY = ry1 - ry0 + 1;
+    const spanZ = rz1 - rz0 + 1;
+    const packed = (rx1 - rx0 + 1) * spanY * spanZ <= Number.MAX_SAFE_INTEGER;
+    const slots = new Map<number | string, number>();
+    for (let i = 0; i < numT * 3; i++) {
+      const rx = Math.round(rTris[i * 3] * 10);
+      const ry = Math.round(rTris[i * 3 + 1] * 5);
+      const rz = Math.round(rTris[i * 3 + 2] * 10);
+      const key = packed ? ((rx - rx0) * spanY + (ry - ry0)) * spanZ + (rz - rz0) : `${rx},${ry},${rz}`;
+      let s = slots.get(key);
+      if (s === undefined) {
+        s = slotCount++;
+        slots.set(key, s);
+      }
+      vertSlot[i] = s;
+    }
+  }
+  const vNormSum = new Float64Array(slotCount * 3);
+  const slotSet = new Uint8Array(slotCount);
   for (let t = 0; t < numT; t++) {
-    const o = t * 9;
     const no = t * 3;
-    const tnx = rNorms[no];
-    const tny = rNorms[no + 1];
-    const tnz = rNorms[no + 2];
     for (let k = 0; k < 3; k++) {
-      const key = `${Math.round(rTris[o + k * 3] * 10)},${Math.round(rTris[o + k * 3 + 1] * 5)},${Math.round(rTris[o + k * 3 + 2] * 10)}`;
-      const acc = vNormMap.get(key);
-      if (acc) {
-        acc[0] += tnx;
-        acc[1] += tny;
-        acc[2] += tnz;
+      const s = vertSlot[t * 3 + k];
+      const so = s * 3;
+      if (slotSet[s]) {
+        vNormSum[so] += rNorms[no];
+        vNormSum[so + 1] += rNorms[no + 1];
+        vNormSum[so + 2] += rNorms[no + 2];
       } else {
-        vNormMap.set(key, [tnx, tny, tnz]);
+        slotSet[s] = 1;
+        vNormSum[so] = rNorms[no];
+        vNormSum[so + 1] = rNorms[no + 1];
+        vNormSum[so + 2] = rNorms[no + 2];
       }
     }
   }
   for (let t = 0; t < numT; t++) {
-    const o = t * 9;
     const no = t * 3;
     let sx = 0;
     let sy = 0;
     let sz = 0;
     for (let k = 0; k < 3; k++) {
-      const key = `${Math.round(rTris[o + k * 3] * 10)},${Math.round(rTris[o + k * 3 + 1] * 5)},${Math.round(rTris[o + k * 3 + 2] * 10)}`;
-      const acc = vNormMap.get(key)!;
-      sx += acc[0];
-      sy += acc[1];
-      sz += acc[2];
+      const so = vertSlot[t * 3 + k] * 3;
+      sx += vNormSum[so];
+      sy += vNormSum[so + 1];
+      sz += vNormSum[so + 2];
     }
     const l = Math.hypot(sx, sy, sz) || 1;
     rNorms[no] = sx / l;
@@ -437,6 +610,8 @@ export function conformTrackSurfaceColliders(root: THREE.Object3D): void {
   }
 
   const cp = { x: 0, y: 0, z: 0, d2: 0 };
+  /** No vertex further than this from the road is moved (below), so the search looks no further */
+  const REACH_M = 10;
   const evalRoad = (
     x: number,
     y: number,
@@ -444,42 +619,60 @@ export function conformTrackSurfaceColliders(root: THREE.Object3D): void {
   ): { yPlane: number; dOut: number; edgeX: number; edgeY: number; edgeZ: number; bnx: number; bny: number; bnz: number } | null => {
     const cx0 = Math.floor((x - minX) / CELL);
     const cz0 = Math.floor((z - minZ) / CELL);
+    const qfx = Math.floor((x - minX) / FINE);
+    const qfz = Math.floor((z - minZ) / FINE);
     let bestD2 = Infinity;
     let bestX = 0;
     let bestY = 0;
     let bestZ = 0;
     let bestT = -1;
-    for (let dz = -1; dz <= 1; dz++) {
-      const cz = cz0 + dz;
-      if (cz < 0 || cz >= nz) continue;
-      for (let dx = -1; dx <= 1; dx++) {
-        const cx = cx0 + dx;
-        if (cx < 0 || cx >= nx) continue;
-        const b = buckets[cz * nx + cx];
-        for (let k = 0; k < b.length; k++) {
-          const t = b[k];
-          const o = t * 9;
-          if (Math.abs(rTris[o + 1] - y) > 4.0) continue;
-          closestPointOnTriXZ(
-            x,
-            z,
-            rTris[o],
-            rTris[o + 1],
-            rTris[o + 2],
-            rTris[o + 3],
-            rTris[o + 4],
-            rTris[o + 5],
-            rTris[o + 6],
-            rTris[o + 7],
-            rTris[o + 8],
-            cp
-          );
-          if (cp.d2 < bestD2 && Math.abs(cp.y - y) < 3.5) {
-            bestD2 = cp.d2;
-            bestX = cp.x;
-            bestY = cp.y;
-            bestZ = cp.z;
-            bestT = t;
+    let bestOrder = 0;
+    // Ring r of fine cells around the vertex's own: a triangle's bounds reach the vertex's ring no further out than the
+    // triangle itself does, so each one is found no later than the ring of its distance
+    for (let r = 0; ; r++) {
+      const near = (r - 1) * FINE - 0.01; // all a ring's cells lie at least this far (less rounding)
+      if (near > REACH_M || (near > 0 && near * near > bestD2)) break;
+      for (let fz = Math.max(0, qfz - r); fz <= Math.min(fnz - 1, qfz + r); fz++) {
+        const step = fz === qfz - r || fz === qfz + r ? 1 : 2 * r;
+        for (let fx = qfx - r; fx <= qfx + r; fx += step) {
+          if (fx < 0 || fx >= fnx) continue;
+          const c = fz * fnx + fx;
+          for (let k = fineStart[c]; k < fineStart[c + 1]; k++) {
+            const t = fineTris[k];
+            const b = t * 4;
+            // Only a triangle in the block's buckets counts, first met in the bucket of its first row and column
+            const kx = Math.max(tCell[b], cx0 - 1);
+            const kz = Math.max(tCell[b + 2], cz0 - 1);
+            if (kx > Math.min(tCell[b + 1], cx0 + 1) || kz > Math.min(tCell[b + 3], cz0 + 1)) continue;
+            const o = t * 9;
+            if (Math.abs(rTris[o + 1] - y) > 4.0) continue;
+            const ex = Math.max(tBox[b] - x, 0, x - tBox[b + 1]);
+            const ez = Math.max(tBox[b + 2] - z, 0, z - tBox[b + 3]);
+            if (ex * ex + ez * ez > bestD2 + 1e-6) continue;
+            closestPointOnTriXZ(
+              x,
+              z,
+              rTris[o],
+              rTris[o + 1],
+              rTris[o + 2],
+              rTris[o + 3],
+              rTris[o + 4],
+              rTris[o + 5],
+              rTris[o + 6],
+              rTris[o + 7],
+              rTris[o + 8],
+              cp
+            );
+            if (!(Math.abs(cp.y - y) < 3.5)) continue;
+            const order = ((kz - cz0 + 1) * 3 + (kx - cx0 + 1)) * numT + t;
+            if (cp.d2 < bestD2 || (cp.d2 === bestD2 && order < bestOrder)) {
+              bestD2 = cp.d2;
+              bestX = cp.x;
+              bestY = cp.y;
+              bestZ = cp.z;
+              bestT = t;
+              bestOrder = order;
+            }
           }
         }
       }
@@ -521,7 +714,7 @@ export function conformTrackSurfaceColliders(root: THREE.Object3D): void {
         r = evalRoad(x, y, z);
         cache.set(key, r);
       }
-      if (!r || r.dOut > 10.0 || Math.abs(y - r.yPlane) > 3.5) continue;
+      if (!r || r.dOut > REACH_M || Math.abs(y - r.yPlane) > 3.5) continue;
       if (kind === 'Track_Collider_Road') {
         if (r.dOut > 0.8 && r.dOut < 2.2) {
           const scale = 1.95;
@@ -746,9 +939,12 @@ export class TrackColliderQuery implements GroundQuery {
   private readonly minZ: number;
   private readonly nx: number;
   private readonly nz: number;
-  /** CSR grid: cell → [cellStart[c], cellStart[c+1]) into cellTris */
+  /** CSR grid: cell → [cellStart[c], cellStart[c+1]) into cellTris, the finer cells of split ones after the grid's */
   private readonly cellStart: Uint32Array;
   private readonly cellTris: Uint32Array;
+  /** Per grid cell: -1, or its first finer cell, and how many across (`splitDenseCells`) */
+  private readonly cellSplit: Int32Array;
+  private readonly cellSplitK: Uint8Array;
   public readonly triangleCount: number;
 
   /**
@@ -759,10 +955,16 @@ export class TrackColliderQuery implements GroundQuery {
   static fromTrackRoot(
     root: THREE.Object3D,
     table: SurfaceTable = DEFAULT_SURFACE_TABLE,
-    options: { conformSurfaces?: boolean; prepare?: (root: THREE.Object3D) => void } = {}
+    options: {
+      conformSurfaces?: boolean;
+      scanRunoff?: boolean;
+      skipConformPass?: boolean;
+      prepare?: (root: THREE.Object3D) => void;
+      splitDenseCells?: boolean;
+    } = {}
   ): TrackColliderQuery {
-    if (options.conformSurfaces) {
-      conformTrackSurfaceColliders(root);
+    if (options.conformSurfaces && !options.skipConformPass) {
+      conformTrackSurfaceColliders(root, options.scanRunoff);
       // After the fitting: the pieces kept of a face split here lie in its fitted plane, where the fitting left it
       clearOffroadOverRoad(root);
     }
@@ -807,6 +1009,8 @@ export class TrackColliderQuery implements GroundQuery {
       nz: this.nz,
       cellStart: this.cellStart,
       cellTris: this.cellTris,
+      cellSplit: this.cellSplit,
+      cellSplitK: this.cellSplitK,
       fitted: this.fitted,
     };
   }
@@ -814,7 +1018,8 @@ export class TrackColliderQuery implements GroundQuery {
   constructor(
     sources: ColliderLayerSource[] | TrackColliderBuffers,
     table: SurfaceTable = DEFAULT_SURFACE_TABLE,
-    options: { conformSurfaces?: boolean } = {}
+    /** `splitDenseCells: false` keeps every grid cell whole (scripts/verify/verify-collider-split.ts compares the two) */
+    options: { conformSurfaces?: boolean; splitDenseCells?: boolean } = {}
   ) {
     if (!Array.isArray(sources)) {
       this.fitted = sources.fitted;
@@ -832,19 +1037,23 @@ export class TrackColliderQuery implements GroundQuery {
       this.nz = sources.nz;
       this.cellStart = sources.cellStart;
       this.cellTris = sources.cellTris;
+      this.cellSplit = sources.cellSplit;
+      this.cellSplitK = sources.cellSplitK;
       return;
     }
     const fitted = options.conformSurfaces === true;
     this.fitted = fitted;
     this.layers = [];
-    const tri: number[] = [];
-    const layerOf: number[] = [];
-    const uvAt: number[] = [];
-    const uvs: number[] = [];
     const a = new THREE.Vector3();
     const b = new THREE.Vector3();
     const c = new THREE.Vector3();
 
+    // Two passes over the meshes: the layers and their triangle counts, then typed arrays of that size filled. Plain
+    // arrays grown a triangle at a time held several times the collider's own size while a circuit loaded (a mod's
+    // own road surface is half a million triangles)
+    const layerUVScale: number[] = [];
+    let triCount = 0;
+    let uvTriCount = 0;
     for (const src of sources) {
       const ud = src.object.userData ?? {};
       const isRoadCollider = src.isRoadCollider ?? ud.collider === 'road';
@@ -852,15 +1061,43 @@ export class TrackColliderQuery implements GroundQuery {
       const surface = src.surface ?? tagged ?? 'road';
       // A node may cap its own rise (`userData.maxRiseM`): faces renamed from a kerb keep the kerb's (drawn-surfaces.ts)
       const props = typeof ud.maxRiseM === 'number' ? { ...table[surface], maxRiseM: ud.maxRiseM } : table[surface];
-      const grip = src.grip ?? (typeof ud.grip === 'number' ? ud.grip : props.friction);
+      // A run-off node's own `grip` is not read: RISE Motordrome's run-off paint carries the table's old 0.75 in its file,
+      // and the table (track-surfaces.ts) is what decides how paved run-off grips
+      const grip = src.grip ?? (typeof ud.grip === 'number' && surface !== 'runoff' ? ud.grip : props.friction);
       const ripple = !isRoadCollider && props.bumpHeightM > 0 && props.bumpLengthM > 0;
       const uvScaleM = ripple ? (typeof ud.uvScaleM === 'number' ? ud.uvScaleM : DEFAULT_UV_SCALE_M) : 0;
       if (this.layers.length >= 255) throw new Error('TrackColliderQuery: too many layers');
       const li = this.layers.length;
       const isTagged = !!(src.surface ?? tagged);
       const drivable = isTagged && (DRIVABLE_SURFACES.has(surface) || (fitted && surface === 'grass'));
-      this.layers.push({ name: src.object.name, isRoadCollider, surface, grip, props, tagged: isTagged, drivable, uvScaleM });
+      const override = ud.overrideGround === true || undefined;
+      const fallback = ud.fallbackGround === true || undefined;
+      this.layers.push({ name: src.object.name, isRoadCollider, surface, grip, props, tagged: isTagged, drivable, uvScaleM, override, fallback });
+      layerUVScale.push(uvScaleM);
 
+      src.object.traverse((o) => {
+        if (!(o instanceof THREE.Mesh)) return;
+        const geom = o.geometry as THREE.BufferGeometry;
+        const pos = geom.getAttribute('position');
+        if (!pos) return;
+        const index = geom.getIndex();
+        const n = Math.floor((index ? index.count : pos.count) / 3);
+        triCount += n;
+        if (uvScaleM > 0 && geom.getAttribute('uv')) uvTriCount += n;
+      });
+    }
+
+    // The corners in double precision until the grid is built: the normals, the bounds, the welded vertices and the
+    // grid's boxes are worked out from them, as they were from the plain array
+    const tri = new Float64Array(triCount * 9);
+    this.triLayer = new Uint8Array(triCount);
+    this.triUVAt = new Int32Array(triCount);
+    this.triUV = new Float32Array(uvTriCount * 6);
+    let tFill = 0;
+    let uvFill = 0;
+    for (let li = 0; li < sources.length; li++) {
+      const src = sources[li];
+      const uvScaleM = layerUVScale[li];
       src.object.updateWorldMatrix(true, true);
       src.object.traverse((o) => {
         if (!(o instanceof THREE.Mesh)) return;
@@ -878,28 +1115,41 @@ export class TrackColliderQuery implements GroundQuery {
           a.fromBufferAttribute(pos, i0).applyMatrix4(m);
           b.fromBufferAttribute(pos, i1).applyMatrix4(m);
           c.fromBufferAttribute(pos, i2).applyMatrix4(m);
-          tri.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
-          layerOf.push(li);
+          const o9 = tFill * 9;
+          tri[o9] = a.x;
+          tri[o9 + 1] = a.y;
+          tri[o9 + 2] = a.z;
+          tri[o9 + 3] = b.x;
+          tri[o9 + 4] = b.y;
+          tri[o9 + 5] = b.z;
+          tri[o9 + 6] = c.x;
+          tri[o9 + 7] = c.y;
+          tri[o9 + 8] = c.z;
+          this.triLayer[tFill] = li;
           if (uv) {
-            uvAt.push(uvs.length);
-            uvs.push(uv.getX(i0), uv.getY(i0), uv.getX(i1), uv.getY(i1), uv.getX(i2), uv.getY(i2));
+            this.triUVAt[tFill] = uvFill;
+            this.triUV[uvFill] = uv.getX(i0);
+            this.triUV[uvFill + 1] = uv.getY(i0);
+            this.triUV[uvFill + 2] = uv.getX(i1);
+            this.triUV[uvFill + 3] = uv.getY(i1);
+            this.triUV[uvFill + 4] = uv.getX(i2);
+            this.triUV[uvFill + 5] = uv.getY(i2);
+            uvFill += 6;
           } else {
-            uvAt.push(-1);
+            this.triUVAt[tFill] = -1;
           }
+          tFill++;
         }
       });
     }
 
-    this.tris = Float32Array.from(tri);
-    this.triLayer = Uint8Array.from(layerOf);
-    this.triUVAt = Int32Array.from(uvAt);
-    this.triUV = Float32Array.from(uvs);
-    this.triangleCount = layerOf.length;
+    this.tris = new Float32Array(tri);
+    this.triangleCount = triCount;
 
     // Normals (facing up); drop vertical / degenerate triangles from the grid (walls, skirts)
     this.triNormal = new Float32Array(this.triangleCount * 3);
     this.triVertNormal = new Float32Array(this.triangleCount * 9);
-    const keep: boolean[] = new Array(this.triangleCount);
+    const keep = new Uint8Array(this.triangleCount);
     let minX = Infinity;
     let minZ = Infinity;
     let maxX = -Infinity;
@@ -917,7 +1167,7 @@ export class TrackColliderQuery implements GroundQuery {
       let nz = e1x * e2y - e1y * e2x;
       const len = Math.hypot(nx, ny, nz);
       if (len < 1e-9) {
-        keep[t] = false;
+        keep[t] = 0;
         continue;
       }
       if (ny < 0) {
@@ -931,7 +1181,7 @@ export class TrackColliderQuery implements GroundQuery {
       this.triNormal[t * 3] = nx;
       this.triNormal[t * 3 + 1] = ny;
       this.triNormal[t * 3 + 2] = nz;
-      keep[t] = ny > 0.2;
+      keep[t] = ny > 0.2 ? 1 : 0;
       if (!keep[t]) continue;
       for (let k = 0; k < 3; k++) {
         minX = Math.min(minX, tri[o + k * 3]);
@@ -951,16 +1201,12 @@ export class TrackColliderQuery implements GroundQuery {
       // Vertices are welded on a 1 cm grid per layer; the key spans the collider's extent so no two cells share one
       const keyNX = Math.round((maxX - minX) * 100) + 1;
       const keyNZ = Math.round((maxZ - minZ) * 100) + 1;
-      const vNormPool = new Float64Array(this.triangleCount * 9);
       const triVertIdx = new Int32Array(this.triangleCount * 3);
       let poolCount = 0;
       for (let t = 0; t < this.triangleCount; t++) {
         if (!keep[t]) continue;
         const o = t * 9;
         const li = this.triLayer[t];
-        const fnx = this.triNormal[t * 3];
-        const fny = this.triNormal[t * 3 + 1];
-        const fnz = this.triNormal[t * 3 + 2];
         for (let k = 0; k < 3; k++) {
           const vx = Math.round((tri[o + k * 3] - minX) * 100);
           const vz = Math.round((tri[o + k * 3 + 2] - minZ) * 100);
@@ -971,7 +1217,18 @@ export class TrackColliderQuery implements GroundQuery {
             vertMap.set(key, vi);
           }
           triVertIdx[t * 3 + k] = vi;
-          const po = vi * 3;
+        }
+      }
+      vertMap.clear();
+      // Sized by the welded vertices (about half the triangles), and summed in the same order as before
+      const vNormPool = new Float64Array(poolCount * 3);
+      for (let t = 0; t < this.triangleCount; t++) {
+        if (!keep[t]) continue;
+        const fnx = this.triNormal[t * 3];
+        const fny = this.triNormal[t * 3 + 1];
+        const fnz = this.triNormal[t * 3 + 2];
+        for (let k = 0; k < 3; k++) {
+          const po = triVertIdx[t * 3 + k] * 3;
           vNormPool[po] += fnx;
           vNormPool[po + 1] += fny;
           vNormPool[po + 2] += fnz;
@@ -1023,8 +1280,14 @@ export class TrackColliderQuery implements GroundQuery {
     this.minZ = minZ;
     this.nx = grid.nx;
     this.nz = grid.nz;
-    this.cellStart = grid.cellStart;
-    this.cellTris = grid.items;
+    const split =
+      options.splitDenseCells === false
+        ? { cellStart: grid.cellStart, items: grid.items, cellSplit: new Int32Array(grid.nx * grid.nz).fill(-1), cellSplitK: new Uint8Array(grid.nx * grid.nz) }
+        : splitDenseCells(grid, minX, minZ, this.tris);
+    this.cellStart = split.cellStart;
+    this.cellTris = split.items;
+    this.cellSplit = split.cellSplit;
+    this.cellSplitK = split.cellSplitK;
   }
 
   /**
@@ -1058,6 +1321,15 @@ export class TrackColliderQuery implements GroundQuery {
       this.addCandidate(0, t, u, v, h);
     }
     return this.resolve(0, out);
+  }
+
+  /**
+   * `query`'s ground with the kerbs and sausages left out: the road, run-off or other ground they stand on. False
+   * where there is none but a kerb (or nothing).
+   */
+  queryBase(x: number, z: number, probeY: number, out: GroundHit): boolean {
+    if (!this.query(x, z, probeY, out)) return false;
+    return this.resolve(0, out, true, false);
   }
 
   /**
@@ -1156,17 +1428,23 @@ export class TrackColliderQuery implements GroundQuery {
     return found;
   }
 
-  /** Grid cell of (x, z), or -1 off the grid */
+  /** Grid cell of (x, z), or its finer cell in a split one; -1 off the grid */
   private cellAt(x: number, z: number): number {
     const fx = (x - this.minX) / CELL_SIZE_M;
     const fz = (z - this.minZ) / CELL_SIZE_M;
     if (fx < 0 || fz < 0 || fx >= this.nx || fz >= this.nz) return -1;
-    return Math.floor(fz) * this.nx + Math.floor(fx);
+    const cx = Math.floor(fx);
+    const cz = Math.floor(fz);
+    const cell = cz * this.nx + cx;
+    const first = this.cellSplit[cell];
+    if (first < 0) return cell;
+    const k = this.cellSplitK[cell];
+    return first + Math.min(k - 1, Math.floor((fz - cz) * k)) * k + Math.min(k - 1, Math.floor((fx - cx) * k));
   }
 
   /** Point `p` starts a scan with no candidates */
   private clearCandidates(p: number): void {
-    for (let c = p * 4, e = c + 4; c < e; c++) {
+    for (let c = p * CAND_SLOTS, e = c + CAND_SLOTS; c < e; c++) {
       this.candH[c] = -Infinity;
       this.candT[c] = -1;
       this.candU[c] = 0;
@@ -1181,8 +1459,13 @@ export class TrackColliderQuery implements GroundQuery {
    */
   private addCandidate(p: number, t: number, u: number, v: number, h: number): void {
     const cH = this.candH;
-    const c = p * 4;
+    const c = p * CAND_SLOTS;
     const layer = this.layers[this.triLayer[t]];
+    if (layer.fallback) {
+      if (h > cH[c + CAND_FALLBACK]) this.setCandidate(c + CAND_FALLBACK, t, u, v, h);
+      return;
+    }
+    if (layer.override && h > cH[c + CAND_OVERRIDE]) this.setCandidate(c + CAND_OVERRIDE, t, u, v, h);
     if (layer.isRoadCollider) {
       if (h > cH[c + CAND_ROAD]) this.setCandidate(c + CAND_ROAD, t, u, v, h);
       return;
@@ -1218,10 +1501,10 @@ export class TrackColliderQuery implements GroundQuery {
 
   /**
    * Point `p`'s ground from its scanned candidates (see the class notes), into `out`; false when it has none. Unless
-   * `full`, only its height is written (no normal or surface tags).
+   * `full`, only its height is written (no normal or surface tags). Without `raised`, kerbs and sausages are left out.
    */
-  private resolve(p: number, out: GroundHit, full = true): boolean {
-    const c = p * 4;
+  private resolve(p: number, out: GroundHit, full = true, raised = true): boolean {
+    const c = p * CAND_SLOTS;
     const roadH = this.candH[c + CAND_ROAD];
     const roadT = this.candT[c + CAND_ROAD];
     const roadU = this.candU[c + CAND_ROAD];
@@ -1248,7 +1531,15 @@ export class TrackColliderQuery implements GroundQuery {
     let baseH = -Infinity;
     let baseU = 0;
     let baseV = 0;
-    if (driveT >= 0 && (roadT < 0 || driveH >= roadH - 0.5)) {
+    // Ground over the overriding layer by more than `OVERRIDE_REACH_M` is another level (a bridge over it): driven on
+    const overT = this.candT[c + CAND_OVERRIDE];
+    const topH = Math.max(driveT >= 0 ? driveH : -Infinity, roadT >= 0 ? roadH : -Infinity);
+    if (overT >= 0 && topH <= this.candH[c + CAND_OVERRIDE] + OVERRIDE_REACH_M) {
+      baseT = overT;
+      baseH = this.candH[c + CAND_OVERRIDE];
+      baseU = this.candU[c + CAND_OVERRIDE];
+      baseV = this.candV[c + CAND_OVERRIDE];
+    } else if (driveT >= 0 && (roadT < 0 || driveH >= roadH - 0.5)) {
       baseT = driveT;
       baseH = driveH;
       baseU = driveU;
@@ -1259,6 +1550,14 @@ export class TrackColliderQuery implements GroundQuery {
       baseU = roadU;
       baseV = roadV;
     }
+    // A fallback layer where there is no ground, or none near under it
+    const fbT = this.candT[c + CAND_FALLBACK];
+    if (fbT >= 0 && (baseT < 0 || this.candH[c + CAND_FALLBACK] > baseH + FALLBACK_OVER_M)) {
+      baseT = fbT;
+      baseH = this.candH[c + CAND_FALLBACK];
+      baseU = this.candU[c + CAND_FALLBACK];
+      baseV = this.candV[c + CAND_FALLBACK];
+    }
 
     let contactT: number;
     let contactH: number;
@@ -1268,7 +1567,7 @@ export class TrackColliderQuery implements GroundQuery {
     let normalU: number;
     let normalV: number;
     if (baseT >= 0) {
-      if (raisedT >= 0 && raisedH >= baseH - (this.fitted ? SURFACE_MATCH_M : 0) && raisedH <= baseH + 0.6) {
+      if (raised && raisedT >= 0 && raisedH >= baseH - (this.fitted ? SURFACE_MATCH_M : 0) && raisedH <= baseH + 0.6) {
         const maxRise = this.layers[this.triLayer[raisedT]].props.maxRiseM;
         contactT = raisedT;
         contactH = Math.min(Math.max(baseH, raisedH), baseH + maxRise);
@@ -1292,6 +1591,8 @@ export class TrackColliderQuery implements GroundQuery {
         normalU = baseU;
         normalV = baseV;
       }
+    } else if (!raised) {
+      return false;
     } else if (raisedT >= 0) {
       contactT = raisedT;
       contactH = raisedH;
@@ -1320,7 +1621,7 @@ export class TrackColliderQuery implements GroundQuery {
     let bestTagT = -1;
     let bestTagH = -Infinity;
     let bestTagRaised = false;
-    if (RAISED_SURFACES.has(this.layers[this.triLayer[contactT]].surface)) {
+    if (RAISED_SURFACES.has(this.layers[this.triLayer[contactT]].surface) || this.layers[this.triLayer[contactT]].override) {
       bestTagT = contactT;
       bestTagH = contactH;
       bestTagRaised = true;
@@ -1364,11 +1665,11 @@ export class TrackColliderQuery implements GroundQuery {
   private readonly groupX = new Float64Array(GROUND_QUERY_MANY_MAX);
   private readonly groupZ = new Float64Array(GROUND_QUERY_MANY_MAX);
   private readonly groupSlots = new Int32Array(GROUND_QUERY_MANY_MAX);
-  /** Per point, its highest road-collider / raised / any / drivable candidate (`CAND_*`): height, triangle, u, v */
-  private readonly candH = new Float64Array(GROUND_QUERY_MANY_MAX * 4);
-  private readonly candT = new Int32Array(GROUND_QUERY_MANY_MAX * 4);
-  private readonly candU = new Float64Array(GROUND_QUERY_MANY_MAX * 4);
-  private readonly candV = new Float64Array(GROUND_QUERY_MANY_MAX * 4);
+  /** Per point, its highest road-collider / raised / any / drivable / overriding candidate (`CAND_*`): height, triangle, u, v */
+  private readonly candH = new Float64Array(GROUND_QUERY_MANY_MAX * CAND_SLOTS);
+  private readonly candT = new Int32Array(GROUND_QUERY_MANY_MAX * CAND_SLOTS);
+  private readonly candU = new Float64Array(GROUND_QUERY_MANY_MAX * CAND_SLOTS);
+  private readonly candV = new Float64Array(GROUND_QUERY_MANY_MAX * CAND_SLOTS);
   /** Per point, up to `MAX_TAGS` tagged surfaces (height, triangle) */
   private readonly tagCount = new Int32Array(GROUND_QUERY_MANY_MAX);
   private readonly scratchH = new Float64Array(GROUND_QUERY_MANY_MAX * MAX_TAGS);
@@ -1443,13 +1744,254 @@ export interface TrackWallBuffers {
 /** Whether a wall face at (x, z) with horizontal normal (nx, nz) faces the road (its normal points toward the centreline) */
 export type RoadFacing = (x: number, z: number, nx: number, nz: number) => boolean;
 
+/** Predicate returning true when a generated wall-collider segment (ax, az) -> (bx, bz) should be omitted */
+export type WallSegmentFilter = (ax: number, az: number, bx: number, bz: number) => boolean;
+
+/**
+ * Drawn barriers made walls within part of a circuit only (track data `mesh.barrierAreas`): a mesh drawn round the whole
+ * circuit that the converted circuit gives no collider in one place. Jeddah's concrete walls and TecPro beside its pit
+ * entry and exit, behind its pit wall from the lap, had none (issue #426)
+ */
+export interface DrawnBarrierArea {
+  /** Mesh names, matched as `barrierMeshes` are (a mesh's `name` or its exported `name_chunkN` parts) */
+  meshes: readonly string[];
+  /** The area: a polygon of [x, z] points in the circuit's world (m). A face is a wall when its middle lies inside */
+  within: readonly (readonly [number, number])[];
+}
+
+/** An area's polygon as flat coordinates, with its bounding box: most of a circuit-wide mesh's faces lie outside it */
+interface AreaPolygon {
+  xs: Float64Array;
+  zs: Float64Array;
+  minX: number;
+  minZ: number;
+  maxX: number;
+  maxZ: number;
+}
+
+function areaPolygon(within: DrawnBarrierArea['within']): AreaPolygon {
+  const xs = Float64Array.from(within, (p) => p[0]);
+  const zs = Float64Array.from(within, (p) => p[1]);
+  return { xs, zs, minX: Math.min(...xs), minZ: Math.min(...zs), maxX: Math.max(...xs), maxZ: Math.max(...zs) };
+}
+
+/** Whether (x, z) lies inside one of the polygons (even-odd rule) */
+function insideAreas(x: number, z: number, polys: readonly AreaPolygon[]): boolean {
+  for (const { xs, zs, minX, minZ, maxX, maxZ } of polys) {
+    if (x < minX || x > maxX || z < minZ || z > maxZ) continue;
+    let inside = false;
+    for (let i = 0, j = xs.length - 1; i < xs.length; j = i++) {
+      if (zs[i] > z !== zs[j] > z && x < ((xs[j] - xs[i]) * (z - zs[i])) / (zs[j] - zs[i]) + xs[i]) inside = !inside;
+    }
+    if (inside) return true;
+  }
+  return false;
+}
+
+/** Minimal pit-lane shape needed to clear blocking wall collider segments at entry, exit, lane and boxes */
+export interface PitLaneWallMask {
+  readonly px: ArrayLike<number>;
+  readonly pz: ArrayLike<number>;
+  readonly cum: ArrayLike<number>;
+  readonly leaveM: number;
+  readonly rejoinM: number;
+  readonly boxes?: readonly { readonly x: number; readonly z: number; readonly laneM: number }[];
+  pointAt?(laneM: number): { readonly x: number; readonly z: number };
+}
+
+/** Clearance half-width (m) around the pit lane entry/exit mouths where wall collider panels must not intrude */
+const PIT_MOUTH_CLEAR_M = 2.5;
+/** Distance before leaveM / after rejoinM included in the pit entry/exit mouth (m) */
+const PIT_MOUTH_OUTSIDE_M = 35;
+/** Distance inside the lane from leaveM / rejoinM treated as the entry / exit mouth (m) */
+const PIT_MOUTH_SPAN_M = 45;
+/** Minimum unobstructed half-width (m) along the full pit lane centerline */
+const PIT_CORRIDOR_CLEAR_M = 2.0;
+/** Clearance radius (m) around each pit box centre so wall collider segments never cut through a box */
+const PIT_BOX_CLEAR_M = 1.6;
+
+/**
+ * Returns a `WallSegmentFilter` that strips `Track_Collider_Wall_*` panels cutting across a circuit's pit lane
+ * entry, exit, fast-lane corridor, or pit boxes (generated where the outer track barrier steps around the pit lane),
+ * while leaving parallel pit walls and outer garage walls intact.
+ */
+export function pitLaneWallExcluder(pitLane: PitLaneWallMask | null | undefined): WallSegmentFilter | undefined {
+  if (!pitLane || pitLane.px.length < 2) return undefined;
+  const { px, pz, cum, leaveM, rejoinM } = pitLane;
+  const n = px.length;
+  // Collect the pit-lane centerline samples covering [leaveM - PIT_MOUTH_OUTSIDE_M, rejoinM + PIT_MOUTH_OUTSIDE_M]
+  const startM = Math.max(0, leaveM - PIT_MOUTH_OUTSIDE_M);
+  const endM = Math.min(cum[n - 1], rejoinM + PIT_MOUTH_OUTSIDE_M);
+  const xs: number[] = [];
+  const zs: number[] = [];
+  const ms: number[] = [];
+  let minX = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxZ = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const m = cum[i];
+    if (m < startM - 2 || m > endM + 2) continue;
+    const x = px[i];
+    const z = pz[i];
+    xs.push(x);
+    zs.push(z);
+    ms.push(m);
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  if (xs.length < 2) return undefined;
+
+  // Pit box footprints and fast-lane-to-box approach rays
+  const boxCoords: number[] = []; // [bx, bz, lx, lz] per box
+  if (pitLane.boxes?.length) {
+    const sampleLaneXZ = (laneM: number): { x: number; z: number } => {
+      if (pitLane.pointAt) return pitLane.pointAt(laneM);
+      let lo = 0;
+      let hi = n - 1;
+      while (hi - lo > 1) {
+        const mid = (lo + hi) >> 1;
+        if (cum[mid] <= laneM) lo = mid;
+        else hi = mid;
+      }
+      const span = cum[hi] - cum[lo];
+      const t = span > 1e-6 ? Math.max(0, Math.min(1, (laneM - cum[lo]) / span)) : 0;
+      return { x: px[lo] + (px[hi] - px[lo]) * t, z: pz[lo] + (pz[hi] - pz[lo]) * t };
+    };
+    for (const b of pitLane.boxes) {
+      const lp = sampleLaneXZ(b.laneM);
+      boxCoords.push(b.x, b.z, lp.x, lp.z);
+      if (b.x < minX) minX = b.x;
+      if (b.x > maxX) maxX = b.x;
+      if (b.z < minZ) minZ = b.z;
+      if (b.z > maxZ) maxZ = b.z;
+    }
+  }
+
+  const pad = Math.max(PIT_MOUTH_CLEAR_M, PIT_BOX_CLEAR_M) + 1;
+  minX -= pad;
+  maxX += pad;
+  minZ -= pad;
+  maxZ += pad;
+
+  const cross2 = (ux: number, uz: number, vx: number, vz: number) => ux * vz - uz * vx;
+  const segsCross = (ax: number, az: number, bx: number, bz: number, cx: number, cz: number, dx: number, dz: number): boolean => {
+    const rx = bx - ax;
+    const rz = bz - az;
+    const sx = dx - cx;
+    const sz = dz - cz;
+    const den = cross2(rx, rz, sx, sz);
+    if (Math.abs(den) < 1e-9) return false;
+    const qpx = cx - ax;
+    const qpz = cz - az;
+    const t = cross2(qpx, qpz, sx, sz) / den;
+    const u = cross2(qpx, qpz, rx, rz) / den;
+    return t >= 0 && t <= 1 && u >= 0 && u <= 1;
+  };
+  const ptSegDist2 = (qx: number, qz: number, ax: number, az: number, bx: number, bz: number): number => {
+    const dx = bx - ax;
+    const dz = bz - az;
+    const l2 = dx * dx + dz * dz;
+    const t = l2 > 0 ? Math.max(0, Math.min(1, ((qx - ax) * dx + (qz - az) * dz) / l2)) : 0;
+    const ex = ax + t * dx - qx;
+    const ez = az + t * dz - qz;
+    return ex * ex + ez * ez;
+  };
+
+  const mouth2 = PIT_MOUTH_CLEAR_M * PIT_MOUTH_CLEAR_M;
+  const corridor2 = PIT_CORRIDOR_CLEAR_M * PIT_CORRIDOR_CLEAR_M;
+  const box2 = PIT_BOX_CLEAR_M * PIT_BOX_CLEAR_M;
+
+  return (ax: number, az: number, bx: number, bz: number): boolean => {
+    if (Math.max(ax, bx) < minX || Math.min(ax, bx) > maxX || Math.max(az, bz) < minZ || Math.min(az, bz) > maxZ) {
+      return false;
+    }
+    for (let i = 0; i < xs.length; i++) {
+      const m = ms[i];
+      const inMouth =
+        (m >= startM && m <= leaveM + PIT_MOUTH_SPAN_M) ||
+        (m >= rejoinM - PIT_MOUTH_SPAN_M && m <= endM);
+      const limit2 = inMouth ? mouth2 : corridor2;
+      if (ptSegDist2(xs[i], zs[i], ax, az, bx, bz) < limit2) return true;
+      if (i + 1 < xs.length && segsCross(xs[i], zs[i], xs[i + 1], zs[i + 1], ax, az, bx, bz)) return true;
+    }
+    for (let i = 0; i < boxCoords.length; i += 4) {
+      const qx = boxCoords[i];
+      const qz = boxCoords[i + 1];
+      if (ptSegDist2(qx, qz, ax, az, bx, bz) < box2) return true;
+      if (segsCross(boxCoords[i + 2], boxCoords[i + 3], qx, qz, ax, az, bx, bz)) return true;
+    }
+    return false;
+  };
+}
+
 /** A drawn barrier's face steeper than this (|normal.y|) is a top or an underside, not a wall */
 const DRAWN_BARRIER_MAX_NORMAL_Y = 0.5;
 /**
  * A drawn barrier's face shorter than this (m) is a rounded end or a cap, not a wall: a probe beside a 0.1 m face of
- * Monaco's Armco curls read as a metre past it and threw the car back along the road a metre at a step
+ * Monaco's Armco curls read as a metre past it and threw the car back along the road a metre at a step. Under 0.5 m:
+ * the rail at Rascasse's inner apex is drawn in 0.46-0.48 m faces (issue #404)
  */
-const DRAWN_BARRIER_MIN_FACE_M = 0.5;
+const DRAWN_BARRIER_MIN_FACE_M = 0.45;
+/**
+ * Shorter road-facing faces of a drawn barrier (down to DRAWN_BARRIER_MIN_RUN_FACE_M) still make a wall where they join
+ * end to end into a run at least this long (m), measured corner to corner of the run's box: a rail bent round a tight
+ * corner is drawn in 0.24-0.34 m faces (Monaco's inner rail at Anthony Noghès, issue #404)
+ */
+const DRAWN_BARRIER_MIN_RUN_M = 1;
+/** A drawn face shorter than this (m) is never a wall, in a run or not: the 0.1 m faces of an Armco's rounded end */
+const DRAWN_BARRIER_MIN_RUN_FACE_M = 0.2;
+/** Ends of short drawn faces closer than this (m) are taken as the same point when joining them into runs */
+const DRAWN_BARRIER_JOIN_M = 0.01;
+
+/**
+ * Appends to `out` the segments of `short` (WALL_SEGMENT_STRIDE each) that join end to end into a run whose box spans
+ * at least DRAWN_BARRIER_MIN_RUN_M corner to corner
+ */
+function keepLongRuns(short: readonly number[], out: number[]): void {
+  const n = short.length / WALL_SEGMENT_STRIDE;
+  if (n === 0) return;
+  const parent = new Int32Array(n);
+  for (let i = 0; i < n; i++) parent[i] = i;
+  const root = (i: number): number => {
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]];
+      i = parent[i];
+    }
+    return i;
+  };
+  const byEnd = new Map<string, number>();
+  const join = (i: number, x: number, z: number) => {
+    const key = `${Math.round(x / DRAWN_BARRIER_JOIN_M)},${Math.round(z / DRAWN_BARRIER_JOIN_M)}`;
+    const j = byEnd.get(key);
+    if (j === undefined) byEnd.set(key, i);
+    else parent[root(i)] = root(j);
+  };
+  for (let i = 0; i < n; i++) {
+    const o = i * WALL_SEGMENT_STRIDE;
+    join(i, short[o], short[o + 1]);
+    join(i, short[o + 2], short[o + 3]);
+  }
+  const box = new Map<number, [number, number, number, number]>();
+  for (let i = 0; i < n; i++) {
+    const o = i * WALL_SEGMENT_STRIDE;
+    const r = root(i);
+    const b = box.get(r) ?? [Infinity, Infinity, -Infinity, -Infinity];
+    b[0] = Math.min(b[0], short[o], short[o + 2]);
+    b[1] = Math.min(b[1], short[o + 1], short[o + 3]);
+    b[2] = Math.max(b[2], short[o], short[o + 2]);
+    b[3] = Math.max(b[3], short[o + 1], short[o + 3]);
+    box.set(r, b);
+  }
+  for (let i = 0; i < n; i++) {
+    const b = box.get(root(i))!;
+    if (Math.hypot(b[2] - b[0], b[3] - b[1]) < DRAWN_BARRIER_MIN_RUN_M) continue;
+    const o = i * WALL_SEGMENT_STRIDE;
+    for (let k = 0; k < WALL_SEGMENT_STRIDE; k++) out.push(short[o + k]);
+  }
+}
 
 export class TrackWallQuery implements WallQuery {
   /** The stamps only stop a segment being listed twice in one query: no answer depends on an earlier one */
@@ -1467,22 +2009,53 @@ export class TrackWallQuery implements WallQuery {
   private queryId = 0;
 
   /**
-   * Every node with `userData.collider === 'wall'` (or named `Track_Collider_Wall_*`) under the track root, and the
-   * drawn barriers named in `barrierMeshes` (a mesh `name` or its exported `name_chunkN` parts)
+   * Every node with `userData.collider === 'wall'` (or named `Track_Collider_Wall_*`) under the track root, the
+   * drawn barriers named in `barrierMeshes` (a mesh `name` or its exported `name_chunkN` parts), and those named in
+   * `barrierAreas` within their areas.
+   * `excludeSegment`, when provided, omits generated wall-collider segments that match (e.g. pit-lane entry/exit
+   * return panels) while keeping drawn barriers untouched.
    */
-  static fromTrackRoot(root: THREE.Object3D, barrierMeshes: readonly string[] = [], facesRoad?: RoadFacing): TrackWallQuery {
+  static fromTrackRoot(
+    root: THREE.Object3D,
+    barrierMeshes: readonly string[] = [],
+    facesRoad?: RoadFacing,
+    excludeSegment?: WallSegmentFilter,
+    barrierAreas: readonly DrawnBarrierArea[] = []
+  ): TrackWallQuery {
     root.updateMatrixWorld(true);
     const walls: THREE.Object3D[] = [];
     const drawn = new Set<THREE.Object3D>();
-    const barrier = (name: string) => barrierMeshes.some((b) => name === b || (name.startsWith(`${b}_chunk`) && /^\d+$/.test(name.slice(b.length + 6))));
+    const within = new Map<THREE.Object3D, DrawnBarrierArea['within'][]>();
+    const named = (names: readonly string[], name: string) =>
+      names.some((b) => name === b || (name.startsWith(`${b}_chunk`) && /^\d+$/.test(name.slice(b.length + 6))));
+    const areaBoxes = barrierAreas.map((a) => {
+      const xs = a.within.map((p) => p[0]);
+      const zs = a.within.map((p) => p[1]);
+      return { minX: Math.min(...xs), minZ: Math.min(...zs), maxX: Math.max(...xs), maxZ: Math.max(...zs) };
+    });
+    const box = new THREE.Box3();
     root.traverse((obj) => {
       if (obj.userData?.collider === 'wall' || obj.name.startsWith('Track_Collider_Wall')) walls.push(obj);
-      else if (barrierMeshes.length && obj instanceof THREE.Mesh && barrier(obj.name)) {
+      else if ((barrierMeshes.length || barrierAreas.length) && obj instanceof THREE.Mesh) {
+        // A mesh named whole is a wall everywhere; else only within the areas that name it and that its box meets
+        const whole = named(barrierMeshes, obj.name);
+        let areas: DrawnBarrierArea['within'][] = [];
+        if (!whole && barrierAreas.some((a) => named(a.meshes, obj.name))) {
+          box.setFromObject(obj);
+          areas = barrierAreas
+            .filter((a, i) => {
+              const b = areaBoxes[i];
+              return named(a.meshes, obj.name) && box.min.x <= b.maxX && box.max.x >= b.minX && box.min.z <= b.maxZ && box.max.z >= b.minZ;
+            })
+            .map((a) => a.within);
+        }
+        if (!whole && !areas.length) return;
         walls.push(obj);
         drawn.add(obj);
+        if (areas.length) within.set(obj, areas);
       }
     });
-    return new TrackWallQuery(walls, { drawn, facesRoad });
+    return new TrackWallQuery(walls, { drawn, facesRoad, excludeSegment, within });
   }
 
   /** The walls rebuilt from their data (`toBuffers`), e.g. in a worker */
@@ -1497,10 +2070,19 @@ export class TrackWallQuery implements WallQuery {
 
   /**
    * `drawn`: barriers drawn for the eye, not built as colliders. A solid one (a rail with a back, a top and end caps)
-   * keeps only its upright faces at least DRAWN_BARRIER_MIN_FACE_M long, and of those (with `facesRoad`) the ones
-   * facing the road, as a collider wall is built: one face, along the road
+   * keeps only its upright faces at least DRAWN_BARRIER_MIN_FACE_M long (or at least DRAWN_BARRIER_MIN_RUN_FACE_M in a
+   * run at least DRAWN_BARRIER_MIN_RUN_M long), and of those (with `facesRoad`) the ones facing the road, as a collider wall is
+   * built: one face, along the road. `within`: a drawn barrier's areas, where it has any: its faces outside them are no wall
    */
-  constructor(objects: THREE.Object3D[] | TrackWallBuffers, drawnBarriers?: { drawn: ReadonlySet<THREE.Object3D>; facesRoad?: RoadFacing }) {
+  constructor(
+    objects: THREE.Object3D[] | TrackWallBuffers,
+    drawnBarriers?: {
+      drawn: ReadonlySet<THREE.Object3D>;
+      facesRoad?: RoadFacing;
+      excludeSegment?: WallSegmentFilter;
+      within?: ReadonlyMap<THREE.Object3D, readonly DrawnBarrierArea['within'][]>;
+    }
+  ) {
     if (!Array.isArray(objects)) {
       this.segments = objects.segments;
       this.segmentCount = objects.segments.length / WALL_SEGMENT_STRIDE;
@@ -1515,12 +2097,16 @@ export class TrackWallQuery implements WallQuery {
     }
     const segs: number[] = [];
     const seen = new Set<string>();
+    /** Drawn barriers' road-facing faces under DRAWN_BARRIER_MIN_FACE_M: walls only where they join into a long run */
+    const shortSegs: number[] = [];
     const p = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
     const e1 = new THREE.Vector3();
     const e2 = new THREE.Vector3();
     for (const obj of objects) {
       obj.updateWorldMatrix(true, true);
       const drawn = drawnBarriers?.drawn.has(obj) === true;
+      const within = drawn ? drawnBarriers?.within?.get(obj) : undefined;
+      const areas = within?.map(areaPolygon);
       obj.traverse((o) => {
         if (!(o instanceof THREE.Mesh)) return;
         const geom = o.geometry as THREE.BufferGeometry;
@@ -1531,11 +2117,14 @@ export class TrackWallQuery implements WallQuery {
         for (let i = 0; i + 2 < n; i += 3) {
           for (let k = 0; k < 3; k++) p[k].fromBufferAttribute(pos, index ? index.getX(i + k) : i + k).applyMatrix4(o.matrixWorld);
           if (drawn) {
+            const cx = (p[0].x + p[1].x + p[2].x) / 3;
+            const cz = (p[0].z + p[1].z + p[2].z) / 3;
+            if (areas && !insideAreas(cx, cz, areas)) continue;
             e1.subVectors(p[1], p[0]).cross(e2.subVectors(p[2], p[0]));
             const len = e1.length();
             if (!(len > 0) || Math.abs(e1.y) / len > DRAWN_BARRIER_MAX_NORMAL_Y) continue;
             const facing = drawnBarriers?.facesRoad;
-            if (facing && !facing((p[0].x + p[1].x + p[2].x) / 3, (p[0].z + p[1].z + p[2].z) / 3, e1.x / len, e1.z / len)) continue;
+            if (facing && !facing(cx, cz, e1.x / len, e1.z / len)) continue;
           }
           let best = -1;
           let ia = 0;
@@ -1552,7 +2141,8 @@ export class TrackWallQuery implements WallQuery {
               ib = v;
             }
           }
-          if (best < (drawn ? DRAWN_BARRIER_MIN_FACE_M : 0.05)) continue;
+          if (best < (drawn ? DRAWN_BARRIER_MIN_RUN_FACE_M : 0.05)) continue;
+          const short = drawn && best < DRAWN_BARRIER_MIN_FACE_M;
           const a = p[ia];
           const b = p[ib];
           const yMin = Math.min(p[0].y, p[1].y, p[2].y);
@@ -1560,13 +2150,15 @@ export class TrackWallQuery implements WallQuery {
           // Order the endpoints so both halves of a quad give the same key
           const swap = a.x > b.x || (a.x === b.x && a.z > b.z);
           const [s, e] = swap ? [b, a] : [a, b];
+          if (!drawn && drawnBarriers?.excludeSegment?.(s.x, s.z, e.x, e.z)) continue;
           const key = `${Math.round(s.x * 50)},${Math.round(s.z * 50)},${Math.round(e.x * 50)},${Math.round(e.z * 50)}`;
           if (seen.has(key)) continue;
           seen.add(key);
-          segs.push(s.x, s.z, e.x, e.z, yMin, yMax);
+          (short ? shortSegs : segs).push(s.x, s.z, e.x, e.z, yMin, yMax);
         }
       });
     }
+    keepLongRuns(shortSegs, segs);
     this.segments = Float32Array.from(segs);
     this.segmentCount = segs.length / WALL_SEGMENT_STRIDE;
     this.stamp = new Uint32Array(this.segmentCount);

@@ -170,6 +170,13 @@ impl LcProcess {
             None => cmd.env_remove("MONZAIRE_TRACK"),
         };
         cmd.env("MONZAIRE_CAR", car);
+        // A converted car's folder: its car.json may give its own physics (a patch on one of the vehicle models)
+        let car_dir = crate::car_model::cars_dir().join(car);
+        if car_dir.join("car.json").exists() {
+            cmd.env("MONZAIRE_CAR_DIR", &car_dir);
+        } else {
+            cmd.env_remove("MONZAIRE_CAR_DIR");
+        }
         let mut child = cmd
             .arg("server.cjs")
             .current_dir(&dir)

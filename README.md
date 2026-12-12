@@ -1,8 +1,8 @@
 # Monzaire
 
 Um simulador de corrida para PC escrito em Rust com [Bevy](https://bevyengine.org) 0.20. Ele usa a física de carro
-do [LibreCorsa](https://github.com/librecorsa/librecorsa), tal como foi lançada sob a licença MIT (commit
-`70b4bf7fb`, 15/11/2026).
+do [LibreCorsa](https://github.com/librecorsa/librecorsa): a versão MIT (commit `70b4bf7fb`, 15/11/2026) e,
+desde 12/12/2026, o código AGPL-3.0 atual (física, HUD, câmeras e o conversor de mods).
 
 > O Monzaire é um projeto independente. Ele é baseado na física do LibreCorsa, mas não é feito, aprovado nem
 > patrocinado pelo LibreCorsa.
@@ -147,7 +147,21 @@ O `npm run realism` compara o carro com os números reais.
 Para criar um carro novo, copie o perfil do LC26 em `src/monzaire/cars/`. Veja
 [docs/PORTING_CARS.md](docs/PORTING_CARS.md).
 
+## Importar mods (carros e pistas)
+
+Converte um carro ou pista que você tem de outro jogo (Assetto Corsa sem criptografia, Speed Dreams, pista do
+Blender) com o conversor do LibreCorsa, em `converter/`, e instala na sua pasta de dados, só para uso pessoal:
+
+```sh
+node tools/import_mod.mjs <pasta ou arquivo .7z/.zip/.rar>
+```
+
+O conversor precisa de Node, uv e Python 3.14 (a pasta `toolchain` que o app do LibreCorsa baixa, ou a mesma em
+`~/Library/Application Support/Monzaire/toolchain`). O carro convertido aparece sozinho no menu, com a física que o
+conversor ajustou sobre um dos modelos de carro.
+
 ## Licença
 
-MIT. Veja `LICENSE`, que mantém o aviso MIT do LibreCorsa para o código que veio dele. Sem marcas reais: nenhum
+AGPL-3.0. Veja `LICENSE`, que mantém o aviso MIT do LibreCorsa para o código do commit `70b4bf7fb` e diz o que
+veio do código AGPL dele. Sem marcas reais: nenhum
 logo de equipe, nenhuma marca de pneu.

@@ -288,6 +288,7 @@ impl Settings {
 // The cars and circuits
 // ---------------------------------------------------------------------------------------------------------------------
 
+#[derive(Clone, Copy)]
 pub struct CarInfo {
     pub id: &'static str,
     pub name: &'static str,
@@ -298,7 +299,8 @@ pub struct CarInfo {
     pub behaviour: &'static str,
 }
 
-pub const CARS: &[CarInfo] = &[
+/// The game's own cars
+const OWN_CARS: &[CarInfo] = &[
     CarInfo {
         id: "lc26",
         name: "F1 2026",
@@ -333,8 +335,40 @@ pub const CARS: &[CarInfo] = &[
     },
 ];
 
+static CAR_LIST: std::sync::OnceLock<Vec<CarInfo>> = std::sync::OnceLock::new();
+
+/// The cars: the game's own, then every converted one in the cars folder whose car.json names it (read once)
+pub fn cars() -> &'static [CarInfo] {
+    CAR_LIST.get_or_init(|| {
+        let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+        let mut out: Vec<CarInfo> = OWN_CARS.iter().map(|c| CarInfo { ..*c }).collect();
+        if let Ok(rd) = std::fs::read_dir(crate::car_model::cars_dir()) {
+            let mut v: Vec<_> = rd.flatten().filter(|e| e.path().join("car.json").exists()).collect();
+            v.sort_by_key(|e| e.file_name());
+            for e in v {
+                let id = e.file_name().to_string_lossy().into_owned();
+                if out.iter().any(|c| c.id == id) {
+                    continue;
+                }
+                let m: Value = std::fs::read_to_string(e.path().join("car.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+                let Some(name) = m["name"].as_str() else { continue };
+                let year = m["year"].as_u64().map(|y| y.to_string()).unwrap_or_default();
+                out.push(CarInfo {
+                    id: leak(id),
+                    name: leak(name.to_string()),
+                    class: leak(m["class"].as_str().unwrap_or("Carro importado").to_string()),
+                    stats: [(leak(year), "ano"), (leak(m["base"].as_str().unwrap_or("").to_string()), "física base"), ("", "")],
+                    specs: leak(m["sub"].as_str().unwrap_or("Carro convertido de um mod").to_string()),
+                    behaviour: leak(m["credit"].as_str().map(|c| format!("Mod de {c}. Só para uso pessoal.")).unwrap_or_else(|| "Mod convertido. Só para uso pessoal.".into())),
+                });
+            }
+        }
+        out
+    })
+}
+
 pub fn car_info(id: &str) -> &'static CarInfo {
-    CARS.iter().find(|c| c.id == id).unwrap_or(&CARS[0])
+    cars().iter().find(|c| c.id == id).unwrap_or(&cars()[0])
 }
 
 /// A circuit and what the menu says about it
@@ -605,7 +639,7 @@ impl Menu {
     /// The car the list's focus is on (the showroom shows it)
     pub fn previewed_car(&self) -> Option<String> {
         match (self.screen, self.items.get(self.focus)) {
-            (Screen::Car, Some(Item::PickCar(i))) => Some(CARS[*i].id.to_string()),
+            (Screen::Car, Some(Item::PickCar(i))) => Some(cars()[*i].id.to_string()),
             (Screen::Career, Some(Item::Event(k))) => Some(crate::modes::EVENTS[*k].car.to_string()),
             _ => None,
         }
@@ -789,7 +823,7 @@ fn items_for(screen: Screen) -> Vec<Item> {
         }
         Screen::Car => {
             let mut v = vec![Item::Back];
-            v.extend((0..CARS.len()).map(Item::PickCar));
+            v.extend((0..cars().len()).map(Item::PickCar));
             v
         }
         Screen::Track => {
@@ -845,7 +879,7 @@ fn row(item: &Item, s: &Settings) -> (String, Control) {
         Item::Resume => ("Continuar".into(), None),
         Item::Restart => ("Reiniciar do grid".into(), None),
         Item::BackToMenu => ("Trocar carro ou pista".into(), Chevron(String::new())),
-        Item::PickCar(i) => (CARS[*i].name.into(), Check(CARS[*i].id == s.car, CARS[*i].class.into())),
+        Item::PickCar(i) => (cars()[*i].name.into(), Check(cars()[*i].id == s.car, cars()[*i].class.into())),
         Item::PickTrack(id) => (track_name(id), Check(*id == s.track, track_info(id).place.split(" · ").last().unwrap_or("").to_string())),
         Item::Tab(t) => (t.label().into(), None),
         Item::Back => ("Voltar".into(), None),
@@ -1250,7 +1284,7 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
         // The first row that is not navigation, or the chosen car / circuit
         menu.focus = menu.items.iter().position(|i| !matches!(i, Item::Tab(_) | Item::Back)).unwrap_or(0);
         if let Some(k) = menu.items.iter().position(|i| match i {
-            Item::PickCar(c) => CARS[*c].id == s.car,
+            Item::PickCar(c) => cars()[*c].id == s.car,
             Item::PickTrack(t) => *t == s.track,
             _ => false,
         }) {
@@ -1518,7 +1552,7 @@ fn activate(item: &Item, menu: &mut Menu, settings: &mut Settings, next: &mut Ne
             *drive_cmd = crate::SessionCommand::BackToMenu;
         }
         Item::PickCar(i) => {
-            settings.car = CARS[*i].id.into();
+            settings.car = cars()[*i].id.into();
             settings.save();
             menu.screen = Screen::Main;
         }
@@ -1747,7 +1781,7 @@ fn refresh(
         }
     }
     let car = match menu.items.get(menu.focus) {
-        Some(Item::PickCar(i)) => &CARS[*i],
+        Some(Item::PickCar(i)) => &cars()[*i],
         _ => car_info(&settings.car),
     };
     let track = track_info(&menu.previewed_track().unwrap_or_else(|| settings.track.clone()));

@@ -33,26 +33,145 @@ export interface ControlInputs {
   padSteer?: number; // Optional raw gamepad thumbstick [-1..1] (+ = right), run through the steering assist
   kbSteer?: number; // Optional keyboard steering direction (-1 left, 0, +1 right), always run through the steering assist
   clutch?: number; // Optional manual clutch [0..1]
+  /** False when the active input device has no clutch bound; forces auto-clutch fallback so manual clutch cannot soft-lock */
+  clutchBound?: boolean;
+  /** Handbrake [0..1] on the rear wheels of a car that has one (`BrakesData.handbrakeTorqueNm`); a car without one ignores it */
+  handbrake?: number;
   manualOverride: boolean;
+  /** One-frame press: use the Overtake earned in a race, or stop using it (a 2026 F1 car) */
+  overtake?: boolean;
   toggleXMode: boolean;
   shiftUp: boolean;
   shiftDown: boolean;
+  neutral?: boolean; // One-frame press: out of gear (both shift buttons at once, or the Neutral key / button)
+  /** One-frame press: straight into reverse (−1, near a standstill) or first (1), past neutral: the touch Reverse and Drive buttons */
+  selectGear?: -1 | 1;
 }
 
 export type CameraMode =
+  | "chase_close"
   | "chase"
+  | "chase_far"
+  | "chase_low"
   | "tv_pod"
   | "cockpit_shoulder"
   | "cockpit"
   | "dash"
   | "nose"
   | "helicopter"
-  | "tv_side";
+  | "tv_side"
+  | "free";
 
-/** Dry slicks, then the treaded rain tyres: intermediate (damp / light rain) and full wet (standing water) */
-export type TireCompound = "soft" | "medium" | "hard" | "intermediate" | "wet";
+/**
+ * Dry slicks, then the treaded rain tyres: intermediate (damp / light rain) and full wet (standing water). A super soft
+ * slick only on a car whose data has a fourth dry compound (`CarPhysicsConfig.compoundSlots.supersoft`)
+ */
+export type TireCompound = "supersoft" | "soft" | "medium" | "hard" | "intermediate" | "wet";
 
-export type LiveryId = "librecorsa" | "aurora" | "verdant" | "oracle_red_bull";
+/** Every compound, softest first (what a lap, a shared setup or a peer may name; a car offers its own: `carTyreCompounds`) */
+export const TIRE_COMPOUNDS: readonly TireCompound[] = ["supersoft", "soft", "medium", "hard", "intermediate", "wet"];
+
+export type LiveryCategory = "house" | "grid2026" | "retro" | "custom" | "mod";
+
+export type F1AtlasCarId = "lc26" | "lc25";
+
+/** How a painted F1 atlas is laid out: six flat views of the car, or the body unfolded into one area */
+export type F1AtlasLayout = "views" | "unfolded";
+
+export type LiveryFinish = "gloss" | "satin" | "matte" | "metallic" | "chrome";
+
+export type LiveryPatternId =
+  | "librecorsa"
+  | "aurora"
+  | "verdant"
+  | "papaya26"
+  | "rosso26"
+  | "silver26"
+  | "cobalt26"
+  | "emerald26"
+  | "bleu26"
+  | "royal26"
+  | "bianco26"
+  | "carbon26"
+  | "titanium26"
+  | "crest26"
+  | "retro88_chevron"
+  | "retro78_pinstripe"
+  | "retro93_tri"
+  | "retro05_sky"
+  | "retro09_fluoro"
+  | "retro99_hornet"
+  | "custom";
+
+export interface LiverySponsorSet {
+  /** Large sidepod wordmark and chase-cam rear wing banner */
+  title: string;
+  /** Rear wing top plane and front wing flap partner */
+  wing: string;
+  /** Nose deck and engine cover secondary partner */
+  nose: string;
+  /** Halo arch and cockpit collar partner */
+  halo: string;
+  /** Wing endplate and lower flank technical partner */
+  tech: string;
+}
+
+export interface LiveryVisualSpec {
+  pattern: LiveryPatternId;
+  finish: LiveryFinish;
+  /** Rich paint colours used by the procedural 2048px canvas livery painter */
+  bodyBase: string;
+  bodySecondary: string;
+  stripePrimary: string;
+  stripeSecondary?: string;
+  noseTip?: string;
+  airbox?: string;
+  halo?: string;
+  wingMain?: string;
+  endplate?: string;
+  rimColor?: string;
+  numberBg?: string;
+  numberColor?: string;
+  /** Exposed woven carbon-fibre intensity (0 = fully painted retro, 1 = heavy 2026 carbon flanks/floor) */
+  carbonExposure: number;
+  sponsors: LiverySponsorSet;
+  /** Multi-colour CSS gradient preview used by the livery picker swatch */
+  swatchCss?: string;
+}
+
+export type BuiltInLiveryId =
+  | "librecorsa"
+  | "aurora"
+  | "verdant"
+  | "grid26_papaya"
+  | "grid26_rosso"
+  | "grid26_silver"
+  | "grid26_cobalt"
+  | "grid26_emerald"
+  | "grid26_bleu"
+  | "grid26_royal"
+  | "grid26_bianco"
+  | "grid26_carbon"
+  | "grid26_titanium"
+  | "grid26_crest"
+  | "retro_red_white"
+  | "retro_black_gold"
+  | "retro_tri_93"
+  | "retro_sky_05"
+  | "retro_fluoro_09"
+  | "retro_hornet_99"
+  | "custom";
+
+/** A livery from a mod package (src/lib/mods): `mod:<package>/<id>` */
+export type ModLiveryId = `mod:${string}`;
+
+export type LiveryId = BuiltInLiveryId | ModLiveryId;
+
+export interface CustomLiveryColors {
+  primary: string;
+  secondary: string;
+  accent: string;
+}
 
 export interface LiveryConfig {
   id: LiveryId;
@@ -62,33 +181,20 @@ export interface LiveryConfig {
   secondary: string;
   accent: string;
   number: string;
-  /** Pictures on the paint (render/livery-decals.ts); a livery without is its three colours only */
-  decals?: LiveryDecalSet;
-}
-
-/** A livery's decals: their atlas and where each goes on the car */
-export interface LiveryDecalSet {
-  /** PNG under public/ */
-  atlas: string;
-  decals: readonly LiveryDecal[];
-}
-
-/** One picture projected flat onto the body, in the body's space (m: +X left, +Y up, +Z forward, tyres on y = 0) */
-export interface LiveryDecal {
-  /** Its rectangle in the atlas: x, y, width, height, 0-1 from the top left */
-  rect: readonly [number, number, number, number];
-  /** Projected from this side, read from outside the car */
-  face: "left" | "right" | "top" | "rear";
-  /** Centre on the body */
-  centre: readonly [number, number, number];
-  /** Width and height on the body (m) */
-  size: readonly [number, number];
-  /** Turn in its plane, counter-clockwise as seen (deg) */
-  rotDeg?: number;
-  /** Mirrored left to right (a picture facing forward on one side faces forward on the other too) */
-  flipX?: boolean;
-  /** How far either side of its centre's plane it paints (m, default 0.2) */
-  depth?: number;
+  /** Grouping in the livery picker (house originals, 2026 grid mockups, retro classics, custom, mod) */
+  category?: LiveryCategory;
+  /** High-craft procedural livery pattern, finish, multi-zone palette, and fictional sponsors */
+  visual?: LiveryVisualSpec;
+  /** Painted 2048x2048 atlas image URLs per F1 car body (PNG/WebP/JPEG in F1 atlas layout) */
+  atlas?: Partial<Record<F1AtlasCarId, string>>;
+  /** Layout of those atlas images (absent: `"views"`) */
+  atlasLayout?: F1AtlasLayout;
+  /** Paint finish profile for image-atlas liveries without a `visual` block (defaults to `"gloss"`) */
+  finish?: LiveryFinish;
+  /** Optional preview thumbnail URL (e.g. a mod livery's `thumb.webp` beside its atlas) */
+  thumbUrl?: string;
+  /** The mod package it comes from; absent for the game's own liveries */
+  mod?: { packageId: string; packageName: string; version: string; hash?: string };
 }
 
 export interface TrackControlPoint {
@@ -132,6 +238,8 @@ export interface TrackSamplePoint {
   racingLineOffset: number;
   /** The GT3's own lap-time line, same scale (the F1 line where a track has none) */
   racingLineOffsetGt3?: number;
+  /** The road cars' own lap-time line, same scale, where a track has one (else they drive the GT3's) */
+  racingLineOffsetRoad?: number;
   optimalSpeedKmh: number; // Computed physics target speed at this point
   /** Highest speed here from which the car can still brake for every corner ahead (km/h) */
   brakeLimitKmh?: number;
@@ -185,6 +293,8 @@ export interface PeerTelemetrySummary {
 }
 
 export interface RaceStandingEntry {
+  /** A multiplayer race: the car's peer id (a spectator follows it, a race director calls it) */
+  peerId?: string;
   driverCode: string;
   teamColorHex: string;
   isPlayer: boolean;
@@ -209,13 +319,41 @@ export interface RaceStandingEntry {
   penaltyS?: number;
   /** Out of the race (terminal damage) */
   retired?: boolean;
+  /** Disqualified by race control */
+  dq?: boolean;
+  /** Specific cause when retired or disqualified */
+  dnfReason?: DnfReason;
   /** Damage 0..1 (absent: none) */
   damage?: number;
+  /** In the pit lane now */
+  inPit?: boolean;
+  /** A private room's AI driver (room-ai.ts): its tag beside the code */
+  ai?: boolean;
+  /** Pit stops made this race (an AI car's by the field; the player's by the page's crew, `withPlayerPit`) */
+  pitStops?: number;
+  /** Stopped in its pit box while the crew works: seconds so far, and the stop's whole length (s) */
+  pitBox?: { elapsedS: number; totalS: number };
+  /** The vehicle model the car drives (`VehicleModelId`), where the race knows it: the HUD's picture and name of it */
+  vehicle?: string;
 }
+
+/** Specific cause of a DNF or disqualification, shown on the finish banner and race results screen */
+export type DnfReason =
+  | "track_limits"
+  | "collision"
+  | "wall_impact"
+  | "suspension"
+  | "damage"
+  | "disconnected"
+  | "time_limit"
+  /** Online race control's call: disqualified or taken out of the race */
+  | "race_control";
 
 /** One line of the final classification */
 export interface RaceResultEntry {
   position: number;
+  /** The racer's id: a multiplayer peer id (results-export.ts ties its laps and race control calls to it) */
+  id?: string;
   driverCode: string;
   name: string;
   teamColorHex: string;
@@ -230,12 +368,35 @@ export interface RaceResultEntry {
   bestLapMs: number | null;
   /** Still running when the classification closed */
   dnf: boolean;
+  /** Disqualified (shown in place of the DNF) */
+  dq?: boolean;
+  /** Specific cause when `dnf` or `dq` is true */
+  dnfReason?: DnfReason;
   /** Time penalties added to the race time (s), already included in `finishTimeS` and `gapS` */
   penaltyS?: number;
   /** Track-limits warnings received (the player's own) */
   trackLimitWarnings?: number;
   /** Place on the grid at the start (1 = pole) */
   gridPosition?: number;
+  /** A private room's AI driver (room-ai.ts): its tag beside the name */
+  ai?: boolean;
+}
+
+/** Stage of a rolling-start approach before Start/Finish */
+export type RollingFormationStage = 'formation' | 'ready' | 'countdown';
+
+/** Live state of a rolling-start formation approach, driving the HUD prompt, 3-2-1 countdown and speed limiter */
+export interface RollingFormationStatus {
+  /** Target formation speed (m/s), enforced on AI cars and the player's formation speed limiter */
+  paceMs: number;
+  /** Current formation stage: holding pace -> get ready -> 3-2-1 countdown */
+  stage: RollingFormationStage;
+  /** Whole-second countdown (3, 2, 1) during the 'countdown' stage; absent earlier */
+  countdown?: 3 | 2 | 1;
+  /** True while the formation speed limiter is engaged on the player's car */
+  limiterActive: boolean;
+  /** Approximate distance remaining for P1 to reach Start/Finish (m) */
+  distanceToLineM: number;
 }
 
 /** A race (AI opponents or multiplayer): start procedure, live order and the result */
@@ -244,10 +405,18 @@ export interface RaceStatus {
   phase: 'lights' | 'racing' | 'finished';
   /** Red start lights lit (0–5); 0 during the race */
   lightsOn: number;
-  /** Seconds until the light sequence starts (multiplayer countdown); absent otherwise */
+  /** Seconds until the light sequence starts (multiplayer countdown, an AI race's grid after qualifying); absent otherwise */
   countdownS?: number;
-  /** Race length (laps) */
+  /** Rolling-start formation approach: the field holds this pace (m/s) with speed limiter and 3-2-1 countdown until the leader crosses Start/Finish */
+  rollingFormation?: RollingFormationStatus;
+  /** The qualifying classification the race lined up in (AI race with qualifying): code, player, best clean lap (ms) */
+  qualifying?: { code: string; isPlayer: boolean; lapMs: number | null }[];
+  /** Race length (laps). A timed race (`timeLimitS`): absent until its time is up, then its lap count */
   totalLaps?: number;
+  /** A race run for a time (s from lights out, race-length.ts); absent: a race over laps */
+  timeLimitS?: number;
+  /** A timed race's time left (s): the whole time before the lights, 0 once it is up (`totalLaps` says the laps then) */
+  timeLeftS?: number;
   /** Final classification once the player has finished */
   results?: RaceResultEntry[];
   /** True once the classification no longer changes */
@@ -256,6 +425,11 @@ export interface RaceStatus {
   resultsOfficial?: boolean;
   /** Multiplayer race (results come from every player's own timing) */
   multiplayer?: boolean;
+  /**
+   * A private room's race in which every rival on the grid is one of the room's AI drivers (room-ai.ts): the race
+   * history keeps it as an AI race, not a room race won or lost
+   */
+  aiRivalsOnly?: boolean;
   /** Player's position (1 = leading) */
   position: number;
   fieldSize: number;
@@ -265,8 +439,53 @@ export interface RaceStatus {
   splits?: RaceSplits;
   /** Race control's live messages, newest first (AI race) */
   raceControl?: RaceControlFeedMessage[];
+  /**
+   * AI race: every call race control made on the player so far, with the player's lap it happened on (a penalty's
+   * reason, or `contact_warning`): career scoring's clean laps and incidents. Absent while there are none
+   */
+  playerCalls?: { lap: number; reason: string }[];
   /** The player is coming up on a yellow flag */
   yellow?: boolean;
+  /** … and it is a double yellow (a car stopped on the road, or more than one incident) */
+  doubleYellow?: boolean;
+  /** Blue flag: the car lapping the player is close behind (its code) */
+  blueFlag?: string;
+  /** True once race control has warned the player for ignoring an active blue flag */
+  blueFlagWarn?: boolean;
+  /** The player is catching a car a lap or more down, close ahead on the road (its code): it is under the blue flag */
+  lappedAhead?: string;
+  /** Virtual Safety Car state when deployed or ending */
+  vsc?: { phase: 'deployed' | 'ending'; deltaS: number; graceS: number; speedKmh: number };
+  /**
+   * A private room's race: the flag its race director showed over the whole race (race-flags.ts), as the player's car
+   * is under it. Absent under green (shown a few seconds after a green)
+   */
+  raceFlag?: {
+    kind: 'green' | 'fcy' | 'vsc' | 'red' | 'chequered';
+    /** Green is called: it comes in `greenInS` (s), the rules hold until then */
+    ending?: boolean;
+    greenInS?: number;
+    /** Full-course yellow or red flag: the speed limit (km/h) */
+    limitKmh?: number;
+    /** Early chequered flag: the race's laps now */
+    laps?: number;
+    /** Virtual safety car: the live delta (s; negative: too fast) */
+    deltaS?: number;
+    /** The speed to hold here (km/h) */
+    targetKmh?: number;
+    /** Time left before speeding counts (s) */
+    graceS?: number;
+    /** Too fast now */
+    speeding?: boolean;
+  };
+  /** A drive-through or stop-go the race director gave the player, still to serve (the first, and how many more) */
+  toServe?: { kind: 'drive_through' | 'stop_go'; seconds?: number; lapsLeft: number; more?: number };
+  /** Watching the race, not in it (a spectator, or a room's host running it from outside): no player in the field */
+  spectating?: boolean;
+  /** A multiplayer race: the race time now (s from lights out) */
+  raceTimeS?: number;
+  /** A place the player owes back after passing under yellow: to whom, and the time left to give it back */
+  giveBack?: { code: string; double: boolean; remainingS: number; progress: number };
   /** The player's car damage (absent: none, or damage off) */
   damage?: PlayerDamageStatus;
 }
@@ -290,6 +509,8 @@ export interface PlayerDamageStatus {
   punctured: [boolean, boolean, boolean, boolean];
   overall: number;
   terminal: boolean;
+  /** Which way bent front suspension pulls the car; null when it does not */
+  steerPull?: "left" | "right" | null;
 }
 
 /** One split gap (time at the same point of the track) to a nearby car */
@@ -329,6 +550,56 @@ export interface TyreSetup {
   camberDeg: { front: number; rear: number };
 }
 
+/** The control a manual start's cue names as the clutch */
+export type StartClutchControl = { pad: number } | { key: string } | { name: string };
+
+/**
+ * The plank's probe points against the road over a window of physics time (`CarTelemetry.plankContact`). Points are
+ * in the rig frame (origin on the road under the CG, +X left, +Y up, +Z forward, pitching and rolling with the body):
+ * two (the plank's front and rear) or four (the skid block's corners: front-left, front-right, rear-left, rear-right).
+ * Per point arrays always hold four entries; those past `count` stay empty.
+ */
+export interface PlankContactTelemetry {
+  count: number;
+  /** x, y, z of each point (m), as last probed */
+  points: number[];
+  /** Half the skid's width (m), across which a contact at a point spreads */
+  halfWidthM: number;
+  /** The highest normal force the road put on each point (N) */
+  peakN: number[];
+  /** Friction work done sliding each point over the road (J: friction force × slide speed × time) */
+  workJ: number[];
+  /** Time each point was pressed into the road (s) */
+  contactS: number[];
+  /** The closest each point came to the road (m; negative: pressed into it). PLANK_FAR_M when no road was found */
+  minClearanceM: number[];
+  /** The physics time the window spans (s) */
+  spanS: number;
+  /**
+   * The plank itself, probed along its outline over the same window (a car whose config names one:
+   * `AeroData.plankOutline`). Read-only: geometry against the road and its texture, never a force
+   */
+  outline?: PlankOutlineTelemetry;
+}
+
+/**
+ * Points along the plank's outline against the road over a window (`PlankContactTelemetry.outline`): the plank's ends
+ * and edges and the skids round its holes, each probed once a physics step against the road with its texture. Points
+ * in the rig frame, as `PlankContactTelemetry.points`. Per point arrays always hold `PLANK_OUTLINE_MAX` entries; those
+ * past `count` stay empty.
+ */
+export interface PlankOutlineTelemetry {
+  count: number;
+  /** x, y, z of each point (m), as last probed */
+  points: number[];
+  /** 1 where the point is on a metal skid (they spark), 0 on the plank's own material (it wears, it does not spark) */
+  skid: number[];
+  /** The closest each point came to the road, its texture included (m; negative: below it). PLANK_FAR_M when no road */
+  minClearanceM: number[];
+  /** Time each point was at or below the road (s) */
+  contactS: number[];
+}
+
 export interface CarTelemetry {
   /** The last car-to-car contact this car took in a race: its closing speed (m/s), counted up per contact */
   carContact?: { speedMs: number; seq: number };
@@ -339,6 +610,16 @@ export interface CarTelemetry {
   throttle: number; // 0..1
   brake: number; // 0..1
   clutch: number; // 0..1 (1 = engaged, 0 = disengaged)
+  /** Normalized clutch slip intensity (0..1) while the clutch is partially engaged and engine/wheel speeds differ */
+  clutchSlip?: number;
+  /** True when the engine has stalled under manual clutch (autoClutch off); hold clutch or shift to N to restart */
+  engineStalled?: boolean;
+  /** True while a hybrid runs on its motor alone with the engine off (an LMDh on the pit lane) */
+  iceOff?: boolean;
+  /** The player's currently bound clutch control, if any (shown on the stall recovery cue) */
+  clutchControl?: StartClutchControl;
+  /** While stalled: the player's way to neutral on their device (a key, a button, or both paddles), for the same cue */
+  neutralControl?: StartClutchControl;
   steering: number; // -1..1 (positive = right)
   /**
    * The player's own steering this frame, −1..1 (+ = right): the keys' direction, the shaped stick, or the wheel, mouse
@@ -381,12 +662,36 @@ export interface CarTelemetry {
   driveshaftTorqueNm?: number;
   totalPowerKw: number;
   ersBatteryPercent: number; // 0..100
-  manualOverrideActive: boolean; // 2026 MOM 350kW boost
+  /** The motor pushed by the driver: the Boost, or (a 2026 F1 car in a race) the Overtake in use */
+  manualOverrideActive: boolean;
   boostRemainingS: number;
+  /** A 2026 F1 car's Boost held (it keeps or raises the motor's power; in a race to its power when pressed or 150 kW) */
+  ersBoostActive?: boolean;
+  /**
+   * A 2026 F1 car's recharge this lap (J): what the lap may still recover and the lap's limit (the circuit's for the
+   * session, with Overtake's extra). Undefined on other cars
+   */
+  ersRechargeLeftJ?: number;
+  ersRechargeLimitJ?: number;
+  /**
+   * Energy the motor may still deploy this lap (J): a 2026 F1 car's store (the rules cap no lap), or on a car with a
+   * per-lap deploy limit what is left of it, as far as the store holds it. Undefined without such a limit
+   */
+  ersDeployLeftJ?: number;
+  /** A 2026 F1 car's Overtake in use in a race (the higher speed curve), and whether the assist is using it */
+  overtakeInUse?: boolean;
+  overtakeAuto?: boolean;
+  /** A 2026 F1 car in a race, where Overtake is earned at the Detection Line (outside a race it is on all the time) */
+  overtakeRace?: boolean;
   /** The car's overtaking aids (`overtaking-rules.ts`): 2026 Straight Mode + Overtake, rear-flap DRS, or none (pre-2011) */
   overtakingRules?: import('@/lib/sim/overtaking-rules').OvertakingRules;
   /** The override (Overtake Mode on a 2026 car) may be used now: in a race only once earned within 1 s */
   overtakeAvailable?: boolean;
+  /**
+   * Race control's Low Grip Conditions for a 2026 F1 car: Overtake off, the Boost only holding the power, the front
+   * flaps alone in Straight Mode
+   */
+  lowGrip?: boolean;
   turboBoostBar: number;
   fuelKg: number;
   // 4-Corner Tires, Suspension & Brakes (Ordered FL, FR, RL, RR for HUD display)
@@ -394,13 +699,28 @@ export interface CarTelemetry {
   wheelSlipRatios: [number, number, number, number]; // FL, FR, RL, RR signed longitudinal slip ratio
   wheelSlipAnglesDeg: [number, number, number, number]; // FL, FR, RL, RR lateral slip angle (deg)
   wheelLoadsN: [number, number, number, number]; // FL, FR, RL, RR vertical contact load Fz (N)
+  /**
+   * FL, FR, RL, RR: what the road's shape did to each tyre this frame, from its load hits (0 smooth road, 1 a hard
+   * kerb), and left / right: how often those hits came (Hz). From the physics, for the pad and the DualSense
+   */
+  wheelKerbHit?: [number, number, number, number];
+  kerbHitHz?: [number, number];
+  /**
+   * The plank (or the skid block's corners) against the road since it was last drained (plank-contact.ts): a window
+   * that adds up across steps and across the worker's sends, drained by its one reader, the floor sparks. From the
+   * physics, read-only
+   */
+  plankContact?: PlankContactTelemetry;
   wheelRideHeightsMm: [number, number, number, number]; // FL, FR, RL, RR dynamic ride height (mm)
   suspensionTravelMm: [number, number, number, number]; // FL, FR, RL, RR suspension compression (mm)
   suspensionVelocityMs: [number, number, number, number]; // FL, FR, RL, RR shock velocity (m/s, + = compressing), from the last physics step
   tireTempsC: [number, number, number, number]; // FL, FR, RL, RR (°C)
-  tireWearPct: [number, number, number, number]; // FL, FR, RL, RR (0..100% wear)
+  /** FL, FR, RL, RR: each tyre's most worn tread band (0..100 % of its tread), what an AI car calls a stop for worn tyres by */
+  tireWearPct: [number, number, number, number];
   /** Tread surface temperatures across each tyre, left → right as seen from behind (°C) */
   tireBandTempsC?: [Band3, Band3, Band3, Band3];
+  /** Tread worn in each band across each tyre (0..100 %), laid out as `tireBandTempsC`; absent on a car without bands */
+  tireBandWearPct?: [Band3, Band3, Band3, Band3];
   /** Current inflation pressures (psi gauge) */
   tirePressuresPsi?: [number, number, number, number];
   /** Circumferential flat-spot severity per corner (0..1) */
@@ -415,7 +735,7 @@ export interface CarTelemetry {
   aeroCopFrontPct?: number;
   /** Floor ground-effect stall factor: 1 = attached, down to 0.55 when the plank is within 4 mm of the road */
   floorStallFactor?: number;
-  /** Slipstream drag multiplier (1.0 in clean air, < 1 in tow) */
+  /** Slipstream drag multiplier as the car feels it, the damage aside (1.0 in clean air, < 1 in tow) */
   aeroWakeDragMult?: number;
   /** Dirty-air downforce multiplier (1.0 in clean air, < 1 in wake) */
   aeroWakeDownforceMult?: number;
@@ -446,6 +766,14 @@ export interface CarTelemetry {
   headingErrorRad: number;
   targetCornerSpeedKmh: number;
   brakingUrgency: number; // 0..1 dynamic braking urgency for upcoming corner
+  /**
+   * What the braking guide shown to the player allows for (live-braking-guide.ts), read by nothing that drives the car:
+   * the grip the tyres have now (their own state, the wet rubber's temperature term on a wet road, the road's rubber
+   * and marbles under them, any damage; the four's mean, 1 = new tyres in their window on a normal road), and the car's
+   * mass with the fuel it has now (kg). Absent on a car that reports neither
+   */
+  guideGrip?: number;
+  guideMassKg?: number;
   currentSector: 1 | 2 | 3;
   currentTurnNumber: number;
   currentTurnName: string;
@@ -466,6 +794,47 @@ export interface CarTelemetry {
   /** Present while racing the AI opponents */
   race?: RaceStatus;
   /**
+   * A manual standing start, set by the app shell: the car held on the grid through the lights, a jump start, the
+   * control the player holds as the clutch (a standard-mapping pad button, a key's name, or a named control such as
+   * "clutch pedal"), and how far they hold it in (0..1, 1 = pressed)
+   */
+  start?: {
+    held: boolean;
+    jumped: boolean;
+    /** What the jump start costs as it stands (s): +5, or +10 for a big one */
+    penaltyS?: number;
+    clutch: StartClutchControl;
+    clutchIn: number;
+  };
+  /** The player's reaction to the lights going out at the last start (ms), set by the session (race-start.ts ReactionWatch) */
+  startReactionMs?: number;
+  /**
+   * A race's start, set by the session (start-reminder.ts `StartNotice`): the seconds to its lights, whether the player
+   * waits for a scheduled race's grid to form (the HUD's clock) or is on the grid with the countdown running, the
+   * launch the start asks for and whether getting it wrong costs time
+   */
+  startNotice?: {
+    leftS: number;
+    clock: boolean;
+    grid: boolean;
+    launch: "manual" | "rolling" | "assisted";
+    penalties: boolean;
+  };
+  /**
+   * Qualifying before an AI race (qualifying.ts), set by the session: the clock left (s), whether the lap under way is
+   * the last one (the clock has run out) and still counts, and the best clean lap so far (ms)
+   */
+  qualifying?: { remainingS: number; lastLap: boolean; lapCounts: boolean; bestMs: number | null };
+  /** The weekly challenge's time trial is being driven (its car, rules and board), set by the session */
+  timeTrial?: boolean;
+  /**
+   * The player's car damage in practice or a time trial with Practice damage on, set by the session; absent while
+   * nothing is broken, and in a race (its damage is `race.damage`)
+   */
+  practiceDamage?: PlayerDamageStatus;
+  /** What the car was last driven with (keyboard, controller, wheel, touch), set by the session; absent until it moves */
+  drivingInput?: "keyboard" | "controller" | "wheel" | "touch";
+  /**
    * Run counter, set by the app shell: it goes up whenever the run restarts (a new session, a restart, a
    * teleport, a car change). Anything that keeps lap- or run-scoped state resets when it changes,
    * instead of guessing a restart from the lap count or distance.
@@ -477,6 +846,12 @@ export interface CarTelemetry {
   liveTuner?: LiveTunerState;
   /** The physics' own verdict on the running lap (judged track limits): false once it has been cut */
   lapInvalid?: boolean;
+  /** True while on the out-lap before the first start/finish crossing starts lap timing */
+  outLap?: boolean;
+  /** In the pit lane (pit/pit-lane.ts): where along it, how far off its centreline, and inside the speed-limit zone */
+  pitLane?: { laneM: number; offsetM: number; inLimitZone: boolean } | null;
+  /** The player's pit stop: limiter, the way to the box, the crew's work (pit/pit-stop.ts); absent where there are none */
+  pit?: PitTelemetry;
   /** Verdict on the lap that was just completed (set together with `lapCount` / `lastLapTimeMs`) */
   lastLapValid?: boolean;
   /** Reference hot pressure at which each tyre grips best (psi gauge) */
@@ -487,8 +862,59 @@ export interface CarTelemetry {
   trackLimits?: TrackLimitsStatus;
 }
 
+/** Where the player is in a pit stop */
+export type PitPhase = "track" | "approach" | "lane" | "box" | "servicing" | "released";
+
+/** What the crew does at the next stop, and whether the player has called it */
+export interface PitStrategyState {
+  nextCompound: TireCompound;
+  repairDamage: boolean;
+  boxRequested: boolean;
+}
+
+export interface PitTelemetry {
+  phase: PitPhase;
+  limiterOn: boolean;
+  /** Switched on by the speed-limit zone (it cannot be switched off there) */
+  limiterAuto: boolean;
+  limitKmh: number;
+  overLimit: boolean;
+  /** Pit-lane speeding calls this race */
+  speedingCount: number;
+  /** Metres to the player's box along the lane (from the lane entry onwards), else null */
+  toBoxM: number | null;
+  /**
+   * Boxing on the way in ("approach"): metres along the lap to where the pit lane leaves the road (0 once there or past
+   * it) and the side a car turns off to. Absent or null otherwise
+   */
+  entryM?: number | null;
+  entrySide?: "left" | "right" | null;
+  /** Sideways error to the box (m, + right), in the lane only */
+  boxSideM: number | null;
+  boxIndex: number;
+  /** Crew at work: seconds left of the whole stop, its length, and the parts of it */
+  serviceLeftS: number;
+  serviceTotalS: number;
+  tyreS: number;
+  repairS: number;
+  /** Damage the crew would repair (0..1) */
+  damage: number;
+  strategy: PitStrategyState;
+  /** The compounds the crew has for this car, softest first (a super soft only where the car's data has one); absent: the usual five */
+  compounds?: readonly TireCompound[];
+  stopsMade: number;
+  /** Stops this race requires (0: none) */
+  stopsRequired: number;
+  /** Tyre compounds this car has run during the session (starting compound + pit stops) */
+  compoundsUsed?: readonly TireCompound[];
+  /** Open-wheel mandatory two-dry-compound rule active for this race */
+  twoDryCompoundsRequired?: boolean;
+  /** True when at least two distinct dry compounds (or any wet/inter tyre) have been run */
+  twoDryCompoundsSatisfied?: boolean;
+}
+
 /** Why an excursion counted against the driver */
-export type TrackLimitsReason = "gained" | "corner_cut" | "not_lifted" | "illegal_overtake" | "course_cut";
+export type TrackLimitsReason = "gained" | "corner_cut" | "not_lifted" | "illegal_overtake" | "course_cut" | "wall_contact";
 
 /** The race-control state of the track-limits judging (see `TrackLimitsMonitor`) */
 export interface TrackLimitsStatus {
@@ -499,6 +925,18 @@ export interface TrackLimitsStatus {
   totalStrikes: number;
   /** Time penalties awarded (s) */
   penaltyS: number;
+  /**
+   * A race on a points ladder (race-rules.ts): its points so far against the allowance; `warnings` / `strikesPerPenalty`
+   * then hold the meter towards the next step. Absent: the strike ladder of before, or not a race
+   */
+  ladder?: {
+    scoring: 'four_strike' | 'weighted_pts';
+    points: number;
+    pointsAllowed: number;
+    /** Within a point of the next step: the black-and-white flag is out */
+    blackWhite: boolean;
+    disqualified: boolean;
+  };
   /** An excursion in progress or being judged: what the driver must still give back */
   pending: {
     /** "off": still off the track; "judging": back on, settling; "give_back": must give the time / lift / position back */
@@ -513,7 +951,7 @@ export interface TrackLimitsStatus {
   } | null;
   /** The last race-control message, for the banner; `atMs` is the wall-clock time it was issued */
   message: {
-    kind: "warning" | "penalty" | "cleared" | "lap_invalid" | "no_advantage";
+    kind: "warning" | "final_warning" | "penalty" | "disqualified" | "cleared" | "lap_invalid" | "no_advantage";
     text: string;
     detail?: string;
     atMs: number;
@@ -527,6 +965,14 @@ export interface LiveTunerState {
   tcLevel: number;
   /** Traction Control Stage 2: Torque cut depth / aggressiveness (1..12) */
   tc2Level: number;
+  /**
+   * Traction Control slip-angle dial (0 = off, 1 = the most sideways slide before it cuts, 12 = the least), on a car
+   * whose electronics have it (`hasTcSlipAngle`)
+   */
+  tcSlipAngleLevel: number;
+  hasTcSlipAngle: boolean;
+  /** The car has the differential dials in the cockpit (an F1 car); otherwise `diffEntry`..`diffExit` are fixed */
+  hasCockpitDiff: boolean;
   /** 4-Channel ABS dial (0 = OFF, 1 = min intervention, 12 = max stability) */
   absLevel: number;
   /** Front static brake balance (% front, e.g. 56.0 for F1, 61.0 for GT3) */
@@ -549,6 +995,18 @@ export interface LiveTunerState {
   ersMode: string;
   /** Whether the car has hybrid ERS */
   hasErs: boolean;
+  /** A hybrid's or an electric car's own drive modes by name (`ElectricDriveData`); absent or empty on another car */
+  driveModes?: readonly string[];
+  /** The one in use (an index into `driveModes`) */
+  driveMode?: number;
+  /** A prototype's hybrid dials (kW): the motor's deployment cap and the braking regeneration cap; null without them */
+  motorDeployKw: number | null;
+  regenKw: number | null;
+  /** The steps each dial has (kW), empty without them */
+  motorDeployStepsKw: readonly number[];
+  regenStepsKw: readonly number[];
+  /** The class bans ABS: the dial stays at 0 unless the Assisted preset keeps it */
+  absAllowed: boolean;
   /** Live TC throttle cut fraction (0 = no cut, 1 = full cut) */
   tcCutFraction: number;
   /** Live 4-wheel ABS pressure release fraction [FL, FR, RL, RR] (0 = no cut, 1 = full release) */
@@ -562,6 +1020,7 @@ export type LiveTunerPatch = Partial<
     LiveTunerState,
     | "tcLevel"
     | "tc2Level"
+    | "tcSlipAngleLevel"
     | "absLevel"
     | "brakeBiasPct"
     | "brakeMigrationPct"
@@ -571,25 +1030,49 @@ export type LiveTunerPatch = Partial<
     | "engineMap"
     | "ersMode"
   >
->;
+> & { motorDeployKw?: number; regenKw?: number; driveMode?: number };
 
 /**
  * Player car: the LC26 model (F1Physics2026), the 6-DOF f12026-car, or the Mercedes-AMG GT3, the Suzuki Liana, the
- * MTRacing 496R, the LC-LMDH and the classic Nissans on the same vehicle model
+ * MTRacing 496R, the LC-LMDH, the Pagani Zonda C12R, the Ligier JS P4, the classic Nissans, the BMW M1 Procar, the VW
+ * Scirocco, the two Chaparral 2Ds, the Mazda MX-5 NE GT4 and the others on the same vehicle model
  */
 export type VehicleModelId =
   | "lc26"
+  | "lc25"
   | "f12026-car"
   | "amg-gt3"
   | "liana"
   | "mtr-496r"
   | "lc-lmdh"
   | "nissan-r33-jgtc"
-  | "nissan-r32-jtcc";
+  | "nissan-r32-jtcc"
+  | "bmw-m1-procar"
+  | "vw-scirocco-gtx"
+  | "chaparral-2d"
+  | "chaparral-2d-67"
+  | "porsche-934-rsr"
+  | "copa-montana"
+  | "f1-2007"
+  | "cat04"
+  | "bmw-m6-gt3"
+  | "mx5-gt4"
+  | "aston-vantage-gte"
+  | "porsche-911-rsr"
+  | "ferrari-488-gte"
+  | "nissan-gtr-gt1"
+  | "lc-gt3"
+  | "zonda-c12r"
+  | "ligier-jsp4"
+  | "audi-r8-hit"
+  | "oreca-07"
+  | "vanwall-680"
+  | "ka100";
 
 /** Typed as a Record over VehicleModelId so adding a car fails to compile until it is listed here */
 const VEHICLE_MODEL_ID_SET: Record<VehicleModelId, true> = {
   lc26: true,
+  lc25: true,
   "f12026-car": true,
   "amg-gt3": true,
   liana: true,
@@ -597,6 +1080,27 @@ const VEHICLE_MODEL_ID_SET: Record<VehicleModelId, true> = {
   "lc-lmdh": true,
   "nissan-r33-jgtc": true,
   "nissan-r32-jtcc": true,
+  "bmw-m1-procar": true,
+  "vw-scirocco-gtx": true,
+  "chaparral-2d": true,
+  "chaparral-2d-67": true,
+  "porsche-934-rsr": true,
+  "copa-montana": true,
+  "f1-2007": true,
+  cat04: true,
+  "bmw-m6-gt3": true,
+  "mx5-gt4": true,
+  "aston-vantage-gte": true,
+  "porsche-911-rsr": true,
+  "ferrari-488-gte": true,
+  "nissan-gtr-gt1": true,
+  "lc-gt3": true,
+  "zonda-c12r": true,
+  "ligier-jsp4": true,
+  "audi-r8-hit": true,
+  "oreca-07": true,
+  "vanwall-680": true,
+  ka100: true,
 };
 
 /** Every vehicle model id, for validating ids from storage and the network */
@@ -615,7 +1119,8 @@ export function isVehicleModelId(value: unknown): value is VehicleModelId {
 }
 
 /** Which lap-time racing line a car drives: the F1 cars share one, the GT3 has its own */
-export type RacingLineId = "f1" | "gt3";
+/** A circuit's lap-time lines: the F1 cars', the GT3's (every closed-wheel car's) and, where it has one, the road cars' */
+export type RacingLineId = "f1" | "gt3" | "road";
 
 /**
  * f12026-car engineering telemetry channels. Wheel order LF, RF, LR, RR (= FL, FR, RL, RR).
@@ -644,8 +1149,14 @@ export interface F12026Channels {
   /** Inside a DRS zone / armed by its detection point */
   drsZone: boolean;
   drsAvailable: boolean;
+  /** A press of the flap button is kept for the zone the car is on or coming to: it opens the flaps once they may open */
+  drsQueued: boolean;
   /** Last detection point crossed: zone id, whether DRS was earned, sim time (ms) */
   drsDetection: { zone: string; eligible: boolean; atMs: number } | null;
+  /** 2026 Straight Mode: the last time a stretch where the flaps may open came up ahead (sim time, ms) */
+  straightModeAhead: { atMs: number } | null;
+  /** 2026, in a race: race control's last Overtake Mode verdict at the detection point (sim time, ms) */
+  overtakeDetection: { earned: boolean; atMs: number } | null;
   /** Share of the friction circle in use per tyre (telemetry only, 1 = at the limit) */
   circleFraction: [number, number, number, number];
   performanceMode: string;
@@ -653,13 +1164,30 @@ export interface F12026Channels {
   carId: string;
   hasErs: boolean;
   hasDrs: boolean;
+  /**
+   * The car has a battery its motors run from, the HUD's charge readout: an ERS car's, or a hybrid's or an electric
+   * car's own (`ElectricDriveData`). Absent: as `hasErs`
+   */
+  hasBattery?: boolean;
   /** Traction control cutting the throttle / ABS releasing the brakes this step */
   tcActive: boolean;
   absActive: boolean;
   /** Touching a barrier this frame / last impact speed into the wall (m/s) and its sim time (ms) */
   wallContact: boolean;
+  /**
+   * Seconds the body has touched a barrier while moving, every fixed step counted, since the car was last placed (a
+   * placement zeroes it, otherwise it only grows): race control judges barrier contact from its rise between frames,
+   * however few of them it sees
+   */
+  wallContactS: number;
   /** Last barrier impact: into-wall speed, when, and where on the car (m, + left / + forward) */
   wallImpact: { speedMs: number; atMs: number; localX?: number; localZ?: number } | null;
+  /**
+   * Hard barrier hits (an impact at or over `HARD_WALL_HIT_MS` into the wall, wall-hit.ts) since the car was last placed
+   * (a placement zeroes it, otherwise it only grows): the lap recorder keeps a lap with one off the online boards, from
+   * its rise between frames, however few of them it sees
+   */
+  wallHardHits: number;
 }
 
 export type TelemetryData = CarTelemetry;

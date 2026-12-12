@@ -347,7 +347,7 @@ fn build(
     }
     let m = st.px(16.0);
     let has_ers = settings.car == "lc26" || drive.frame.ers_pct < 99.5;
-    let car = crate::menu::CARS.iter().find(|c| c.id == settings.car);
+    let car = crate::menu::cars().iter().find(|c| c.id == settings.car);
 
     // ---- Off the track: a crimson edge glow behind everything ----
     commands.spawn((

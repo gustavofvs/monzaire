@@ -1,0 +1,23 @@
+{
+  "format": 1,
+  "version": "0.2.0",
+  "modTool": "scripts/mods/mod-tool.mjs",
+  "importers": [
+    "ac-car",
+    "ac-track",
+    "blender-track",
+    "sd-car",
+    "sd-track"
+  ],
+  "python": {
+    "version": "3.14",
+    "requirements": [
+      "scripts/tracks/requirements.txt",
+      "scripts/cars/requirements.txt"
+    ]
+  },
+  "work": [
+    "public/tracks"
+  ],
+  "contentHash": "c76a8cfa3ddb0d987015cb421fe5d060f79912fb7a9d83674c52a6b65481cbd2"
+}

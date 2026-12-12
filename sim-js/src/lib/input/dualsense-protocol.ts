@@ -37,15 +37,23 @@ export function isDualSensePadId(id: string): boolean {
 
 export const DS_USB_OUTPUT_REPORT_ID = 0x02;
 export const DS_BT_OUTPUT_REPORT_ID = 0x31;
+export const DS_BT_HAPTICS_REPORT_ID = 0x32;
 /** Data bytes of each output report as the pad's report descriptor gives them (report id not counted) */
 export const DS_USB_OUTPUT_BYTES = 47;
 export const DS_BT_OUTPUT_BYTES = 77;
+/** Bluetooth HD-haptics output report 0x32: 141 data bytes (142 with report id), carrying 32 stereo s8 frames at 3 kHz */
+export const DS_BT_HAPTICS_BYTES = 141;
+export const DS_BT_HAPTICS_RATE_HZ = 3000;
+export const DS_BT_HAPTICS_FRAMES = 32;
 /** The block both transports share: flags, motors, audio, triggers, LEDs */
 export const DS_COMMON_BYTES = 47;
 /** Where the common block starts in the Bluetooth report (after the sequence and tag bytes) */
 const BT_COMMON_OFFSET = 2;
 const BT_TAG = 0x10;
 const BT_OUTPUT_CRC_SEED = 0xa2;
+/** Sub-packet 0x11 header (sized 7 bytes) + sub-packet 0x12 header (64 bytes of 3 kHz stereo s8 samples) */
+const BT_HAPTICS_CTRL_HEADER = [0x91, 0x07, 0xfe, 0, 0, 0, 0, 0xff] as const;
+const BT_HAPTICS_SAMPLE_HEADER = [0x92, 0x40] as const;
 
 // valid_flag0
 const FLAG0_COMPATIBLE_VIBRATION = 1 << 0;
@@ -54,9 +62,13 @@ const FLAG0_RIGHT_TRIGGER = 1 << 2;
 const FLAG0_LEFT_TRIGGER = 1 << 3;
 // valid_flag1
 const FLAG1_MIC_MUTE_LED = 1 << 0;
+const FLAG1_POWER_SAVE = 1 << 1;
 const FLAG1_LIGHTBAR = 1 << 2;
 const FLAG1_PLAYER_LEDS = 1 << 4;
+const FLAG1_HAPTICS_LPF = 1 << 5;
+const FLAG1_VIBRATION_ATTENUATION = 1 << 6;
 // valid_flag2
+const FLAG2_LED_BRIGHTNESS = 1 << 0;
 const FLAG2_LIGHTBAR_SETUP = 1 << 1;
 const FLAG2_COMPATIBLE_VIBRATION2 = 1 << 2;
 /** lightbar_setup: fade the start-up light out, so the lightbar takes the colours sent after it */
@@ -68,10 +80,13 @@ const C_FLAG1 = 1;
 const C_MOTOR_RIGHT = 2;
 const C_MOTOR_LEFT = 3;
 const C_MUTE_LED = 8;
+const C_POWER_SAVE = 9;
 const C_RIGHT_TRIGGER = 10;
 const C_LEFT_TRIGGER = 21;
+const C_REDUCE_MOTOR_POWER = 36;
 const C_FLAG2 = 38;
 const C_LIGHTBAR_SETUP = 41;
+const C_LED_BRIGHTNESS = 42;
 const C_PLAYER_LEDS = 43;
 const C_RGB = 44;
 
@@ -181,12 +196,14 @@ export function sameTriggerEffect(a: TriggerEffect, b: TriggerEffect): boolean {
 
 /** Mic-mute LED: off, lit, or slowly pulsing */
 export type MicLed = "off" | "on" | "pulse";
+/** Player-indicator LED brightness (0 = high, 1 = medium, 2 = low in the pad's output report) */
+export type LedBrightness = "high" | "medium" | "low";
 
 /** Everything the output report sets. Fields left null are not touched on the pad (their valid flag stays clear) */
 export interface DualSenseOutput {
   /**
    * Rumble emulation, 0..1: `low` is the heavy left motor of a classic pad, `high` the light right one. Null leaves
-   * the actuators to the audio haptics (USB), which the rumble emulation would otherwise take over.
+   * the actuators to the HD haptics (USB audio or Bluetooth 0x32), which the rumble emulation would otherwise take over.
    */
   rumble: { low: number; high: number } | null;
   rightTrigger: TriggerEffect | null;
@@ -195,6 +212,8 @@ export interface DualSenseOutput {
   lightbar: readonly [number, number, number] | null;
   /** Player-indicator LEDs, bit 0 the leftmost of five */
   playerLeds: number | null;
+  /** Player-indicator LED brightness; null / omitted leaves the pad's current level untouched */
+  ledBrightness?: LedBrightness | null;
   micLed: MicLed | null;
 }
 
@@ -204,6 +223,7 @@ export const EMPTY_OUTPUT: DualSenseOutput = {
   leftTrigger: null,
   lightbar: null,
   playerLeds: null,
+  ledBrightness: null,
   micLed: null,
 };
 
@@ -215,6 +235,8 @@ export interface CommonBlockOptions {
   vibrationV2: boolean;
   /** Also release the start-up lightbar animation (sent once after opening, before the first colour) */
   lightbarSetup?: boolean;
+  /** Configure the actuators for unattenuated Bluetooth 0x32 haptics (clears motor power reduction and enables LPF) */
+  btHapticsInit?: boolean;
 }
 
 const byte01 = (v: number) => clampInt((Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0) * 255, 0, 255);
@@ -254,9 +276,18 @@ export function buildCommonBlock(output: DualSenseOutput, options: CommonBlockOp
     f1 |= FLAG1_PLAYER_LEDS;
     c[C_PLAYER_LEDS] = output.playerLeds & 0x1f;
   }
+  if (output.ledBrightness) {
+    f2 |= FLAG2_LED_BRIGHTNESS;
+    c[C_LED_BRIGHTNESS] = output.ledBrightness === "high" ? 0 : output.ledBrightness === "medium" ? 1 : 2;
+  }
   if (options.lightbarSetup) {
     f2 |= FLAG2_LIGHTBAR_SETUP;
     c[C_LIGHTBAR_SETUP] = LIGHTBAR_SETUP_LIGHT_OUT;
+  }
+  if (options.btHapticsInit) {
+    f1 |= FLAG1_POWER_SAVE | FLAG1_HAPTICS_LPF | FLAG1_VIBRATION_ATTENUATION;
+    c[C_POWER_SAVE] = 0;
+    c[C_REDUCE_MOTOR_POWER] = 0;
   }
   c[C_FLAG0] = f0;
   c[C_FLAG1] = f1;
@@ -312,6 +343,33 @@ export function buildOutputReport(
   return { reportId: DS_BT_OUTPUT_REPORT_ID, data };
 }
 
+/**
+ * Bluetooth HD-haptics output report (0x32): carries 32 interleaved stereo frames (64 bytes, signed 8-bit PCM stored
+ * as 0..255) for the pad's two voice-coil actuators at 3 kHz, followed by its IEEE CRC-32.
+ */
+export function buildBtHapticsReport(
+  seq: number,
+  samples: Uint8Array,
+  length?: number
+): { reportId: number; data: Uint8Array } {
+  const data = new Uint8Array(Math.max(DS_BT_HAPTICS_BYTES, length ?? DS_BT_HAPTICS_BYTES));
+  data[0] = (seq & 0x0f) << 4;
+  data.set(BT_HAPTICS_CTRL_HEADER, 1);
+  data[9] = seq & 0xff;
+  data.set(BT_HAPTICS_SAMPLE_HEADER, 10);
+  const sampleBytes = Math.min(2 * DS_BT_HAPTICS_FRAMES, samples.length);
+  data.set(samples.subarray(0, sampleBytes), 12);
+  const body = data.subarray(0, data.length - 4);
+  let c = crc32([BT_OUTPUT_CRC_SEED, DS_BT_HAPTICS_REPORT_ID]);
+  c = crc32(body, c);
+  const crc = ~c >>> 0;
+  data[data.length - 4] = crc & 0xff;
+  data[data.length - 3] = (crc >>> 8) & 0xff;
+  data[data.length - 2] = (crc >>> 16) & 0xff;
+  data[data.length - 1] = (crc >>> 24) & 0xff;
+  return { reportId: DS_BT_HAPTICS_REPORT_ID, data };
+}
+
 /* ------------------------------------------------------------------------------------------------------------ */
 /* Input report                                                                                                  */
 /* ------------------------------------------------------------------------------------------------------------ */
@@ -333,7 +391,8 @@ export interface DualSenseInput {
   full: boolean;
 }
 
-const stick = (v: number) => Math.max(-1, Math.min(1, (v - 127.5) / 127.5));
+/** A stick byte to −1..1 (+ = right / down) */
+export const stick = (v: number) => Math.max(-1, Math.min(1, (v - 127.5) / 127.5));
 
 /** D-pad hat (0 = up, clockwise, 8 = none) to up / down / left / right */
 function hatToDpad(hat: number): [boolean, boolean, boolean, boolean] {
@@ -341,7 +400,8 @@ function hatToDpad(hat: number): [boolean, boolean, boolean, boolean] {
   return [hat === 7 || hat <= 1, hat >= 3 && hat <= 5, hat >= 5 && hat <= 7, hat >= 1 && hat <= 3];
 }
 
-function buttonsFrom(b0: number, b1: number, b2: number, l2: number, r2: number): boolean[] {
+/** The three button bytes Sony pads share (DualSense and DualShock 4) in standard-mapping order, 18 buttons */
+export function buttonsFrom(b0: number, b1: number, b2: number, l2: number, r2: number): boolean[] {
   const [up, down, left, right] = hatToDpad(b0 & 0x0f);
   return [
     (b0 & 0x20) !== 0, // 0 Cross
@@ -365,9 +425,13 @@ function buttonsFrom(b0: number, b1: number, b2: number, l2: number, r2: number)
   ];
 }
 
-/** Battery from the status byte: capacity in tenths (low nibble), charging state (high nibble: 1 charging, 2 full) */
-function batteryFrom(status: number): { level: number; charging: boolean } {
+/**
+ * Battery from the status byte: capacity in tenths (low nibble), charging state (high nibble: 0 discharging,
+ * 1 charging, 2 full). Higher states (0xA/0xB) report charging/temperature faults and return null.
+ */
+function batteryFrom(status: number): { level: number; charging: boolean } | null {
   const state = status >> 4;
+  if (state > 2) return null;
   const level = state === 2 ? 1 : Math.min(1, ((status & 0x0f) * 10 + 5) / 100);
   return { level, charging: state === 1 };
 }
@@ -406,6 +470,144 @@ export function parseInputReport(reportId: number, data: DataView): DualSenseInp
     battery: batteryFrom(u8(52)),
     full: true,
   };
+}
+
+/* ------------------------------------------------------------------------------------------------------------ */
+/* Motion sensors                                                                                                */
+/* ------------------------------------------------------------------------------------------------------------ */
+
+/**
+ * Axes, as the pad reports them: x to the right, y up out of the face (with the pad lying flat), z toward the player.
+ * Right-handed: a positive rate turns anticlockwise seen from the axis' positive end. At rest the accelerometer reads
+ * +1 g away from the ground.
+ */
+export type Vec3 = [number, number, number];
+
+/** IMU block of the full input report (report data offsets, USB; one more over Bluetooth) */
+const IMU_GYRO = 15;
+const IMU_ACCEL = 21;
+const IMU_TIMESTAMP = 27;
+/** The sensor timestamp counts in thirds of a microsecond and wraps at 2^32 (about every 24 minutes) */
+export const SENSOR_TICKS_PER_S = 3_000_000;
+
+export const DS_CALIBRATION_FEATURE_REPORT_ID = 0x05;
+
+/** Scales from raw sensor counts to deg/s and g, per axis */
+export interface ImuCalibration {
+  gyroDpsPerCount: Vec3;
+  accelBias: Vec3;
+  accelGPerCount: Vec3;
+  /** Read from the pad's own calibration; false for the nominal scales */
+  fromPad: boolean;
+}
+
+/** Nominal scales for a pad whose calibration cannot be read: 16 counts per deg/s, 8192 per g */
+export const NOMINAL_IMU_CALIBRATION: ImuCalibration = {
+  gyroDpsPerCount: [1 / 16, 1 / 16, 1 / 16],
+  accelBias: [0, 0, 0],
+  accelGPerCount: [1 / 8192, 1 / 8192, 1 / 8192],
+  fromPad: false,
+};
+
+/**
+ * The pad's IMU calibration from feature report 0x05, as hid-playstation reads it: per gyro axis the counts at a
+ * known rate either way, per accelerometer axis the counts at +1 g and −1 g. The gyro bias is left at zero, as the
+ * Linux driver does: the firmware takes it out already. Chrome hands the report over with its id first; without it
+ * everything sits one byte earlier. Null when the report is short or its numbers cannot be a calibration.
+ */
+export function parseImuCalibration(view: DataView): ImuCalibration | null {
+  const o = view.byteLength >= 41 && view.getUint8(0) === DS_CALIBRATION_FEATURE_REPORT_ID ? 1 : 0;
+  if (view.byteLength < o + 34) return null;
+  const s16 = (i: number) => view.getInt16(o + i, true);
+  return sonyImuCalibration({
+    gyroBias: [s16(0), s16(2), s16(4)],
+    gyroPlus: [s16(6), s16(10), s16(14)],
+    gyroMinus: [s16(8), s16(12), s16(16)],
+    speed2x: s16(18) + s16(20),
+    accelPlus: [s16(22), s16(26), s16(30)],
+    accelMinus: [s16(24), s16(28), s16(32)],
+  });
+}
+
+/** The numbers of a Sony calibration report (DualSense and DualShock 4), per axis x, y, z */
+export interface SonyCalibrationFields {
+  gyroBias: readonly number[];
+  /** Gyro counts at the calibration rate either way */
+  gyroPlus: readonly number[];
+  gyroMinus: readonly number[];
+  /** The calibration rate both ways together, deg/s */
+  speed2x: number;
+  /** Accelerometer counts at +1 g and −1 g */
+  accelPlus: readonly number[];
+  accelMinus: readonly number[];
+}
+
+/**
+ * Scales from a Sony calibration report's numbers, as hid-playstation turns them; null when they cannot be a
+ * calibration (a blank report, a clone that fills it with junk)
+ */
+export function sonyImuCalibration(f: SonyCalibrationFields): ImuCalibration | null {
+  const gyroDpsPerCount = [0, 1, 2].map((k) => {
+    const bias = f.gyroBias[k] ?? 0;
+    const span = Math.abs((f.gyroPlus[k] ?? 0) - bias) + Math.abs((f.gyroMinus[k] ?? 0) - bias);
+    return span > 0 && f.speed2x > 0 ? f.speed2x / span : NaN;
+  }) as Vec3;
+  const accelBias: Vec3 = [0, 0, 0];
+  const accelGPerCount: Vec3 = [0, 0, 0];
+  for (let k = 0; k < 3; k++) {
+    const p = f.accelPlus[k] ?? 0;
+    const range2g = p - (f.accelMinus[k] ?? 0);
+    accelBias[k] = p - range2g / 2;
+    accelGPerCount[k] = range2g > 0 ? 2 / range2g : NaN;
+  }
+  // A real pad sits near 16 counts per deg/s and 8192 per g; anything far off is a blank or broken report
+  const sane = (v: number, nominal: number) => Number.isFinite(v) && v > nominal / 3 && v < nominal * 3;
+  if (!gyroDpsPerCount.every((v) => sane(v, 1 / 16)) || !accelGPerCount.every((v) => sane(v, 1 / 8192))) return null;
+  return { gyroDpsPerCount, accelBias, accelGPerCount, fromPad: true };
+}
+
+/** One motion sample of the full input report */
+export interface DualSenseMotion {
+  /** Rotation rate, deg/s */
+  gyroDps: Vec3;
+  /** Acceleration, g (gravity included) */
+  accelG: Vec3;
+  /** Sensor clock, in {@link SENSOR_TICKS_PER_S} ticks, wrapping at 2^32 */
+  ticks: number;
+  /** Touchpad clicked down */
+  touchpad: boolean;
+}
+
+/**
+ * The motion sensors of a full input report (USB 0x01, Bluetooth 0x31), calibrated. Null for the short Bluetooth
+ * report, which has none, and for anything else.
+ */
+export function parseMotionReport(reportId: number, data: DataView, calibration: ImuCalibration = NOMINAL_IMU_CALIBRATION): DualSenseMotion | null {
+  let base: number;
+  if (reportId === DS_USB_INPUT_REPORT_ID && data.byteLength >= 55) base = 0;
+  else if (reportId === DS_BT_INPUT_REPORT_ID && data.byteLength >= 56) base = 1;
+  else return null;
+  const c = calibration;
+  const s16 = (o: number) => data.getInt16(base + o, true);
+  return {
+    gyroDps: [
+      s16(IMU_GYRO) * c.gyroDpsPerCount[0],
+      s16(IMU_GYRO + 2) * c.gyroDpsPerCount[1],
+      s16(IMU_GYRO + 4) * c.gyroDpsPerCount[2],
+    ],
+    accelG: [
+      (s16(IMU_ACCEL) - c.accelBias[0]) * c.accelGPerCount[0],
+      (s16(IMU_ACCEL + 2) - c.accelBias[1]) * c.accelGPerCount[1],
+      (s16(IMU_ACCEL + 4) - c.accelBias[2]) * c.accelGPerCount[2],
+    ],
+    ticks: data.getUint32(base + IMU_TIMESTAMP, true),
+    touchpad: (data.getUint8(base + 9) & 0x02) !== 0,
+  };
+}
+
+/** Seconds between two sensor timestamps, across the counter's wrap */
+export function sensorDtS(fromTicks: number, toTicks: number): number {
+  return ((toTicks - fromTicks) >>> 0) / SENSOR_TICKS_PER_S;
 }
 
 /* ------------------------------------------------------------------------------------------------------------ */
