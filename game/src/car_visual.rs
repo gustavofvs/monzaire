@@ -1,10 +1,11 @@
 //! The car drawn from simple shapes, in a team livery. Liveries are data, so a season's teams (F1, WEC, IMSA) are
 //! entries in a list, not code.
 
+use crate::tyre_visual;
 use bevy::prelude::*;
 
 /// A team's colours. Original schemes only: no real sponsor logos or marks
-#[derive(Clone, Debug)]
+#[derive(Resource, Clone, Debug)]
 pub struct Livery {
     pub name: &'static str,
     pub primary: Color,
@@ -32,9 +33,13 @@ impl Livery {
 #[derive(Component)]
 pub struct CarBody;
 
-/// One of the four wheels (FL, FR, RL, RR)
+/// One of the four wheels (FL, FR, RL, RR): its carrier, steered and cambered but not spinning
 #[derive(Component)]
 pub struct CarWheel(pub usize);
+
+/// The spinning part of wheel `i` (rim, hub, spokes), under its carrier
+#[derive(Component)]
+pub struct WheelSpin(pub usize);
 
 fn paint(materials: &mut Assets<StandardMaterial>, c: Color) -> Handle<StandardMaterial> {
     materials.add(StandardMaterial { base_color: c, metallic: 0.35, perceptual_roughness: 0.3, clearcoat: 1.0, clearcoat_perceptual_roughness: 0.08, ..default() })
@@ -48,6 +53,7 @@ pub fn spawn_car(
     livery: &Livery,
     front_radius: f32,
     rear_radius: f32,
+    with_body: bool,
 ) -> Entity {
     let primary = paint(materials, livery.primary);
     let secondary = paint(materials, livery.secondary);
@@ -61,8 +67,12 @@ pub fn spawn_car(
         c.spawn((Mesh3d(meshes.add(Cuboid::from_size(size))), MeshMaterial3d(mat.clone()), Transform::from_translation(at).with_rotation(rot)));
     };
     let id = Quat::IDENTITY;
-    let body = commands
-        .spawn((CarBody, Transform::default(), Visibility::default()))
+    let body = commands.spawn((CarBody, Transform::default(), Visibility::default())).id();
+    if !with_body {
+        return body;
+    }
+    commands
+        .entity(body)
         .with_children(|c| {
             // Survival cell and cockpit
             part(c, Vec3::new(0.62, 0.42, 2.4), Vec3::new(0.0, 0.08, 0.55), &primary, id);
@@ -116,28 +126,27 @@ pub fn spawn_car(
                 part(c, Vec3::new(0.62, 0.025, 0.06), Vec3::new(x * 0.62, 0.03, z), &carbon, id);
                 part(c, Vec3::new(0.62, 0.025, 0.06), Vec3::new(x * 0.62, -0.08, z - 0.1), &carbon, id);
             }
-        })
-        .id();
+        });
 
-    // Wheels: tyre, rim and a coloured sidewall band (red: soft)
-    let tyre = materials.add(StandardMaterial { base_color: Color::srgb(0.035, 0.035, 0.035), perceptual_roughness: 0.75, ..default() });
+    // Wheels: a deformable tyre on the carrier, the rim and a spoke spinning under it
+    let rubber = tyre_visual::material(materials);
     let rim = materials.add(StandardMaterial { base_color: Color::srgb(0.15, 0.15, 0.16), metallic: 0.9, perceptual_roughness: 0.3, ..default() });
-    let band = materials.add(StandardMaterial { base_color: Color::srgb(0.85, 0.05, 0.05), perceptual_roughness: 0.6, ..default() });
     for i in 0..4 {
         let front = i < 2;
         let r = if front { front_radius } else { rear_radius };
         let w = if front { 0.305 } else { 0.405 };
         // Cylinders stand on Y; lay them on X (the axle)
         let lay = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
-        commands
-            .spawn((CarWheel(i), Transform::default(), Visibility::default()))
-            .with_children(|c| {
-                c.spawn((Mesh3d(meshes.add(Cylinder::new(r, w))), MeshMaterial3d(tyre.clone()), Transform::from_rotation(lay)));
-                c.spawn((Mesh3d(meshes.add(Cylinder::new(r * 0.66, w + 0.01))), MeshMaterial3d(rim.clone()), Transform::from_rotation(lay)));
-                c.spawn((Mesh3d(meshes.add(Cylinder::new(r * 0.8, w + 0.004))), MeshMaterial3d(band.clone()), Transform::from_rotation(lay).with_scale(Vec3::new(1.0, 1.0, 1.0))));
+        let carrier = commands.spawn((CarWheel(i), Transform::default(), Visibility::default())).id();
+        commands.entity(carrier).with_children(|c| {
+            c.spawn((WheelSpin(i), Transform::default(), Visibility::default())).with_children(|c| {
+                c.spawn((Mesh3d(meshes.add(Cylinder::new(r * 0.69, w * 0.9))), MeshMaterial3d(rim.clone()), Transform::from_rotation(lay)));
                 // A spoke so the spin shows
-                c.spawn((Mesh3d(meshes.add(Cuboid::new(w + 0.02, r * 1.2, 0.05))), MeshMaterial3d(rim.clone()), Transform::default()));
+                c.spawn((Mesh3d(meshes.add(Cuboid::new(w * 0.9 + 0.02, r * 1.2, 0.05))), MeshMaterial3d(rim.clone()), Transform::default()));
             });
+        });
+        let tyre = tyre_visual::build(meshes, i, r, r * 0.7, w * 0.5);
+        tyre_visual::spawn_on(commands, carrier, tyre, rubber.clone());
     }
     body
 }

@@ -3,12 +3,18 @@
 //! Keys: W/↑ throttle, S/↓ brake, A/D or ←/→ steer, E/Q gear up/down, T auto/manual gearbox, X straight mode (hold),
 //! C camera, R back on track, P autopilot, Esc quit. A gamepad works too: left stick, triggers, bumpers.
 //!
+//! A car imported with `tools/import_car.mjs` (your own model and sound, kept in your user data folder) replaces the
+//! built-in one: `MONZAIRE_CAR=<id>` picks it (default `lc26`), `MONZAIRE_CAR=none` keeps the built-in car.
+//!
 //! `MONZAIRE_WATER=<mm>` starts on a wet road. `MONZAIRE_SHOTS=<folder>` drives a lap on the autopilot, saves screenshots along it from every camera and quits:
 //! a visual check without a driver.
 
+mod car_model;
 mod car_visual;
+mod engine_audio;
 mod scenery;
 mod track;
+mod tyre_visual;
 
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::CascadeShadowConfigBuilder;
@@ -17,7 +23,7 @@ use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use bevy::window::{PresentMode, WindowResolution};
-use car_visual::{CarBody, CarWheel, Livery};
+use car_visual::{CarBody, CarWheel, Livery, WheelSpin};
 use glam::DVec3;
 use monzaire_physics::Compound;
 use monzaire_physics::{Inputs, Lc26, Vehicle};
@@ -52,6 +58,8 @@ enum CameraMode {
     Chase,
     Cockpit,
     TV,
+    /// Low beside the front-left tyre, looking back along the car: the tyre at work
+    Tyre,
 }
 
 #[derive(Component)]
@@ -75,7 +83,14 @@ fn q4(q: glam::DQuat) -> Quat {
 }
 
 fn main() {
-    App::new()
+    let mut app = App::new();
+    // `user://` reads the cars you imported; it has to exist before the asset plugin starts
+    car_model::register_source(&mut app);
+    if let Some(model) = car_model::find() {
+        app.insert_resource(model);
+    }
+    app.insert_resource(Livery::navy_bull())
+        .init_resource::<car_model::Rigged>()
         .insert_resource(ClearColor(Color::srgb(0.52, 0.7, 0.92)))
         .insert_resource(GlobalAmbientLight { color: Color::srgb(0.75, 0.82, 1.0), brightness: 900.0, ..default() })
         .init_resource::<CameraMode>()
@@ -90,6 +105,7 @@ fn main() {
         }))
         .add_systems(Startup, setup)
         .add_systems(Update, (read_input, autopilot, step_physics, sync_car, follow_camera, update_hud, weather_look, shot_run).chain())
+        .add_systems(Update, (car_model::rig, car_model::animate, update_tyres, tyre_visual::fly_marbles, engine_audio::update).chain().after(sync_car))
         .run();
 }
 
@@ -98,6 +114,9 @@ fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    assets: Res<AssetServer>,
+    model: Option<Res<car_model::CarModel>>,
+    livery: Res<Livery>,
 ) {
     let track = Track::monzaire_park();
     let mut car = Vehicle::new(Lc26::config());
@@ -106,7 +125,20 @@ fn setup(
     scenery::spawn_world(&track, &mut commands, &mut meshes, &mut materials, &mut images);
     let fr = car.cfg.front_tyre.radius as f32;
     let rr = car.cfg.rear_tyre.radius as f32;
-    car_visual::spawn_car(&mut commands, &mut meshes, &mut materials, &Livery::navy_bull(), fr, rr);
+    let body = car_visual::spawn_car(&mut commands, &mut meshes, &mut materials, &livery, fr, rr, model.is_none());
+    if let Some(model) = &model {
+        // The physics' wheel centres in the body frame, at rest, to place the model on
+        let inv = car.orientation.inverse();
+        let centres = [0, 1, 2, 3].map(|i| v3(inv * (car.wheel_pose(i).0 - car.position)));
+        car_model::spawn(&mut commands, &assets, model, body, centres);
+        if model.sound.is_some() {
+            let dir = car_model::cars_dir().join(&model.id).join("audio");
+            if let Some(sound) = engine_audio::start(&mut commands, &assets, &format!("user://{}/audio", model.id), &dir) {
+                commands.insert_resource(sound);
+            }
+        }
+    }
+    commands.insert_resource(tyre_visual::Marbles::new(&mut meshes, &mut materials));
 
     // Sun with three shadow cascades over the near 300 m: sharp at the car, cheap on a weak GPU
     commands.spawn((
@@ -235,9 +267,10 @@ fn shot_run(mut commands: Commands, sim: Res<Sim>, run: Option<ResMut<ShotRun>>,
     commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
     run.count += 1;
     run.next += 5.0;
-    *mode = match run.count % 3 {
+    *mode = match run.count % 4 {
         0 => CameraMode::Chase,
         1 => CameraMode::Cockpit,
+        2 => CameraMode::Tyre,
         _ => CameraMode::TV,
     };
     if run.count >= 24 {
@@ -331,7 +364,8 @@ fn read_input(
         *cam = match *cam {
             CameraMode::Chase => CameraMode::Cockpit,
             CameraMode::Cockpit => CameraMode::TV,
-            CameraMode::TV => CameraMode::Chase,
+            CameraMode::TV => CameraMode::Tyre,
+            CameraMode::Tyre => CameraMode::Chase,
         };
     }
     if keys.just_pressed(KeyCode::KeyR) {
@@ -384,15 +418,67 @@ fn step_physics(time: Res<Time>, mut sim: ResMut<Sim>) {
     sim.last_s = s;
 }
 
-fn sync_car(sim: Res<Sim>, mut body: Query<&mut Transform, (With<CarBody>, Without<CarWheel>)>, mut wheels: Query<(&CarWheel, &mut Transform), Without<CarBody>>) {
+fn sync_car(
+    sim: Res<Sim>,
+    mut body: Query<&mut Transform, (With<CarBody>, Without<CarWheel>, Without<WheelSpin>)>,
+    mut wheels: Query<(&CarWheel, &mut Transform), (Without<CarBody>, Without<WheelSpin>)>,
+    mut spins: Query<(&WheelSpin, &mut Transform), (Without<CarBody>, Without<CarWheel>)>,
+) {
     if let Ok(mut t) = body.single_mut() {
         t.translation = v3(sim.car.position);
         t.rotation = q4(sim.car.orientation);
     }
+    // The carrier is steered and cambered; the rim spins under it, the tyre rolls in its own mesh
     for (w, mut t) in &mut wheels {
         let (c, r) = sim.car.wheel_pose(w.0);
+        let spin = sim.car.wheels[w.0].rotation;
         t.translation = v3(c);
-        t.rotation = q4(r);
+        t.rotation = q4(r * glam::DQuat::from_rotation_x(-spin));
+    }
+    for (w, mut t) in &mut spins {
+        t.rotation = Quat::from_rotation_x(sim.car.wheels[w.0].rotation as f32);
+    }
+}
+
+/// Deform each tyre from its load and paint its wear; shed rubber where it slides
+fn update_tyres(
+    mut commands: Commands,
+    sim: Res<Sim>,
+    mut tyres: Query<&mut tyre_visual::DeformableTyre>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut marbles: ResMut<tyre_visual::Marbles>,
+) {
+    let car = &sim.car;
+    for mut tyre in &mut tyres {
+        let i = tyre.index;
+        let w = &car.wheels[i];
+        let spec = if w.is_front { &car.cfg.front_tyre } else { &car.cfg.rear_tyre };
+        let (_, r) = car.wheel_pose(i);
+        let carrier = r * glam::DQuat::from_rotation_x(-w.rotation);
+        let load = tyre_visual::TyreLoad {
+            rotation: w.rotation as f32,
+            deflection: if w.grounded { (spec.radius - w.loaded_radius).max(0.0) as f32 } else { 0.0 },
+            road_normal: v3(carrier.inverse() * DVec3::Y),
+            fy: if w.grounded { w.fy as f32 } else { 0.0 },
+            fx: if w.grounded { w.fx as f32 } else { 0.0 },
+            wear: w.tyre.wear as f32,
+            sector_wear: w.tyre.sector_wear.map(|x| x as f32),
+            grain: w.tyre.grain as f32,
+            blister: w.tyre.blister as f32,
+            compound: car.compound(),
+        };
+        tyre.update(&load, &mut meshes);
+    }
+    for (i, w) in car.wheels.iter().enumerate() {
+        let spec = if w.is_front { &car.cfg.front_tyre } else { &car.cfg.rear_tyre };
+        let (c, r) = car.wheel_pose(i);
+        let patch = v3(c) - Vec3::Y * w.loaded_radius as f32;
+        let across = v3(r * DVec3::X);
+        if w.grounded {
+            marbles.shed(&mut commands, i, w.tyre.wear as f32, patch, v3(car.velocity), 0.5 * spec.width as f32, across);
+        } else {
+            marbles.reset_wear(car.wheels.each_ref().map(|w| w.tyre.wear as f32));
+        }
     }
 }
 
@@ -418,6 +504,13 @@ fn follow_camera(time: Res<Time>, sim: Res<Sim>, mode: Res<CameraMode>, mut cam:
             let eye = pos + rot * Vec3::new(0.0, 0.7, 0.1);
             *t = Transform::from_translation(eye).looking_at(eye + fwd * 10.0 - rot * Vec3::Y * 0.9, rot * Vec3::Y);
             72.0
+        }
+        CameraMode::Tyre => {
+            // Bolted to the car ahead of and outside the front-left wheel, at hub height
+            let eye = pos + rot * Vec3::new(1.55, -0.05, 2.6);
+            let target = pos + rot * Vec3::new(0.75, -0.2, 1.5);
+            *t = Transform::from_translation(eye).looking_at(target, rot * Vec3::Y);
+            50.0
         }
         CameraMode::TV => {
             // The nearest of the trackside cameras, every 250 m
