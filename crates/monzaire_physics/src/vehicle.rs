@@ -2,14 +2,17 @@
 //! relaxation-length slip, camber thrust, and three-band tread and carcass temperatures, gas pressure, wear and flat
 //! spots; carbon brake discs with their own temperature and pad friction; a turbo engine with an MGU-K; and a driveline
 //! of brakes, clutch, compliant halfshafts and a limited-slip differential solved as constraints. Stepped at 500 Hz in
-//! four 2 kHz sub-steps. Translated from LibreCorsa's `VehiclePhysics.ts` (MIT, commit 70b4bf7fb); the 3D wishbone
-//! kinematics, wet road and force feedback are not ported yet.
+//! four 2 kHz sub-steps. Each corner hangs on a 3D double wishbone with a tie rod, solved every sub-step for its camber,
+//! road-wheel angle (Ackermann, bump steer), roll centre and the jacking, anti-dive and anti-squat of its forces.
+//! Translated from LibreCorsa's `VehiclePhysics.ts` (MIT, commit 70b4bf7fb); the wet road and force feedback are not
+//! ported yet.
 //!
 //! Axes: X left, Y up, Z forward (right-handed). Steering input: +1 = full right.
 
 use crate::brush::BrushTyre;
 use crate::config::{Axle, CarConfig};
 use crate::drivetrain::{self, DrivelineState, DrivelineStep};
+use crate::kinematics::AxleKinematics;
 use crate::thermal::{self, BrakeDisc, TyreState, TyreThermalSpec, TyreWork};
 use crate::tyre::TyreRuntime;
 use glam::{DQuat, DVec3};
@@ -92,6 +95,8 @@ pub struct Wheel {
     pub rolling_radius: f64,
     /// Camber against the road, leaning toward +left (rad)
     pub camber_rad: f64,
+    /// The same against the body (for drawing the wheel)
+    pub camber_body_rad: f64,
     /// Combined slip over the peak slip (1 = at the peak)
     pub combined_slip: f64,
     /// Brake capacity and drive torque on the wheel this step (N·m)
@@ -135,6 +140,8 @@ pub struct Vehicle {
     brush: [BrushTyre; 2],
     heat: [TyreThermalSpec; 2],
     line: DrivelineState,
+    /// Solved suspension geometry of each axle (front, rear)
+    pub kinematics: [AxleKinematics; 2],
     clutch_engagement: f64,
     brake_bias_now: f64,
     pub position: DVec3,
@@ -219,6 +226,7 @@ impl Vehicle {
                 loaded_radius: 0.0,
                 rolling_radius: 0.0,
                 camber_rad: 0.0,
+                camber_body_rad: 0.0,
                 combined_slip: 0.0,
                 brake_torque_nm: 0.0,
                 drive_torque_nm: 0.0,
@@ -239,6 +247,7 @@ impl Vehicle {
             brush,
             heat,
             line: DrivelineState::default(),
+            kinematics: [AxleKinematics::default(); 2],
             clutch_engagement: 0.0,
             position: DVec3::ZERO,
             velocity: DVec3::ZERO,
@@ -364,7 +373,8 @@ impl Vehicle {
         let hp = self.position + self.orientation * w.hardpoint;
         let ey = self.orientation * DVec3::Y;
         let centre = hp + ey * (w.compression * ey.y.max(0.3));
-        let rot = self.orientation * DQuat::from_rotation_y(w.steer_rad) * DQuat::from_rotation_x(w.rotation);
+        // Camber leans the wheel toward +left about its heading (−Z rotation tips +Y toward +X)
+        let rot = self.orientation * DQuat::from_rotation_y(w.steer_rad) * DQuat::from_rotation_z(-w.camber_body_rad) * DQuat::from_rotation_x(w.rotation);
         (centre, rot)
     }
 
@@ -489,7 +499,7 @@ impl Vehicle {
 
         // ---- suspension forces (+ = pushes the body up and the hub down)
         for ai in 0..2 {
-            let a = if ai == 0 { self.cfg.front.clone() } else { self.cfg.rear.clone() };
+            let a = if ai == 0 { &self.cfg.front } else { &self.cfg.rear };
             for side in 0..2 {
                 let w = &mut self.wheels[ai * 2 + side];
                 let defl = w.spring_preload + w.compression;
@@ -519,6 +529,12 @@ impl Vehicle {
         // ---- tyres
         let mut tyre_torque = [0.0f64; 4];
         let road_steer = -inp.steer * self.max_steer_rad;
+        // 3D double-wishbone and tie-rod geometry of both axles at their travel and the rack's position
+        let ws = &self.wheels;
+        self.kinematics = [
+            self.cfg.front.kinematics.solve_axle(ws[0].compression, ws[1].compression, road_steer, self.cfg.front.track, ws[0].loaded_radius.max(0.2), ws[1].loaded_radius.max(0.2)),
+            self.cfg.rear.kinematics.solve_axle(ws[2].compression, ws[3].compression, 0.0, self.cfg.rear.track, ws[2].loaded_radius.max(0.2), ws[3].loaded_radius.max(0.2)),
+        ];
         for i in 0..4 {
             let (is_front, is_left) = (self.wheels[i].is_front, self.wheels[i].is_left);
             let tyre = &self.tyres[if is_front { 0 } else { 1 }];
@@ -539,7 +555,9 @@ impl Vehicle {
 
             // Wheel frame on the contact plane: the rack's angle (front) and the static toe
             let toe = (if is_left { -1.0 } else { 1.0 }) * a.static_toe_deg.to_radians();
-            w.steer_rad = if is_front { road_steer } else { 0.0 } + toe;
+            let axk = &self.kinematics[if is_front { 0 } else { 1 }];
+            let kin = if is_left { axk.left } else { axk.right };
+            w.steer_rad = kin.wheel_steer_rad + toe;
             let mut fw = ez * w.steer_rad.cos() + ex * w.steer_rad.sin();
             fw = (fw - n * fw.dot(n)).normalize();
             let lw = n.cross(fw);
@@ -563,7 +581,8 @@ impl Vehicle {
 
             // Camber against the road: the setup's static camber, plus the body's lean
             let lean = ey.dot(lw).clamp(-1.0, 1.0).asin();
-            w.camber_rad = (if is_left { 1.0 } else { -1.0 }) * a.static_camber_deg.to_radians() + lean;
+            w.camber_rad = (if is_left { 1.0 } else { -1.0 }) * (a.static_camber_deg.to_radians() + kin.upright_camber_rad) + lean;
+            w.camber_body_rad = w.camber_rad - lean;
 
             let (mut fx, mut fy) = (0.0, 0.0);
             let slide = vsx.hypot(vy);
@@ -637,7 +656,15 @@ impl Vehicle {
             f.z += fz * n.z;
 
             // Hub: tyre normal force up; spring, damper and link forces down, and up on the body at the hardpoint
-            let link = w.suspension_force;
+            // Jacking: the contact force along the patch's path loads the travel (roll centre, anti-dive); a drive force
+            // through the halfshaft acts at the hub instead (anti-squat)
+            let in_x = if is_left { -1.0 } else { 1.0 };
+            let f_in = in_x * (f.dot(ex) + fz * n.y * ex.y);
+            let f_fwd = f.dot(ez) + fz * n.y * ez.y;
+            let t_drive = w.drive_torque_nm.abs();
+            let f_drive = if t_drive > 0.0 { t_drive / (t_drive + w.brake_torque_nm) * fx * fw.dot(ez) } else { 0.0 };
+            let jack = f_in * kin.contact_inboard_per_bump + (f_fwd - f_drive) * kin.contact_forward_per_bump + f_drive * kin.hub_forward_per_bump;
+            let link = w.suspension_force - jack;
             let hub_acc = (fz * n.y - link * ey.y) / a.unsprung_mass - G;
             w.hub_vy += hub_acc * h;
             w.hub_y += w.hub_vy * h;

@@ -5,6 +5,7 @@
 pub mod brush;
 pub mod config;
 pub mod drivetrain;
+pub mod kinematics;
 pub mod lut;
 pub mod thermal;
 pub mod tyre;

@@ -1,6 +1,7 @@
 //! Car data. The LC26 is LibreCorsa's open-wheel prototype (MIT, `lc26-data.ts` / `Lc26Config.ts`, commit 70b4bf7fb);
 //! its aero is the balanced package's lumped coefficients, evaluated from that code's `estimateAeroCoefficients`.
 
+use crate::kinematics::{self, Hardpoints};
 use crate::lut::Lut;
 use crate::tyre::TyreSpec;
 
@@ -44,6 +45,8 @@ pub struct Axle {
     pub static_camber_deg: f64,
     pub static_toe_deg: f64,
     pub track: f64,
+    /// Double-wishbone and tie-rod geometry
+    pub kinematics: Hardpoints,
     /// Height of the CG above the wheel centre (m; negative: below), AC's BASEY
     pub base_y: f64,
 }
@@ -241,6 +244,7 @@ impl Lc26 {
                 unsprung_mass: 13.0,
                 static_camber_deg: -2.6,
                 static_toe_deg: 0.1,
+                kinematics: kinematics::lc26_front(),
                 track: 1.55,
                 base_y: -0.072,
             },
@@ -258,6 +262,7 @@ impl Lc26 {
                 unsprung_mass: 15.0,
                 static_camber_deg: -1.0,
                 static_toe_deg: 0.2,
+                kinematics: kinematics::lc26_rear(),
                 track: 1.476,
                 base_y: -0.074,
             },
