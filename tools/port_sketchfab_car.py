@@ -39,6 +39,7 @@ def main():
     ap.add_argument('--rim', default='')
     ap.add_argument('--steer', default='')
     ap.add_argument('--drop', default='')
+    ap.add_argument('--drop-node', default='', help='drop nodes whose name contains any of these')
     ap.add_argument('--flip-front', action='store_true')
     ap.add_argument('--title', default='')
     ap.add_argument('--credit', default='')
@@ -70,7 +71,7 @@ def main():
 
     def under_steer_node(i):
         while i is not None:
-            if nodes[i].get('name') in steer_n:
+            if any(k in nodes[i].get('name', '') for k in steer_n):
                 return True
             i = parent.get(i)
         return False
@@ -78,6 +79,8 @@ def main():
     prims = []  # (node index, prim, material name)
     for i in W:
         if 'mesh' not in nodes[i]:
+            continue
+        if any(k in nodes[i].get('name', '') for k in split(a.drop_node)):
             continue
         for p in src.j['meshes'][nodes[i]['mesh']]['primitives']:
             mn = mats[p['material']].get('name', '') if 'material' in p else ''
