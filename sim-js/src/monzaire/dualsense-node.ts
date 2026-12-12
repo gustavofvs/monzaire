@@ -63,7 +63,8 @@ export class NodeDualSense {
     const info = this.hid.devices().find((d: any) => isDualSenseIds(d.vendorId, d.productId) && d.usagePage === 1 && d.usage === 5);
     if (!info) return false;
     try {
-      this.dev = new this.hid.HID(info.path);
+      // Shared, never exclusive: macOS would otherwise seize the pad and the game would get no buttons or sticks
+      this.dev = new this.hid.HID(info.path, { nonExclusive: true });
       // Bluetooth DualSense HID reports no USB interface number
       this.transport = info.interface === -1 || /bluetooth/i.test(String(info.path)) ? 'bluetooth' : 'usb';
       let version: number | null = null;

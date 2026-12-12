@@ -138,12 +138,10 @@ fn main() {
     };
     let circuit = Circuit::new(sim.track());
     // The DualSense's HD haptics on its USB audio, when it is plugged in
-    let pad_haptics = haptics::Haptics::start();
-    sim.set_hd_haptics(pad_haptics.is_some());
+    let pad = haptics::Pad { haptics: haptics::Haptics::start(), ..default() };
+    sim.set_hd_haptics(pad.haptics.is_some());
     let mut app = App::new();
-    if let Some(h) = pad_haptics {
-        app.insert_non_send(h);
-    }
+    app.insert_non_send(pad);
     // `user://` reads the cars you imported; it has to exist before the asset plugin starts
     car_model::register_source(&mut app);
     track_model::register_source(&mut app);
@@ -378,12 +376,19 @@ fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut drive:
     }
 }
 
-fn step_physics(time: Res<Time>, mut drive: ResMut<Drive>, pad: Option<NonSend<haptics::Haptics>>) {
+fn step_physics(time: Res<Time>, mut drive: ResMut<Drive>, mut pad: NonSendMut<haptics::Pad>) {
     let dt = time.delta_secs();
     let c = drive.controls;
     drive.frame = drive.sim.step(dt, &c);
-    if let Some(pad) = pad {
-        if drive.frame.pad == 2 {
+    let had = pad.haptics.is_some();
+    let usb = drive.frame.pad == 2;
+    let now = time.elapsed_secs_f64();
+    let running = pad.get(now, usb).is_some();
+    if running != had {
+        drive.sim.set_hd_haptics(running);
+    }
+    if let Some(pad) = pad.haptics.as_ref() {
+        if usb {
             pad.set(&drive.frame.haptics);
             if drive.frame.shift {
                 // LibreCorsa's gear-change knock, at the player's haptics strength

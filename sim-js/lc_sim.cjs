@@ -29088,7 +29088,7 @@ var NodeDualSense = class {
     const info = this.hid.devices().find((d) => isDualSenseIds(d.vendorId, d.productId) && d.usagePage === 1 && d.usage === 5);
     if (!info) return false;
     try {
-      this.dev = new this.hid.HID(info.path);
+      this.dev = new this.hid.HID(info.path, { nonExclusive: true });
       this.transport = info.interface === -1 || /bluetooth/i.test(String(info.path)) ? "bluetooth" : "usb";
       let version = null;
       try {

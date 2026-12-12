@@ -147,6 +147,28 @@ pub struct Haptics {
     shared: Arc<Mutex<Shared>>,
     _stream: cpal::Stream,
     rate: f32,
+    dead: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// The synth, reopened when the pad's audio goes away (unplugged, replugged)
+#[derive(Default)]
+pub struct Pad {
+    pub haptics: Option<Haptics>,
+    pub retry_at: f64,
+}
+
+impl Pad {
+    /// The running synth, opening it again every 2 s while the pad is on USB and it isn't
+    pub fn get(&mut self, now: f64, usb: bool) -> Option<&Haptics> {
+        if self.haptics.as_ref().is_some_and(|h| h.dead.load(std::sync::atomic::Ordering::Relaxed)) {
+            self.haptics = None;
+        }
+        if self.haptics.is_none() && usb && now >= self.retry_at {
+            self.retry_at = now + 2.0;
+            self.haptics = Haptics::start();
+        }
+        self.haptics.as_ref()
+    }
 }
 
 impl Haptics {
@@ -168,6 +190,8 @@ impl Haptics {
         let s = shared.clone();
         let mut synth = Synth::new();
         let dt = 1.0 / rate as f32;
+        let dead = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let dead_cb = dead.clone();
         let stream = device
             .build_output_stream(
                 &config.config(),
@@ -184,13 +208,16 @@ impl Haptics {
                         frame[3] = r;
                     }
                 },
-                |e| eprintln!("Monzaire: DualSense haptics: {e}"),
+                move |e| {
+                    eprintln!("Monzaire: DualSense haptics: {e}");
+                    dead_cb.store(true, std::sync::atomic::Ordering::Relaxed);
+                },
                 None,
             )
             .ok()?;
         stream.play().ok()?;
         eprintln!("Monzaire: DualSense HD haptics on its USB audio ({channels} channels, {rate} Hz)");
-        Some(Self { shared, _stream: stream, rate: rate as f32 })
+        Some(Self { shared, _stream: stream, rate: rate as f32, dead })
     }
 
     pub fn set(&self, levels: &[f32; KEYS]) {
