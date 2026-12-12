@@ -39,6 +39,14 @@ pub struct TyreSpec {
     pub rolling_resistance: f64,
     /// Extra longitudinal grip while braking (share)
     pub brake_dx_mod: f64,
+    /// Brush tyre: grip lost per m/s of sliding speed
+    pub speed_sensitivity: f64,
+    /// Camber thrust (slip-angle shift per rad of lean) and the camber grip curve (1 + d0·γ + d1·γ²)
+    pub camber_gain: f64,
+    pub dcamber0: f64,
+    pub dcamber1: f64,
+    /// Hot inflation pressure at which the tyre works best (psi)
+    pub optimal_psi: f64,
 }
 
 /// Fit C so the curve sin(C·atan(B·s)), B = tan(π/2C), falls to `falloff` at s = 3

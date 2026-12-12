@@ -178,6 +178,7 @@ fn autopilot(mut sim: ResMut<Sim>, shots: Option<Res<ShotRun>>, time: Res<Time>,
     let steer_rad = (2.0 * wheelbase * alpha.sin() / look).atan();
     let steer = (-steer_rad / car.cfg.max_road_wheel_deg.to_radians()).clamp(-1.0, 1.0);
     // Slowest corner in the braking distance ahead
+    let grip = 0.5 * (car.wheels[0].tyre.grip + car.wheels[1].tyre.grip);
     let mut v_allow = f64::INFINITY;
     let sp = sim.track.spacing();
     let m = sim.track.points.len();
@@ -186,7 +187,8 @@ fn autopilot(mut sim: ResMut<Sim>, shots: Option<Res<ShotRun>>, time: Res<Time>,
         let i = ((at.s + d) / sp) as usize % m;
         // The corner's speed with downforce: v²·k = μ(g + c·v²), c = downforce per (m/s)² per kg
         let k = sim.track.curvature[i].abs();
-        let (mu, c) = (1.5, 2.7 / 808.0);
+        // The tyres' grip now (temperature, wear): a cold car corners slower
+        let (mu, c) = (1.45 * grip, 2.7 / 808.0);
         let v_corner = if k > mu * c + 1e-4 { (mu * 9.81 / (k - mu * c)).sqrt() } else { 120.0 };
         // Braking from v to v_c over d, at a deceleration that grows with the downforce
         let a = 12.0 + 0.0028 * v_corner * v_corner;
@@ -194,7 +196,13 @@ fn autopilot(mut sim: ResMut<Sim>, shots: Option<Res<ShotRun>>, time: Res<Time>,
         d += sp;
     }
     let err = v_allow - speed;
-    let (throttle, brake) = if err > 0.0 { ((err * 0.3).min(1.0), 0.0) } else { (0.0, (-err * 0.15).min(1.0)) };
+    let (mut throttle, brake) = if err > 0.0 { ((err * 0.3).min(1.0), 0.0) } else { (0.0, (-err * 0.15).min(1.0)) };
+    // Squeeze the throttle out of a corner, and lift while the rear slides
+    throttle *= (1.0 - 1.6 * steer.abs()).clamp(0.35, 1.0);
+    let rear_slide = car.wheels[2].tan_slip_angle.abs().max(car.wheels[3].tan_slip_angle.abs());
+    if rear_slide > 0.1 {
+        throttle *= (1.0 - (rear_slide - 0.1) * 8.0).max(0.0);
+    }
     sim.inputs.steer = steer;
     sim.inputs.throttle = throttle;
     sim.inputs.brake = brake;
@@ -209,8 +217,10 @@ fn shot_run(mut commands: Commands, sim: Res<Sim>, run: Option<ResMut<ShotRun>>,
     let t = &sim.car.telemetry;
     let at = sim.track.locate(sim.car.position.x, sim.car.position.z);
     println!(
-        "shot {:02}: t {:5.1}s  s {:6.0} m  lateral {:5.1} m  {:3.0} km/h  gear {}  {:5.0} rpm  lat {:4.1} g  best {}",
-        run.count, sim.elapsed, at.s, at.lateral, t.speed_ms * 3.6, t.gear, t.rpm, t.lat_g, fmt_time(sim.best_lap)
+        "shot {:02}: t {:5.1}s  s {:6.0} m  lat {:5.1} m  {:3.0} km/h  g{} {:5.0} rpm  {:4.1} g  tyres {:3.0}/{:3.0}/{:3.0}/{:3.0}C {:4.1}psi wear {:.3}  disc {:4.0}/{:4.0}C  best {}",
+        run.count, sim.elapsed, at.s, at.lateral, t.speed_ms * 3.6, t.gear, t.rpm, t.lat_g,
+        t.tyre_surface_c[0], t.tyre_surface_c[1], t.tyre_surface_c[2], t.tyre_surface_c[3], t.tyre_psi[2], t.tyre_wear[2],
+        t.brake_c[0], t.brake_c[2], fmt_time(sim.best_lap)
     );
     let path = run.dir.join(format!("shot-{:02}.png", run.count));
     commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
@@ -229,10 +239,10 @@ fn shot_run(mut commands: Commands, sim: Res<Sim>, run: Option<ResMut<ShotRun>>,
 fn spawn_hud(commands: &mut Commands) {
     let panel = Color::srgba(0.02, 0.03, 0.08, 0.72);
     commands
-        .spawn(Node { position_type: PositionType::Absolute, bottom: Val::Px(24.0), left: Val::Percent(50.0), margin: UiRect::left(Val::Px(-260.0)), width: Val::Px(520.0), flex_direction: FlexDirection::Column, padding: UiRect::all(Val::Px(12.0)), row_gap: Val::Px(6.0), ..default() })
+        .spawn(Node { position_type: PositionType::Absolute, bottom: Val::Px(24.0), left: Val::Percent(50.0), margin: UiRect::left(Val::Px(-390.0)), width: Val::Px(780.0), flex_direction: FlexDirection::Column, padding: UiRect::all(Val::Px(12.0)), row_gap: Val::Px(6.0), ..default() })
         .insert(BackgroundColor(panel))
         .with_children(|p| {
-            p.spawn((Text::new(""), TextFont { font_size: FontSize::Px(22.0), ..default() }, TextColor(Color::WHITE), Hud));
+            p.spawn((Text::new(""), TextFont { font_size: FontSize::Px(18.0), ..default() }, TextColor(Color::WHITE), Hud));
             // Rev bar
             p.spawn((Node { width: Val::Percent(100.0), height: Val::Px(8.0), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.12))))
                 .with_children(|b| {
@@ -421,7 +431,7 @@ fn update_hud(sim: Res<Sim>, mut text: Query<&mut Text, With<Hud>>, mut rpm: Que
     };
     if let Ok(mut txt) = text.single_mut() {
         txt.0 = format!(
-            "{gear}  {:>3} km/h  {:>5.0} rpm  {}{}\nVolta {}  Melhor {}  Ultima {}",
+            "{gear}  {:>3} km/h  {:>5.0} rpm  {}{}\nVolta {}  Melhor {}  Ultima {}\nPneus C  {:>3.0} {:>3.0} / {:>3.0} {:>3.0}   psi {:>4.1} {:>4.1} / {:>4.1} {:>4.1}\nFreios C {:>4.0} {:>4.0} / {:>4.0} {:>4.0}   Balanco {:>2.0}%  Embr {:>3.0}%",
             (t.speed_ms * 3.6).round(),
             t.rpm,
             if sim.car.auto_shift { "AUTO" } else { "MANUAL" },
@@ -429,6 +439,11 @@ fn update_hud(sim: Res<Sim>, mut text: Query<&mut Text, With<Hud>>, mut rpm: Que
             fmt_time(Some(sim.elapsed - sim.lap_start)),
             fmt_time(sim.best_lap),
             fmt_time(sim.last_lap),
+            t.tyre_surface_c[0], t.tyre_surface_c[1], t.tyre_surface_c[2], t.tyre_surface_c[3],
+            t.tyre_psi[0], t.tyre_psi[1], t.tyre_psi[2], t.tyre_psi[3],
+            t.brake_c[0], t.brake_c[1], t.brake_c[2], t.brake_c[3],
+            t.brake_bias * 100.0,
+            t.clutch * 100.0,
         );
     }
     if let Ok(mut n) = rpm.single_mut() {

@@ -1,12 +1,16 @@
-//! The vehicle: a 6-DOF rigid body on four sprung corners with their own unsprung masses, Pacejka tyres with
-//! relaxation-length slip, a turbo engine with an MGU-K, an auto-clutch, a limited-slip differential and lumped aero.
-//! Stepped at 500 Hz in four 2 kHz sub-steps. Translated, and reduced, from LibreCorsa's `VehiclePhysics.ts`
-//! (MIT, commit 70b4bf7fb): the suspension, tyre, combined-slip and integration formulas are theirs; the 3D wishbone
-//! kinematics, tyre thermals, wear, wet and force feedback are not ported yet.
+//! The vehicle: a 6-DOF rigid body on four sprung corners with their own unsprung masses; brush tyres with
+//! relaxation-length slip, camber thrust, and three-band tread and carcass temperatures, gas pressure, wear and flat
+//! spots; carbon brake discs with their own temperature and pad friction; a turbo engine with an MGU-K; and a driveline
+//! of brakes, clutch, compliant halfshafts and a limited-slip differential solved as constraints. Stepped at 500 Hz in
+//! four 2 kHz sub-steps. Translated from LibreCorsa's `VehiclePhysics.ts` (MIT, commit 70b4bf7fb); the 3D wishbone
+//! kinematics, wet road and force feedback are not ported yet.
 //!
 //! Axes: X left, Y up, Z forward (right-handed). Steering input: +1 = full right.
 
+use crate::brush::BrushTyre;
 use crate::config::{Axle, CarConfig};
+use crate::drivetrain::{self, DrivelineState, DrivelineStep};
+use crate::thermal::{self, BrakeDisc, TyreState, TyreThermalSpec, TyreWork};
 use crate::tyre::TyreRuntime;
 use glam::{DQuat, DVec3};
 
@@ -19,6 +23,11 @@ const DROOP_STOP_DAMP: f64 = 3000.0;
 const LOW_SPEED_DAMPING: f64 = 0.3;
 const LOW_SPEED_FADE_MS: f64 = 4.0;
 const RPM_PER_RADS: f64 = 30.0 / std::f64::consts::PI;
+/// Camber thrust comes with rolling: full from this speed (m/s)
+const CAMBER_THRUST_FULL_MS: f64 = 3.0;
+/// Ambient air and track surface (°C)
+const AMBIENT_C: f64 = 27.0;
+const TRACK_C: f64 = 41.0;
 
 /// What the road is under a point
 #[derive(Clone, Copy, Debug)]
@@ -81,6 +90,15 @@ pub struct Wheel {
     pub grounded: bool,
     pub loaded_radius: f64,
     pub rolling_radius: f64,
+    /// Camber against the road, leaning toward +left (rad)
+    pub camber_rad: f64,
+    /// Combined slip over the peak slip (1 = at the peak)
+    pub combined_slip: f64,
+    /// Brake capacity and drive torque on the wheel this step (N·m)
+    pub brake_torque_nm: f64,
+    pub drive_torque_nm: f64,
+    pub tyre: TyreState,
+    pub disc: BrakeDisc,
     hardpoint_world: DVec3,
     hardpoint_vel: DVec3,
     ground: GroundHit,
@@ -100,11 +118,25 @@ pub struct Telemetry {
     pub ers_deploy_kw: f64,
     pub downforce_n: f64,
     pub straight_mode: bool,
+    /// Per wheel (FL, FR, RL, RR): tread surface and carcass (°C), hot pressure (psi), wear (0…1), disc (°C)
+    pub tyre_surface_c: [f64; 4],
+    pub tyre_core_c: [f64; 4],
+    pub tyre_psi: [f64; 4],
+    pub tyre_wear: [f64; 4],
+    pub brake_c: [f64; 4],
+    pub clutch: f64,
+    pub diff_lock_nm: f64,
+    pub brake_bias: f64,
 }
 
 pub struct Vehicle {
     pub cfg: CarConfig,
     tyres: [TyreRuntime; 2],
+    brush: [BrushTyre; 2],
+    heat: [TyreThermalSpec; 2],
+    line: DrivelineState,
+    clutch_engagement: f64,
+    brake_bias_now: f64,
     pub position: DVec3,
     pub velocity: DVec3,
     pub orientation: DQuat,
@@ -123,8 +155,6 @@ pub struct Vehicle {
     pub abs: bool,
     tc_cut: f64,
     abs_release: [f64; 4],
-    engine_omega: f64,
-    clutch_locked: bool,
     shift_timer: f64,
     limiter_timer: f64,
     boost: f64,
@@ -151,6 +181,13 @@ fn axle_of(cfg: &CarConfig, front: bool) -> &Axle {
 impl Vehicle {
     pub fn new(cfg: CarConfig) -> Self {
         let tyres = [TyreRuntime::new(cfg.front_tyre.clone()), TyreRuntime::new(cfg.rear_tyre.clone())];
+        let brush = [&cfg.front_tyre, &cfg.rear_tyre].map(|t| {
+            BrushTyre::new(t.friction_limit_angle_deg.to_radians().tan(), t.fz0, t.peak_slip_ratio, t.falloff_level, t.falloff_slope, t.speed_sensitivity, t.relaxation_length)
+        });
+        // The rear's heat capacities and conductances scale with its size against the front's
+        let rear_size = cfg.rear_tyre.width / cfg.front_tyre.width;
+        let heat = [TyreThermalSpec::lc26_soft(cfg.front_tyre.optimal_psi, 1.0), TyreThermalSpec::lc26_soft(cfg.rear_tyre.optimal_psi, rear_size)];
+        let disc0 = BrakeDisc::at(cfg.brakes.disc_start_c);
         let total_mass = cfg.mass_kg + cfg.fuel_kg;
         let sprung_mass = total_mass - 2.0 * (cfg.front.unsprung_mass + cfg.rear.unsprung_mass);
         let [bw, bh, bl] = cfg.inertia_box;
@@ -181,6 +218,12 @@ impl Vehicle {
                 grounded: false,
                 loaded_radius: 0.0,
                 rolling_radius: 0.0,
+                camber_rad: 0.0,
+                combined_slip: 0.0,
+                brake_torque_nm: 0.0,
+                drive_torque_nm: 0.0,
+                tyre: TyreState::blanket(&heat[if is_front { 0 } else { 1 }]),
+                disc: disc0,
                 hardpoint_world: DVec3::ZERO,
                 hardpoint_vel: DVec3::ZERO,
                 ground: FlatGround.query(0.0, 0.0),
@@ -190,8 +233,13 @@ impl Vehicle {
         let max_steer_rad = cfg.max_road_wheel_deg.to_radians();
         let mut v = Self {
             ers_soc_j: cfg.ers.battery_j,
+            brake_bias_now: cfg.brakes.front_bias,
             cfg,
             tyres,
+            brush,
+            heat,
+            line: DrivelineState::default(),
+            clutch_engagement: 0.0,
             position: DVec3::ZERO,
             velocity: DVec3::ZERO,
             orientation: DQuat::IDENTITY,
@@ -206,8 +254,6 @@ impl Vehicle {
             abs: true,
             tc_cut: 0.0,
             abs_release: [0.0; 4],
-            engine_omega: 0.0,
-            clutch_locked: false,
             shift_timer: 0.0,
             limiter_timer: 0.0,
             boost: 0.0,
@@ -265,8 +311,14 @@ impl Vehicle {
         self.velocity = fwd * speed_ms;
         self.prev_velocity = self.velocity;
         self.gear = if speed_ms > 1.0 { self.gear_for_speed(speed_ms) } else { 1 };
-        self.engine_omega = self.cfg.engine.idle_rpm / RPM_PER_RADS;
-        self.clutch_locked = false;
+        self.line = DrivelineState { engine_omega: self.cfg.engine.idle_rpm / RPM_PER_RADS, ..Default::default() };
+        if speed_ms > 1.0 {
+            self.line.engine_omega = (speed_ms / self.tyres[1].spec.radius * self.total_ratio(self.gear)).max(self.line.engine_omega);
+        }
+        for w in self.wheels.iter_mut() {
+            w.tyre = TyreState::blanket(&self.heat[if w.is_front { 0 } else { 1 }]);
+            w.disc = BrakeDisc::at(self.cfg.brakes.disc_start_c);
+        }
         self.shift_timer = 0.0;
         self.boost = 0.0;
         self.accumulator = 0.0;
@@ -299,7 +351,7 @@ impl Vehicle {
     }
 
     pub fn rpm(&self) -> f64 {
-        self.engine_omega * RPM_PER_RADS
+        self.line.engine_omega * RPM_PER_RADS
     }
 
     pub fn forward(&self) -> DVec3 {
@@ -391,7 +443,7 @@ impl Vehicle {
         let acc = (self.velocity - self.prev_velocity) / FIXED_DT;
         let t = &mut self.telemetry;
         t.speed_ms = self.velocity.length();
-        t.rpm = self.engine_omega * RPM_PER_RADS;
+        t.rpm = self.line.engine_omega * RPM_PER_RADS;
         t.gear = self.gear;
         t.throttle = inp.throttle;
         t.brake = inp.brake;
@@ -401,6 +453,16 @@ impl Vehicle {
         t.ers_deploy_kw = self.ers_power_w / 1000.0;
         t.downforce_n = self.downforce;
         t.straight_mode = self.straight_mode;
+        for (i, w) in self.wheels.iter().enumerate() {
+            t.tyre_surface_c[i] = w.tyre.surface_c;
+            t.tyre_core_c[i] = w.tyre.core_c;
+            t.tyre_psi[i] = w.tyre.pressure_psi;
+            t.tyre_wear[i] = w.tyre.wear;
+            t.brake_c[i] = w.disc.surface_c;
+        }
+        t.clutch = self.clutch_engagement;
+        t.diff_lock_nm = self.line.lsd_lock_nm;
+        t.brake_bias = self.brake_bias_now;
     }
 
     fn add_force_at(&mut self, f: DVec3, point: DVec3) {
@@ -499,15 +561,34 @@ impl Vehicle {
                 w.tan_slip_angle *= 0.9;
             }
 
+            // Camber against the road: the setup's static camber, plus the body's lean
+            let lean = ey.dot(lw).clamp(-1.0, 1.0).asin();
+            w.camber_rad = (if is_left { 1.0 } else { -1.0 }) * a.static_camber_deg.to_radians() + lean;
+
             let (mut fx, mut fy) = (0.0, 0.0);
+            let slide = vsx.hypot(vy);
             if fz > 0.0 {
-                let mu_y = tyre.peak_mu(fz, true) * g.grip;
+                let bt = &self.brush[if is_front { 0 } else { 1 }];
+                // Grip: the tyre's state (temperature per band, pressure, wear, tread) and the road's
+                let base = w.tyre.grip * g.grip;
+                let force_sign = if w.tan_slip_angle > 0.0 { -1.0 } else { 1.0 };
+                let g_into = w.camber_rad * force_sign;
+                let camber_grip = (1.0 + spec.dcamber0 * g_into + spec.dcamber1 * g_into * g_into).clamp(0.7, 1.1);
+                let g_abs = w.camber_rad.abs();
+                let camber_grip_x = (1.0 - 6.0 * g_abs * g_abs).clamp(0.7, 1.1);
+                let speed_grip = bt.speed_grip(slide);
                 let brake_mod = if w.slip_ratio < 0.0 { 1.0 + spec.brake_dx_mod } else { 1.0 };
-                let mu_x = tyre.peak_mu(fz, false) * brake_mod * g.grip;
-                let tan_peak = tyre.peak_slip_tan(fz);
-                let (cx, cy) = tyre.combined_slip_forces(w.slip_ratio / spec.peak_slip_ratio, w.tan_slip_angle / tan_peak);
-                fx = mu_x * fz * cx;
-                fy = -mu_y * fz * cy;
+                let mu_y = tyre.peak_mu(fz, true) * base * camber_grip * speed_grip;
+                let mu_x = tyre.peak_mu(fz, false) * brake_mod * base * camber_grip_x * speed_grip;
+                // Peak slip from the load, grip and pressure; a grained tread is softer and peaks later
+                let tan_peak = bt.peak_slip_tan(fz, base, w.tyre.pressure_psi / spec.optimal_psi) * (1.0 + w.tyre.grain);
+                // Camber thrust (toward the lean) as a shift of the slip angle, fading in with rolling
+                let shift = w.camber_rad.sin() * spec.camber_gain * (abs_vx / CAMBER_THRUST_FULL_MS).min(1.0);
+                let tan_eff = (w.tan_slip_angle.atan() - shift).tan();
+                let bf = bt.forces(w.slip_ratio, tan_eff, tan_peak);
+                fx = mu_x * fz * bf.fx;
+                fy = -mu_y * fz * bf.fy;
+                w.combined_slip = bf.slip_norm;
                 let slip_use = (fx / (mu_x * fz)).hypot(fy / (mu_y * fz));
                 let fade = (1.0 - abs_vx / LOW_SPEED_FADE_MS).max(0.0);
                 if fade > 0.0 {
@@ -520,7 +601,24 @@ impl Vehicle {
                     fx *= limit / used;
                     fy *= limit / used;
                 }
+            } else {
+                w.combined_slip = 0.0;
             }
+            // The tread's heat, pressure and wear from the work it did
+            let inward = if is_left { -1.0 } else { 1.0 };
+            let work = TyreWork {
+                slip_power: (fx * vsx).abs() + (fy * vy).abs(),
+                fz,
+                rolling_speed: vx,
+                fy,
+                camber_in: inward * w.camber_rad,
+                is_left,
+                sliding_speed: slide,
+                rotation: w.rotation,
+                rim_speed: w.omega * w.rolling_radius,
+                combined_slip: w.combined_slip,
+            };
+            thermal::step_tyre(&mut w.tyre, &self.heat[if is_front { 0 } else { 1 }], &work, AMBIENT_C, TRACK_C, h);
             tyre_torque[i] = -fx * w.rolling_radius;
             w.fx = fx;
             w.fy = fy;
@@ -576,126 +674,149 @@ impl Vehicle {
         }
     }
 
-    /// Engine, auto-clutch, gearbox, limited-slip differential, brakes and the MGU-K, then every wheel's spin
+    /// Engine, auto-clutch, gearbox, brake-by-wire, MGU-K, then the driveline's constraints and every wheel's spin
     fn solve_drivetrain(&mut self, h: f64, inp: &Inputs, tyre_torque: &[f64; 4]) {
-        let e = self.cfg.engine.clone();
-        let d = self.cfg.drivetrain.clone();
-        let ers = self.cfg.ers.clone();
+        let e = &self.cfg.engine;
+        let d = &self.cfg.drivetrain;
+        let ers = &self.cfg.ers;
+        let b = &self.cfg.brakes;
         let ratio = self.total_ratio(self.gear);
         let shifting = self.shift_timer > 0.0;
-        let rpm = self.engine_omega * RPM_PER_RADS;
+        let rpm = self.line.engine_omega * RPM_PER_RADS;
+        let omega_e = self.line.engine_omega.max(50.0);
         let speed_kmh = self.velocity.dot(self.forward()) * 3.6;
 
-        // Turbo lag: spools toward the boost the pedal asks for, faster the higher the revs
+        // ---- engine: turbo lag, limiter, traction control, the up-shift's spark cut
         let target = e.boost_curve.evaluate(rpm) * inp.throttle;
         let tau = if target > self.boost { e.turbo_spool_tau_s * 10_000.0 / rpm.max(e.idle_rpm) } else { e.turbo_decay_tau_s };
         self.boost += (target - self.boost) * (h / tau).min(1.0);
         if rpm >= e.limiter_rpm {
             self.limiter_timer = e.limiter_cut_s;
         }
-        let cut = shifting || self.limiter_timer > 0.0;
-        // Traction control: trims the drive while a rear tyre slips past its peak
         let peak = self.tyres[1].spec.peak_slip_ratio;
         let slip = self.wheels[2].slip_ratio.max(self.wheels[3].slip_ratio);
         let tc_target = if self.traction_control { ((slip - 1.2 * peak) / (1.5 * peak)).clamp(0.0, 0.95) } else { 0.0 };
         self.tc_cut += (tc_target - self.tc_cut) * (h / if tc_target > self.tc_cut { 0.01 } else { 0.06 }).min(1.0);
-        let drive = inp.throttle * (1.0 - self.tc_cut);
-        let t_ice = if cut { 0.0 } else { e.torque_curve.evaluate(rpm) * (1.0 + self.boost) * drive };
-        let t_coast = e.coast_curve.evaluate(rpm) * (1.0 - inp.throttle);
+        // The idle controller keeps a free engine off the floor
+        let idle_plate = ((e.idle_rpm + 200.0 - rpm) / 800.0).clamp(0.0, 0.15);
+        let plate = if self.limiter_timer > 0.0 { 0.0 } else { (inp.throttle * (1.0 - self.tc_cut)).max(idle_plate) };
+        let mut t_ice = e.torque_curve.evaluate(rpm) * (1.0 + self.boost) * plate + e.coast_curve.evaluate(rpm) * (1.0 - plate);
+        if shifting && t_ice > 0.0 {
+            t_ice *= d.shift_torque_fraction;
+        }
 
-        // MGU-K deploy: up to its power on the pedal, tapered off at the top of the speed range, while the store lasts
+        // ---- auto-clutch: a bite window over the engine's speed; in first gear the pedal lifts it to the launch revs
+        let axle_omega = 0.5 * (self.wheels[2].omega + self.wheels[3].omega);
+        let wheel_side_rpm = (axle_omega * ratio).abs() * RPM_PER_RADS;
+        let mut engage = 0.0;
+        if self.gear != 0 {
+            let mut bite = d.clutch_bite_rpm;
+            if self.gear.abs() == 1 {
+                let launch = ((inp.throttle - 0.2) / 0.6).clamp(0.0, 1.0);
+                bite += launch * (d.launch_rpm - d.clutch_lock_rpm).max(0.0);
+            }
+            let lock = bite + (d.clutch_lock_rpm - d.clutch_bite_rpm);
+            let t = ((rpm - bite) / (lock - bite)).clamp(0.0, 1.0);
+            engage = if wheel_side_rpm >= lock { 1.0 } else { t * t * (3.0 - 2.0 * t) };
+            // Anti-stall: off the pedal, with the wheels slower than idle, the clutch lets go
+            let forward_rpm = axle_omega * ratio * RPM_PER_RADS;
+            if forward_rpm < e.idle_rpm {
+                let pedal = (inp.throttle / 0.05).clamp(0.0, 1.0);
+                let x = ((forward_rpm - 0.7 * e.idle_rpm) / (0.3 * e.idle_rpm)).clamp(0.0, 1.0);
+                engage *= pedal.max(x * x * (3.0 - 2.0 * x));
+            }
+        }
+        self.clutch_engagement = engage;
+
+        // ---- brake-by-wire: the bias migrates forward with the pedal
+        let bias = (b.front_bias + b.migration * inp.brake).clamp(0.35, 0.75);
+        self.brake_bias_now = bias;
+
+        // ---- MGU-K: deploy on the pedal while the store lasts, harvest on the brakes
         let mut t_k = 0.0;
-        self.ers_power_w = 0.0;
-        if !cut && self.gear > 0 && inp.throttle > 0.05 && self.ers_soc_j > 0.0 {
-            let taper = ((ers.taper_to_kmh - speed_kmh) / (ers.taper_to_kmh - ers.taper_from_kmh)).clamp(0.0, 1.0);
-            let p_max = ers.max_power_w * taper * drive;
-            t_k = ers.kinetic_torque.evaluate(rpm).min(p_max / self.engine_omega.max(1.0));
-            self.ers_power_w = t_k * self.engine_omega;
-            self.ers_soc_j = (self.ers_soc_j - self.ers_power_w * h).max(0.0);
-        }
-        let t_engine = t_ice + t_k + t_coast;
-
-        // Rear axle: the differential's mean speed, and the engine's at the clutch
-        let (rl, rr) = (self.wheels[2].omega, self.wheels[3].omega);
-        let omega_mean = 0.5 * (rl + rr);
-        let idle = e.idle_rpm / RPM_PER_RADS;
-        let mut t_in = 0.0;
-        let mut i_extra = 0.0;
-        if self.gear == 0 {
-            self.clutch_locked = false;
-            self.engine_omega += (t_engine - 0.02 * self.engine_omega) / e.inertia * h;
-            self.engine_omega = self.engine_omega.clamp(idle, e.limiter_rpm / RPM_PER_RADS + 20.0);
-        } else {
-            let w_eq = omega_mean * ratio;
-            let launch_target = idle + (d.launch_rpm / RPM_PER_RADS - idle) * inp.throttle;
-            if self.clutch_locked {
-                if w_eq < idle * 0.95 {
-                    self.clutch_locked = false;
-                }
-            } else if w_eq >= idle {
-                // The auto-clutch bites as soon as the wheels can hold the engine above its anti-stall speed
-                self.clutch_locked = true;
-            }
-            if self.clutch_locked {
-                let eff = if t_engine >= 0.0 { d.efficiency } else { 1.0 };
-                t_in = t_engine * ratio * eff;
-                i_extra = e.inertia * ratio * ratio;
-            } else {
-                // The auto-clutch slips, holding the engine at the launch revs and passing what it makes
-                self.engine_omega += (launch_target - self.engine_omega) * (h / 0.08).min(1.0);
-                let t_clutch = if inp.throttle > 0.02 { (t_ice + t_k).clamp(0.0, d.clutch_max_torque_nm) } else { 0.0 };
-                t_in = t_clutch * ratio * d.efficiency;
+        let soc_room = ers.battery_j - self.ers_soc_j;
+        if engage > 0.9 && self.gear > 0 && !shifting && self.limiter_timer <= 0.0 {
+            if inp.brake > 0.05 && soc_room > 0.0 {
+                let p = ers.max_power_w * (inp.brake * 3.0).min(1.0);
+                let mut cap = ers.kinetic_torque.evaluate(rpm);
+                // Harvest never brakes the rear axle past its share of the pedal's demand
+                let rear_demand = 2.0 * inp.brake * b.max_torque_nm * (1.0 - bias);
+                cap = cap.min((rear_demand / (ratio.abs() * d.efficiency) - (-t_ice).max(0.0)).max(0.0));
+                t_k = -(p / omega_e).min(cap);
+            } else if inp.throttle > 0.05 && self.ers_soc_j > 0.0 {
+                let taper = ((ers.taper_to_kmh - speed_kmh) / (ers.taper_to_kmh - ers.taper_from_kmh)).clamp(0.0, 1.0);
+                let p_max = ers.max_power_w * taper * inp.throttle * (1.0 - self.tc_cut);
+                t_k = ers.kinetic_torque.evaluate(rpm).min(p_max / omega_e);
             }
         }
 
-        // MGU-K harvest under braking, on the rear axle
-        let mut harvest_t = 0.0;
-        if self.gear > 0 && inp.brake > 0.05 && self.ers_soc_j < ers.battery_j && omega_mean > 5.0 {
-            let p = ers.max_power_w * inp.brake.min(1.0);
-            harvest_t = p / omega_mean;
-            self.ers_soc_j = (self.ers_soc_j + p * ers.harvest_efficiency * h).min(ers.battery_j);
-        }
-
-        // Limited-slip differential: open, plus a clutch-pack lock torque up to preload + lock × input torque
-        let iw_r = self.tyres[1].spec.angular_inertia;
-        let (tl, tr) = (tyre_torque[2], tyre_torque[3]);
-        let mean_free = omega_mean + h * (0.5 * t_in + 0.5 * (tl + tr)) / (iw_r + 0.5 * i_extra);
-        let delta_free = (rl - rr) + h * (tl - tr) / iw_r;
-        let lock = if t_in >= 0.0 { d.diff_power_lock } else { d.diff_coast_lock };
-        let cap = d.diff_preload_nm + lock * t_in.abs();
-        let t_lock = (delta_free * iw_r / (2.0 * h)).clamp(-cap, cap);
-        let delta_new = delta_free - 2.0 * h * t_lock / iw_r;
-        self.wheels[2].omega = mean_free + 0.5 * delta_new;
-        self.wheels[3].omega = mean_free - 0.5 * delta_new;
-
-        // Fronts roll free
-        let iw_f = self.tyres[0].spec.angular_inertia;
-        for i in 0..2 {
-            self.wheels[i].omega += h * tyre_torque[i] / iw_f;
-        }
-
-        // Brakes: torque that can stop the wheel but never turn it backwards
-        let b = self.cfg.brakes.clone();
+        // ---- brakes: the pedal's demand by the bias, less what the drivetrain's overrun already brakes on the rear,
+        // times each pad's friction at its disc's temperature; ABS releases a wheel past its tyre's peak
+        let crank_brake = (-t_k).max(0.0) + (-t_ice).max(0.0);
+        let drive_brake = if inp.brake > 0.05 { crank_brake * engage * ratio.abs() * d.efficiency / 2.0 } else { 0.0 };
+        let mut brake = [0.0; 4];
         for i in 0..4 {
             let front = i < 2;
-            // ABS: releases a wheel whose slip passes the tyre's peak under braking
             let peak = self.tyres[if front { 0 } else { 1 }].spec.peak_slip_ratio;
             let lock = -self.wheels[i].slip_ratio;
             let target = if self.abs && inp.brake > 0.0 { ((lock - 1.3 * peak) / peak).clamp(0.0, 0.9) } else { 0.0 };
             self.abs_release[i] += (target - self.abs_release[i]) * (h / if target > self.abs_release[i] { 0.005 } else { 0.03 }).min(1.0);
-            let mut tb = inp.brake * (1.0 - self.abs_release[i]) * b.max_torque_nm * if front { b.front_bias } else { 1.0 - b.front_bias };
-            if !front {
-                tb += 0.5 * harvest_t;
-            }
-            let iw = if front { iw_f } else { iw_r + 0.25 * i_extra };
-            let dw = tb * h / iw;
-            let w = &mut self.wheels[i].omega;
-            *w = if w.abs() <= dw { 0.0 } else { *w - w.signum() * dw };
+            let demand = inp.brake * (1.0 - self.abs_release[i]) * b.max_torque_nm * if front { bias } else { 1.0 - bias };
+            let friction = if front { demand } else { (demand - drive_brake).max(0.0) };
+            brake[i] = friction * self.wheels[i].disc.mu;
+            self.wheels[i].brake_torque_nm = brake[i];
         }
 
-        if self.gear != 0 && self.clutch_locked {
-            let w = 0.5 * (self.wheels[2].omega + self.wheels[3].omega) * ratio;
-            self.engine_omega = w.max(idle * 0.9);
+        // ---- the driveline's constraints
+        let iw = [
+            self.tyres[0].spec.angular_inertia,
+            self.tyres[0].spec.angular_inertia,
+            self.tyres[1].spec.angular_inertia,
+            self.tyres[1].spec.angular_inertia,
+        ];
+        let cot45 = 1.0;
+        let step = DrivelineStep {
+            h,
+            ratio,
+            efficiency: d.efficiency,
+            engine_inertia: e.inertia,
+            crank_torque: t_ice + t_k,
+            engagement: engage,
+            clutch_capacity: d.clutch_max_torque_nm,
+            wheel_inertia: iw,
+            tyre_torque: *tyre_torque,
+            brake_torque: brake,
+            diff_preload: d.diff_preload_nm,
+            lock_power: d.diff_power_lock * cot45,
+            lock_coast: d.diff_coast_lock * cot45,
+            shaft_stiffness: d.halfshaft_stiffness,
+            shaft_damping: d.halfshaft_damping,
+        };
+        let mut omega = [self.wheels[0].omega, self.wheels[1].omega, self.wheels[2].omega, self.wheels[3].omega];
+        let drive = drivetrain::solve(&mut self.line, &step, &mut omega);
+        // A free engine never falls below a stall, nor runs past its limiter
+        self.line.engine_omega = self.line.engine_omega.clamp(0.6 * e.idle_rpm / RPM_PER_RADS, (e.limiter_rpm + 300.0) / RPM_PER_RADS);
+        for i in 0..4 {
+            self.wheels[i].omega = omega[i];
+            self.wheels[i].drive_torque_nm = drive[i];
+        }
+
+        // ---- energy store
+        let p_mech = t_k * self.line.engine_omega;
+        self.ers_power_w = p_mech;
+        if p_mech > 0.0 {
+            self.ers_soc_j = (self.ers_soc_j - p_mech / 0.95 * h).max(0.0);
+        } else {
+            self.ers_soc_j = (self.ers_soc_j - p_mech * ers.harvest_efficiency * h).min(ers.battery_j);
+        }
+
+        // ---- brake discs: heat from the friction they made
+        let car_speed = self.velocity.length();
+        for i in 0..4 {
+            let duct = if i < 2 { b.duct_front } else { b.duct_rear };
+            let w = &mut self.wheels[i];
+            let used = if inp.brake > 0.01 { w.brake_torque_nm } else { 0.0 };
+            w.disc.step(used, w.omega, car_speed, AMBIENT_C, duct, h);
         }
     }
 

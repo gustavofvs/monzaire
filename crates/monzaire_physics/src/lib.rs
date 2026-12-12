@@ -2,8 +2,11 @@
 //!
 //! Derived from LibreCorsa's vehicle model (MIT License, commit 70b4bf7fb, Copyright (c) 2026 KhazP).
 
+pub mod brush;
 pub mod config;
+pub mod drivetrain;
 pub mod lut;
+pub mod thermal;
 pub mod tyre;
 pub mod vehicle;
 

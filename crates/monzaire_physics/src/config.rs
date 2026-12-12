@@ -102,7 +102,16 @@ pub struct Drivetrain {
     pub auto_upshift_rpm: f64,
     pub auto_downshift_rpm: f64,
     pub clutch_max_torque_nm: f64,
+    /// Auto-clutch bite window (rpm): starts to carry torque, fully closed
+    pub clutch_bite_rpm: f64,
+    pub clutch_lock_rpm: f64,
+    /// In first gear the pedal moves the bite window up to end here, so the engine launches where it has torque
     pub launch_rpm: f64,
+    /// Share of the crank torque left while an up-shift's spark cut lasts
+    pub shift_torque_fraction: f64,
+    /// Compliant halfshafts: torsional stiffness (N·m/rad) and damping (N·m·s/rad)
+    pub halfshaft_stiffness: f64,
+    pub halfshaft_damping: f64,
     pub diff_preload_nm: f64,
     pub diff_power_lock: f64,
     pub diff_coast_lock: f64,
@@ -113,6 +122,12 @@ pub struct Brakes {
     /// Torque per wheel at full pedal (Nm) before the bias; front wheels get `max_torque_nm · front_bias`
     pub max_torque_nm: f64,
     pub front_bias: f64,
+    /// Brake-by-wire migration: the front share moves this far forward by full pedal
+    pub migration: f64,
+    /// Disc temperature out of the garage (°C) and the duct openings (1 = baseline)
+    pub disc_start_c: f64,
+    pub duct_front: f64,
+    pub duct_rear: f64,
 }
 
 #[derive(Clone, Debug)]
@@ -167,6 +182,11 @@ impl Lc26 {
                 angular_inertia: 1.15,
                 rolling_resistance: 0.011,
                 brake_dx_mod: 0.05,
+                speed_sensitivity: 0.002,
+                camber_gain: 0.136,
+                dcamber0: 1.2,
+                dcamber1: -11.0,
+                optimal_psi: 23.5,
             },
             rear: TyreSpec {
                 name: "Slick Soft (S)",
@@ -188,6 +208,11 @@ impl Lc26 {
                 angular_inertia: 1.45,
                 rolling_resistance: 0.011,
                 brake_dx_mod: 0.05,
+                speed_sensitivity: 0.002,
+                camber_gain: 0.159,
+                dcamber0: 1.32,
+                dcamber1: -11.0,
+                optimal_psi: 21.5,
             },
         }
     }
@@ -291,12 +316,17 @@ impl Lc26 {
                 auto_upshift_rpm: 12200.0,
                 auto_downshift_rpm: 8000.0,
                 clutch_max_torque_nm: 1600.0,
-                launch_rpm: 10500.0,
+                clutch_bite_rpm: 4000.0,
+                clutch_lock_rpm: 5500.0,
+                launch_rpm: 7000.0,
+                shift_torque_fraction: 0.85,
+                halfshaft_stiffness: 13_000.0,
+                halfshaft_damping: 33.0,
                 diff_preload_nm: 45.0,
                 diff_power_lock: 0.2,
                 diff_coast_lock: 0.1,
             },
-            brakes: Brakes { max_torque_nm: 6500.0, front_bias: 0.56 },
+            brakes: Brakes { max_torque_nm: 6500.0, front_bias: 0.56, migration: 0.06, disc_start_c: 380.0, duct_front: 1.0, duct_rear: 0.8 },
         }
     }
 }
