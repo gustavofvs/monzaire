@@ -7,17 +7,38 @@
  *
  * Change the physics in `src/` and run `npm run build`: nothing in the game needs to change.
  */
-import { getActiveTrackData } from '@/lib/track-data';
+import { getActiveTrackData, setActiveTrack } from '@/lib/track-data';
+import { loadGlbGeometry } from '@/lib/node/glb-geometry';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { createLc26Sim } from '@/lib/sim/f12026-car/Lc26Sim';
+import { carProfile } from '@/monzaire/cars';
 import { shapeStick } from '@/lib/input/stick-shape';
 import { PAD_SENSITIVITY } from '@/lib/input/device-input';
 import { LC26_ENGINE } from '@/lib/sim/lc26-data';
+import { NodeDualSense } from '@/monzaire/dualsense-node';
 
 const LIMITER_RPM = LC26_ENGINE.limiterRpm;
 
+/**
+ * The circuit: `MONZAIRE_TRACK` names a folder with an imported circuit (`track_data.json` and its `track.glb`), as
+ * LibreCorsa loads a mod circuit; without it, the bundled RISE Motordrome. The GLB's collider meshes are the ground and
+ * the walls, as in LibreCorsa with the circuit's model loaded.
+ */
+const trackDir = process.env.MONZAIRE_TRACK;
+let trackRoot: any = null;
+if (trackDir) {
+  const raw = JSON.parse(fs.readFileSync(path.join(trackDir, 'track_data.json'), 'utf8'));
+  setActiveTrack(raw.metadata?.id ?? path.basename(trackDir), raw);
+  const glb = path.join(trackDir, raw.metadata?.mesh?.url ?? 'track.glb');
+  if (fs.existsSync(glb)) trackRoot = loadGlbGeometry(glb);
+}
 const track = getActiveTrackData();
-const sim = createLc26Sim(track, null);
+const sim = createLc26Sim(track, null, carProfile(process.env.MONZAIRE_CAR));
+if (trackRoot) sim.attachTrackRoot(trackRoot);
 sim.resetToStartGrid(false, 0);
+/** The circuit's own driving on colliders (false: on the track samples) */
+export const onColliders = () => sim.onTrackColliders;
 
 /** `DEFAULT_PAD_TUNING` of LibreCorsa's player settings */
 const PAD = { deadzone: PAD_SENSITIVITY.default.deadzone, outerDeadzone: 0.02, linearity: 1, throttleGamma: 1, brakeGamma: 1 };
@@ -46,15 +67,36 @@ export function trackInfo() {
   };
 }
 
-/** Numbers per wheel in a `step` row, after the 24 of the car */
+/** The controller's triggers, lights and the HD haptics levels, from LibreCorsa's DualSense feedback */
+const dualSense = new NodeDualSense();
+
+/** Numbers per wheel in a `step` row, after the car's */
 export const CAR_FIELDS = 28;
 export const WHEEL_FIELDS = 12;
+/** After the wheels: pad state (0 none, 1 Bluetooth, 2 USB), shift knock, then the 15 HD haptics levels */
+export const HAPTIC_FIELDS = 17;
+const HAPTIC_KEYS = ['gain', 'kerbL', 'kerbR', 'kerbHz', 'roughL', 'roughR', 'lockL', 'lockR', 'spinL', 'spinR', 'scrub', 'slide', 'impact', 'engine', 'engineHz'] as const;
 
 /**
  * One frame. `stick` is the raw left stick (−1..1, + right) or NaN without a controller; `kb` the steering keys'
  * direction (−1, 0, +1). Returns the car (pose, speed, engine, g, tyres) then the four wheels in the sim's order
  * FR, FL, RR, RL.
  */
+let driving = true;
+/** In the car and running (false: paused, the pad's triggers go free) */
+export function setDriving(on: boolean) {
+  driving = on;
+}
+
+/** The game's HD haptics stream is (not) playing on the pad */
+export function setHdHaptics(on: boolean) {
+  dualSense.hdHaptics = on;
+}
+
+export function quietPad() {
+  dualSense.quiet();
+}
+
 export function step(dt: number, throttle: number, brake: number, stick: number, kb: number, up: boolean, down: boolean, xMode: boolean, boost: boolean): number[] {
   const pad = Number.isFinite(stick);
   const t = sim.step(dt, {
@@ -86,6 +128,12 @@ export function step(dt: number, throttle: number, brake: number, stick: number,
     const c = tv.contactInCar ?? { x: 0, y: 0, z: 0 };
     row.push(c.x, c.y, c.z, tv.loadedRadiusM, tv.verticalDeflectionM, tv.lateralForceN, tv.carcassDeflectionXM ?? 0, tv.carcassDeflectionYM ?? 0, w.spinVel, w.fzN, w.slideSpeedMs, w.combinedSlipNorm);
   }
+  const f = dualSense.frame(t, dt, driving);
+  row.push(f ? (dualSense.usb ? 2 : 1) : 0, f?.shift ? 1 : 0);
+  for (const k of HAPTIC_KEYS) row.push(f ? f.haptics[k] : 0);
+  // The tyres' surface state, FL, FR, RL, RR: graining, blistering, flat-spot severity (0..1)
+  const z4 = [0, 0, 0, 0];
+  row.push(...(t.tireGrainLevel ?? z4), ...(t.tireBlisterLevel ?? z4), ...(t.tireFlatSpotSeverity ?? z4));
   return row;
 }
 

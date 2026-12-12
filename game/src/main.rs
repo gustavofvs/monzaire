@@ -13,11 +13,13 @@
 mod car_model;
 mod car_visual;
 mod engine_audio;
+mod haptics;
 mod lc_sim;
 mod lc_track;
 mod scenery;
 #[allow(dead_code)]
 mod track;
+mod track_model;
 mod tyre_visual;
 
 use bevy::core_pipeline::tonemapping::Tonemapping;
@@ -79,6 +81,11 @@ pub struct WheelState {
     /// 0..1
     pub wear: f32,
     pub temp_c: f32,
+    pub grain: f32,
+    pub blister: f32,
+    /// Flat spots by sector around the tyre (16), shaved where the tyre was when it locked
+    pub flat_sectors: [f32; 16],
+    flat_seen: f32,
 }
 
 /// The wheel centres the car is drawn on, in its frame (FL, FR, RL, RR)
@@ -97,7 +104,12 @@ struct ShotRun {
 pub enum CameraMode {
     #[default]
     Chase,
+    /// The broadcast camera on the roll hoop, over the helmet
+    TCam,
+    /// The driver's eye: the halo, the wheel and the mirrors in shot
     Cockpit,
+    /// On the nose, low
+    Nose,
     TV,
     /// Low beside the front-left tyre, looking back along the car: the tyre at work
     Tyre,
@@ -116,7 +128,8 @@ struct RpmBar;
 struct ErsBar;
 
 fn main() {
-    let mut sim = match LcProcess::start() {
+    let track_dir = track_model::chosen();
+    let mut sim = match LcProcess::start(track_dir.as_deref()) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("Monzaire: {e}");
@@ -124,9 +137,19 @@ fn main() {
         }
     };
     let circuit = Circuit::new(sim.track());
+    // The DualSense's HD haptics on its USB audio, when it is plugged in
+    let pad_haptics = haptics::Haptics::start();
+    sim.set_hd_haptics(pad_haptics.is_some());
     let mut app = App::new();
+    if let Some(h) = pad_haptics {
+        app.insert_non_send(h);
+    }
     // `user://` reads the cars you imported; it has to exist before the asset plugin starts
     car_model::register_source(&mut app);
+    track_model::register_source(&mut app);
+    if let Some(dir) = &track_dir {
+        app.insert_resource(track_model::TrackModel { id: dir.file_name().unwrap().to_string_lossy().into_owned() });
+    }
     if let Some(model) = car_model::find() {
         app.insert_resource(model);
     }
@@ -146,6 +169,7 @@ fn main() {
         })
         .init_resource::<CarState>()
         .init_resource::<car_model::Rigged>()
+        .init_resource::<track_model::Prepared>()
         .insert_resource(ClearColor(Color::srgb(0.52, 0.7, 0.92)))
         .insert_resource(GlobalAmbientLight { color: Color::srgb(0.75, 0.82, 1.0), brightness: 900.0, ..default() })
         .init_resource::<CameraMode>()
@@ -160,7 +184,7 @@ fn main() {
         }))
         .add_systems(Startup, setup)
         .add_systems(Update, (read_input, step_physics, sync_car, follow_camera, update_hud, shot_run).chain())
-        .add_systems(Update, (car_model::rig, car_model::animate, update_tyres, tyre_visual::fly_marbles, engine_audio::update).chain().after(sync_car))
+        .add_systems(Update, (track_model::prepare, car_model::rig, car_model::animate, update_tyres, tyre_visual::fly_marbles, engine_audio::update).chain().after(sync_car))
         .run();
 }
 
@@ -174,9 +198,13 @@ fn setup(
     model: Option<Res<car_model::CarModel>>,
     livery: Res<Livery>,
     circuit: Res<Circuit>,
+    track: Option<Res<track_model::TrackModel>>,
     mut drive: ResMut<Drive>,
 ) {
-    lc_track::spawn_world(&circuit, &mut commands, &mut meshes, &mut materials, &mut images);
+    match &track {
+        Some(t) => track_model::spawn(&mut commands, &assets, t),
+        None => lc_track::spawn_world(&circuit, &mut commands, &mut meshes, &mut materials, &mut images),
+    }
     // The car at rest on the grid gives where its wheels are
     let rest = drive.sim.step(1e-4, &Controls::default());
     let (fr, rr) = (rest.wheels[0].loaded_radius.max(0.3), rest.wheels[2].loaded_radius.max(0.3));
@@ -246,10 +274,12 @@ fn shot_run(mut commands: Commands, drive: Res<Drive>, circuit: Res<Circuit>, ru
     commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
     run.count += 1;
     run.next += 5.0;
-    *mode = match run.count % 4 {
+    *mode = match run.count % 6 {
         0 => CameraMode::Chase,
         1 => CameraMode::Cockpit,
-        2 => CameraMode::Tyre,
+        2 => CameraMode::TCam,
+        3 => CameraMode::Tyre,
+        4 => CameraMode::Nose,
         _ => CameraMode::TV,
     };
     if run.count >= 24 {
@@ -327,8 +357,10 @@ fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut drive:
     }
     if camera {
         *cam = match *cam {
-            CameraMode::Chase => CameraMode::Cockpit,
-            CameraMode::Cockpit => CameraMode::TV,
+            CameraMode::Chase => CameraMode::TCam,
+            CameraMode::TCam => CameraMode::Cockpit,
+            CameraMode::Cockpit => CameraMode::Nose,
+            CameraMode::Nose => CameraMode::TV,
             CameraMode::TV => CameraMode::Tyre,
             CameraMode::Tyre => CameraMode::Chase,
         };
@@ -346,10 +378,21 @@ fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut drive:
     }
 }
 
-fn step_physics(time: Res<Time>, mut drive: ResMut<Drive>) {
+fn step_physics(time: Res<Time>, mut drive: ResMut<Drive>, pad: Option<NonSend<haptics::Haptics>>) {
     let dt = time.delta_secs();
     let c = drive.controls;
     drive.frame = drive.sim.step(dt, &c);
+    if let Some(pad) = pad {
+        if drive.frame.pad == 2 {
+            pad.set(&drive.frame.haptics);
+            if drive.frame.shift {
+                // LibreCorsa's gear-change knock, at the player's haptics strength
+                pad.pulse(0.035, 110.0, 0.5 * 1.35);
+            }
+        } else {
+            pad.silence();
+        }
+    }
     drive.elapsed += dt as f64;
     // Laps: crossing the line forwards
     let p = drive.frame.progress;
@@ -409,6 +452,20 @@ fn sync_car(
         s.combined_slip = w.combined_slip;
         s.wear = f.tyre_wear_pct[i] / 100.0;
         s.temp_c = f.tyre_temp_c[i];
+        s.grain = f.grain[i];
+        s.blister = f.blister[i];
+        // The physics' flat-spot severity grows while a wheel locks: the growth is shaved into the sector on the road
+        let grown = f.flat_spot[i] - s.flat_seen;
+        if grown > 0.0 {
+            let k = ((s.spin.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * 16.0) as usize).min(15);
+            s.flat_sectors[k] = (s.flat_sectors[k] + grown * 4.0).min(1.0);
+            s.flat_sectors[(k + 1) % 16] = (s.flat_sectors[(k + 1) % 16] + grown * 1.5).min(1.0);
+            s.flat_sectors[(k + 15) % 16] = (s.flat_sectors[(k + 15) % 16] + grown * 1.5).min(1.0);
+        } else if f.flat_spot[i] < s.flat_seen - 0.01 {
+            // fresh tyres
+            s.flat_sectors = [0.0; 16];
+        }
+        s.flat_seen = f.flat_spot[i];
     }
     if let Ok(mut t) = body.single_mut() {
         t.translation = pos;
@@ -435,9 +492,9 @@ fn update_tyres(mut commands: Commands, car: Res<CarState>, mut tyres: Query<&mu
             fy: if w.grounded { w.fy } else { 0.0 },
             fx: 0.0,
             wear: w.wear,
-            sector_wear: [w.wear; 16],
-            grain: 0.0,
-            blister: 0.0,
+            sector_wear: w.flat_sectors,
+            grain: w.grain,
+            blister: w.blister,
             compound: monzaire_physics::Compound::Soft,
         };
         tyre.update(&load, &mut meshes);
@@ -455,7 +512,16 @@ fn update_tyres(mut commands: Commands, car: Res<CarState>, mut tyres: Query<&mu
     }
 }
 
-fn follow_camera(time: Res<Time>, car: Res<CarState>, circuit: Res<Circuit>, mode: Res<CameraMode>, mut cam: Query<(&mut Transform, &mut Projection), With<MainCamera>>) {
+/// A camera bolted to the car at one of the model's anchors (car frame: +X left, +Y up, +Z forward), pitched down
+fn onboard(car: &CarState, model: Option<&car_model::CarModel>, name: &str, fallback: (Vec3, f32, f32)) -> (Transform, f32) {
+    let (pos, pitch, fov) = model.and_then(|m| m.cameras.get(name).copied()).unwrap_or(fallback);
+    // A Bevy camera looks down −Z: turned to the car's +Z, then pitched
+    let rot = car.rotation * Quat::from_rotation_y(std::f32::consts::PI) * Quat::from_rotation_x(pitch);
+    (Transform::from_translation(car.position + car.rotation * pos).with_rotation(rot), fov)
+}
+
+fn follow_camera(time: Res<Time>, car: Res<CarState>, circuit: Res<Circuit>, mode: Res<CameraMode>, model: Option<Res<car_model::CarModel>>, mut cam: Query<(&mut Transform, &mut Projection), With<MainCamera>>) {
+    let model = model.as_deref();
     let Ok((mut t, mut proj)) = cam.single_mut() else { return };
     let pos = car.position;
     let rot = car.rotation;
@@ -472,10 +538,20 @@ fn follow_camera(time: Res<Time>, car: Res<CarState>, circuit: Res<Circuit>, mod
             62.0 + speed * 0.06
         }
         CameraMode::Cockpit => {
-            // The driver's eyes, just above the halo's hoop
-            let eye = pos + rot * Vec3::new(0.0, 0.7, 0.1);
-            *t = Transform::from_translation(eye).looking_at(eye + fwd * 10.0 - rot * Vec3::Y * 0.9, rot * Vec3::Y);
-            72.0
+            // LibreCorsa's driver's-eye anchor, a touch wider with speed as it does
+            let (tr, fov) = onboard(&car, model, "cockpit", (Vec3::new(0.0, 0.74, 0.0), -5.9f32.to_radians(), 55.0));
+            *t = tr;
+            fov + (car.speed_ms / 90.0).min(1.0) * 4.0
+        }
+        CameraMode::TCam => {
+            let (tr, fov) = onboard(&car, model, "tcam", (Vec3::new(0.09, 1.06, -0.36), -12.3f32.to_radians(), 55.0));
+            *t = tr;
+            fov + (car.speed_ms / 90.0).min(1.0) * 5.0
+        }
+        CameraMode::Nose => {
+            let (tr, fov) = onboard(&car, model, "bumper", (Vec3::new(0.0, 0.71, 2.38), 0.0, 55.0));
+            *t = tr;
+            fov + 10.0
         }
         CameraMode::Tyre => {
             // Bolted to the car ahead of and outside the front-left wheel, at hub height

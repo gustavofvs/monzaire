@@ -5,6 +5,7 @@
 const sim = require('./lc_sim.cjs');
 const rl = require('readline').createInterface({ input: process.stdin });
 const out = (s) => process.stdout.write(s + '\n');
+rl.on('close', () => { try { sim.quietPad(); } catch {} process.exit(0); });
 rl.on('line', (line) => {
   const a = line.split(' ');
   try {
@@ -15,11 +16,14 @@ rl.on('line', (line) => {
         out(row.map((x) => (Number.isFinite(x) ? +x.toPrecision(9) : 0)).join(','));
         break;
       }
-      case 'I': out(JSON.stringify({ ...sim.trackInfo(), lockDeg: sim.steerLockDeg(), carFields: sim.CAR_FIELDS, wheelFields: sim.WHEEL_FIELDS })); break;
+      case 'I': out(JSON.stringify({ ...sim.trackInfo(), lockDeg: sim.steerLockDeg(), onColliders: sim.onColliders(), carFields: sim.CAR_FIELDS, wheelFields: sim.WHEEL_FIELDS, hapticFields: sim.HAPTIC_FIELDS })); break;
       case 'R': sim.reset(); out('ok'); break;
       case 'V': sim.recover(); out('ok'); break;
       case 'A': sim.setAutopilot(a[1] === '1'); out('ok'); break;
       case 'G': sim.setAutoGearbox(a[1] === '1'); out('ok'); break;
+      case 'H': sim.setHdHaptics(a[1] === '1'); out('ok'); break;
+      case 'D': sim.setDriving(a[1] === '1'); out('ok'); break;
+      case 'Q': sim.quietPad(); out('ok'); break;
       default: out('err unknown ' + a[0]);
     }
   } catch (e) {

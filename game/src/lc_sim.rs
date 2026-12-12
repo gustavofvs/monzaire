@@ -66,6 +66,16 @@ pub struct Frame {
     pub x_mode: bool,
     pub limiter_rpm: f32,
     pub wheels: [Wheel; 4],
+    /// The DualSense: 0 none, 1 Bluetooth, 2 USB
+    pub pad: u8,
+    /// A gear change this frame (the HD haptics knock)
+    pub shift: bool,
+    /// LibreCorsa's HD haptics levels (`haptics::KEYS` of them)
+    pub haptics: [f32; 15],
+    /// FL, FR, RL, RR, 0..1
+    pub grain: [f32; 4],
+    pub blister: [f32; 4],
+    pub flat_spot: [f32; 4],
 }
 
 /// One sample of the circuit: centre, unit vectors (right across the road, up) and the widths LibreCorsa gives it
@@ -98,6 +108,7 @@ pub struct LcProcess {
     line: String,
     car_fields: usize,
     wheel_fields: usize,
+    haptic_fields: usize,
 }
 
 /// `sim-js/`: `MONZAIRE_SIM_JS`, else beside the game's sources, else beside the executable
@@ -132,12 +143,18 @@ fn f3(v: &Value) -> [f32; 3] {
 }
 
 impl LcProcess {
-    pub fn start() -> Result<Self, String> {
+    /// `track`: an imported circuit's folder, else the built-in RISE Motordrome
+    pub fn start(track: Option<&std::path::Path>) -> Result<Self, String> {
         let dir = sim_dir();
         if !dir.join("lc_sim.cjs").exists() {
             return Err(format!("{} has no lc_sim.cjs: run `npm install && npm run build` there", dir.display()));
         }
-        let mut child = Command::new(node())
+        let mut cmd = Command::new(node());
+        match track {
+            Some(t) => cmd.env("MONZAIRE_TRACK", t),
+            None => cmd.env_remove("MONZAIRE_TRACK"),
+        };
+        let mut child = cmd
             .arg("server.cjs")
             .current_dir(&dir)
             .stdin(Stdio::piped())
@@ -147,7 +164,7 @@ impl LcProcess {
             .map_err(|e| format!("could not start Node for the physics: {e}"))?;
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
-        Ok(Self { child, stdin, stdout, line: String::new(), car_fields: 28, wheel_fields: 12 })
+        Ok(Self { child, stdin, stdout, line: String::new(), car_fields: 28, wheel_fields: 12, haptic_fields: 0 })
     }
 
     fn call(&mut self, cmd: &str) -> &str {
@@ -167,6 +184,7 @@ impl LcProcess {
         let v: Value = serde_json::from_str(self.call("I")).expect("the circuit from the physics");
         self.car_fields = v["carFields"].as_u64().unwrap_or(28) as usize;
         self.wheel_fields = v["wheelFields"].as_u64().unwrap_or(12) as usize;
+        self.haptic_fields = v["hapticFields"].as_u64().unwrap_or(0) as usize;
         let samples = v["samples"]
             .as_array()
             .unwrap()
@@ -200,6 +218,10 @@ impl LcProcess {
         if n.len() < cf + 4 * wf {
             return Frame::default();
         }
+        let h = cf + 4 * wf;
+        let has_pad = self.haptic_fields >= 17 && n.len() >= h + 17;
+        let ty = h + self.haptic_fields;
+        let tyre = |b: usize, k: usize| n.get(ty + b + k).copied().unwrap_or(0.0);
         let a4 = |k: usize| [n[k], n[k + 1], n[k + 2], n[k + 3]];
         // The sim orders the wheels FR, FL, RR, RL: the game's corner i is the sim's i ^ 1
         let wheels = std::array::from_fn(|i| {
@@ -236,6 +258,12 @@ impl LcProcess {
             x_mode: n[26] > 0.5,
             limiter_rpm: n[27],
             wheels,
+            pad: if has_pad { n[h] as u8 } else { 0 },
+            shift: has_pad && n[h + 1] > 0.5,
+            haptics: std::array::from_fn(|k| if has_pad { n[h + 2 + k] } else { 0.0 }),
+            grain: std::array::from_fn(|k| tyre(0, k)),
+            blister: std::array::from_fn(|k| tyre(4, k)),
+            flat_spot: std::array::from_fn(|k| tyre(8, k)),
         }
     }
 
@@ -253,6 +281,16 @@ impl LcProcess {
         self.call(if on { "A 1" } else { "A 0" });
     }
 
+    /// The game's HD haptics stream plays on the pad (LibreCorsa's feedback then leaves the rumble emulation off)
+    pub fn set_hd_haptics(&mut self, on: bool) {
+        self.call(if on { "H 1" } else { "H 0" });
+    }
+
+    /// Triggers free, motors still, lights off
+    pub fn quiet_pad(&mut self) {
+        self.call("Q");
+    }
+
     pub fn set_auto_gearbox(&mut self, on: bool) {
         self.call(if on { "G 1" } else { "G 0" });
     }
@@ -260,6 +298,7 @@ impl LcProcess {
 
 impl Drop for LcProcess {
     fn drop(&mut self) {
+        self.quiet_pad();
         let _ = self.child.kill();
     }
 }

@@ -31,6 +31,8 @@ pub struct CarModel {
     pub tyre_half_width: [f32; 2],
     /// The sound manifest's asset path, if the car has sound
     pub sound: Option<String>,
+    /// The model's onboard camera anchors (LibreCorsa's `cameras` extras): name → (position, pitch rad, fov deg)
+    pub cameras: std::collections::HashMap<String, (Vec3, f32, f32)>,
 }
 
 /// The car to load: `MONZAIRE_CAR=<id>`, else `lc26` if imported, else none (the built-in car)
@@ -53,7 +55,16 @@ pub fn find() -> Option<CarModel> {
     let radius = |n: &str| ex["tyreRadius"][n].as_f64().unwrap_or(0.36) as f32;
     // Half widths: from the extras if given, else measured later from the tyre meshes; a 2026 car's as a default
     let half = |n: &str, d: f32| ex["tyreHalfWidth"][n].as_f64().map(|x| x as f32).unwrap_or(d);
+    let cameras = ex["cameras"]
+        .as_object()
+        .map(|o| {
+            o.iter()
+                .map(|(k, c)| (k.clone(), (v3(&c["pos"]), (c["pitchDeg"].as_f64().unwrap_or(0.0) as f32).to_radians(), c["fov"].as_f64().unwrap_or(55.0) as f32)))
+                .collect()
+        })
+        .unwrap_or_default();
     Some(CarModel {
+        cameras,
         id: id.clone(),
         wheel_centres,
         tyre_radius: [radius("WHEEL_LF"), radius("WHEEL_LR")],

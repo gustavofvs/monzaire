@@ -119,7 +119,7 @@ pub fn update(mut commands: Commands, time: Res<Time>, sound: Option<ResMut<Engi
     let Some(mut s) = sound else { return };
     let rpm = car.rpm;
     let dt = time.delta_secs();
-    let inside = matches!(*cam, crate::CameraMode::Cockpit);
+    let inside = matches!(*cam, crate::CameraMode::Cockpit | crate::CameraMode::TCam | crate::CameraMode::Nose);
     s.throttle_smooth += (car.throttle - s.throttle_smooth) * (1.0 - (-dt * 20.0).exp());
     let on_w = lerp_curve(&s.curve[inside as usize], s.throttle_smooth);
     let master = s.master;

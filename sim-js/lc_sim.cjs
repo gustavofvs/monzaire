@@ -1,6 +1,8 @@
+var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
 var __hasOwnProp = Object.prototype.hasOwnProperty;
 var __export = (target, all) => {
   for (var name in all)
@@ -14,17 +16,30 @@ var __copyProps = (to, from, except, desc) => {
   }
   return to;
 };
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+  // If the importer is in node compatibility mode or this is not an ESM
+  // file that has been converted to a CommonJS file using a Babel-
+  // compatible transform (i.e. "__esModule" has not been set), then set
+  // "default" to the CommonJS "module.exports" for node compatibility.
+  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+  mod
+));
 var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
 
 // entry.ts
 var entry_exports = {};
 __export(entry_exports, {
   CAR_FIELDS: () => CAR_FIELDS,
+  HAPTIC_FIELDS: () => HAPTIC_FIELDS,
   WHEEL_FIELDS: () => WHEEL_FIELDS,
+  onColliders: () => onColliders,
+  quietPad: () => quietPad,
   recover: () => recover,
   reset: () => reset,
   setAutoGearbox: () => setAutoGearbox,
   setAutopilot: () => setAutopilot,
+  setDriving: () => setDriving,
+  setHdHaptics: () => setHdHaptics,
   steerLockDeg: () => steerLockDeg,
   step: () => step,
   trackInfo: () => trackInfo
@@ -7056,6 +7071,13 @@ var Object3D = class _Object3D extends EventDispatcher {
 Object3D.DEFAULT_UP = /* @__PURE__ */ new Vector3(0, 1, 0);
 Object3D.DEFAULT_MATRIX_AUTO_UPDATE = true;
 Object3D.DEFAULT_MATRIX_WORLD_AUTO_UPDATE = true;
+var Group = class extends Object3D {
+  constructor() {
+    super();
+    this.isGroup = true;
+    this.type = "Group";
+  }
+};
 var _colorKeywords = {
   "aliceblue": 15792383,
   "antiquewhite": 16444375,
@@ -13343,8 +13365,8 @@ var Loader = class {
    * @param {string} path - The base path.
    * @return {Loader} A reference to this instance.
    */
-  setPath(path) {
-    this.path = path;
+  setPath(path2) {
+    this.path = path2;
     return this;
   }
   /**
@@ -13416,10 +13438,10 @@ var _trackRe = new RegExp(
 );
 var _supportedObjectNames = ["material", "materials", "bones", "map"];
 var Composite = class {
-  constructor(targetGroup, path, optionalParsedPath) {
-    const parsedPath = optionalParsedPath || PropertyBinding.parseTrackName(path);
+  constructor(targetGroup, path2, optionalParsedPath) {
+    const parsedPath = optionalParsedPath || PropertyBinding.parseTrackName(path2);
     this._targetGroup = targetGroup;
-    this._bindings = targetGroup.subscribe_(path, parsedPath);
+    this._bindings = targetGroup.subscribe_(path2, parsedPath);
   }
   getValue(array, offset) {
     this.bind();
@@ -13453,9 +13475,9 @@ var PropertyBinding = class _PropertyBinding {
    * @param {string} path - The path.
    * @param {?Object} [parsedPath] - The parsed path.
    */
-  constructor(rootNode, path, parsedPath) {
-    this.path = path;
-    this.parsedPath = parsedPath || _PropertyBinding.parseTrackName(path);
+  constructor(rootNode, path2, parsedPath) {
+    this.path = path2;
+    this.parsedPath = parsedPath || _PropertyBinding.parseTrackName(path2);
     this.node = _PropertyBinding.findNode(rootNode, this.parsedPath.nodeName);
     this.rootNode = rootNode;
     this.getValue = this._getValue_unbound;
@@ -13470,11 +13492,11 @@ var PropertyBinding = class _PropertyBinding {
    * @param {?Object} [parsedPath] - The parsed path.
    * @return {PropertyBinding|Composite} The created property binding or composite.
    */
-  static create(root, path, parsedPath) {
+  static create(root, path2, parsedPath) {
     if (!(root && root.isAnimationObjectGroup)) {
-      return new _PropertyBinding(root, path, parsedPath);
+      return new _PropertyBinding(root, path2, parsedPath);
     } else {
-      return new _PropertyBinding.Composite(root, path, parsedPath);
+      return new _PropertyBinding.Composite(root, path2, parsedPath);
     }
   }
   /**
@@ -16378,6 +16400,34 @@ function getActiveSurfaceTable() {
   }
   return cachedSurfaceTable.table;
 }
+function refill(target, items) {
+  target.length = 0;
+  target.push(...items);
+}
+function setActiveTrack(id, raw = track_data_default) {
+  const meta = raw.metadata;
+  const rawDs = meta.lengthMeters / raw.samples.length;
+  const drsZones = [...raw.drsZones];
+  const cameras = [...raw.cameras];
+  const spawnGrid = [...raw.spawnGrid];
+  const turns = turnsOf(raw);
+  if (meta.baseAltitudeM === void 0) {
+    console.warn(`Circuit "${id}" has no baseAltitudeM: air density as at sea level`);
+  }
+  activeRaw = raw;
+  ACTIVE_TRACK_ID = id;
+  TRACK_TOTAL_LENGTH_M = meta.lengthMeters;
+  BASE_ALTITUDE_M = meta.baseAltitudeM ?? 0;
+  refill(RWANDA_DRS_ZONES, drsZones);
+  refill(RWANDA_TV_CAMERAS, cameras);
+  refill(RWANDA_SPAWN_GRID, spawnGrid);
+  refill(TURN_METADATA, turns);
+  LEFT_HAND_TURNS = new Set(TURN_METADATA.filter((t) => t.direction === "left").map((t) => t.number));
+  TURN_NAMES = new Map(TURN_METADATA.map((t) => [t.number, t.name]));
+  RAW_DS = rawDs;
+  cachedBuiltTrack = null;
+  cachedSurfaceTable = null;
+}
 function getTurnInfoAtS(s, totalLen) {
   const wrapped = (s % totalLen + totalLen) % totalLen;
   const raw = rawSampleAtS(wrapped);
@@ -16925,6 +16975,104 @@ function getActiveTrackData(numSamples = 1200) {
   return cachedBuiltTrack;
 }
 
+// src/lib/node/glb-geometry.ts
+var import_node_fs = require("node:fs");
+var parseJson = (buf) => JSON.parse(buf.subarray(20, 20 + buf.readUInt32LE(12)).toString("utf8"));
+function readGlb(path2) {
+  const buf = (0, import_node_fs.readFileSync)(path2);
+  if (parseJson(buf).extensionsUsed?.includes("EXT_meshopt_compression")) throw new Error(`${path2} is meshopt-compressed: import it with tools/import_track.mjs`);
+  return buf;
+}
+var COMPONENTS = {
+  5120: { size: 1, read: (b, o) => b.readInt8(o), norm: 127 },
+  5121: { size: 1, read: (b, o) => b.readUInt8(o), norm: 255 },
+  5122: { size: 2, read: (b, o) => b.readInt16LE(o), norm: 32767 },
+  5123: { size: 2, read: (b, o) => b.readUInt16LE(o), norm: 65535 },
+  5125: { size: 4, read: (b, o) => b.readUInt32LE(o), norm: 1 },
+  5126: { size: 4, read: (b, o) => b.readFloatLE(o), norm: 1 }
+};
+function loadGlbGeometry(path2, sharedPath) {
+  const layout = buildGlbGeometry(path2);
+  if (sharedPath) {
+    const order = layout.json.extras?.lcVenueLayout?.order;
+    if (!order) throw new Error(`${path2}: not a venue layout file`);
+    const shared = buildGlbGeometry(sharedPath);
+    const tm = layout.root.children.find((o) => o.name === "Track_Model");
+    const sharedTm = shared.root.children.find((o) => o.name === "Track_Model");
+    if (!tm || !sharedTm) throw new Error(`${path2}: Track_Model missing`);
+    const own = [...tm.children];
+    const common2 = [...sharedTm.children];
+    for (const k of order) {
+      const child = k >= 0 ? common2[k] : own[~k];
+      if (!child) throw new Error(`${path2}: its order does not fit ${sharedPath}`);
+      tm.add(child);
+    }
+    if (tm.children.length !== own.length + common2.length) throw new Error(`${path2}: its order leaves children out`);
+    layout.root.updateMatrixWorld(true);
+  }
+  return layout.root;
+}
+function buildGlbGeometry(path2) {
+  const buf = readGlb(path2);
+  const jsonLen = buf.readUInt32LE(12);
+  const gltf = parseJson(buf);
+  const binStart = 20 + jsonLen + 8;
+  const bin = buf.subarray(binStart);
+  const readAccessor = (idx, asFloat) => {
+    const acc = gltf.accessors[idx];
+    const view = gltf.bufferViews[acc.bufferView];
+    const comps = acc.type === "VEC3" ? 3 : acc.type === "VEC2" ? 2 : 1;
+    const comp = COMPONENTS[acc.componentType];
+    const stride = view.byteStride ?? comps * comp.size;
+    const base = (view.byteOffset ?? 0) + (acc.byteOffset ?? 0);
+    const out = asFloat ? new Float32Array(acc.count * comps) : new Uint32Array(acc.count * comps);
+    const norm = acc.normalized ? comp.norm : 1;
+    for (let i = 0; i < acc.count; i++) {
+      for (let c = 0; c < comps; c++) {
+        const v = comp.read(bin, base + i * stride + c * comp.size);
+        out[i * comps + c] = norm === 1 ? v : Math.max(v / norm, -1);
+      }
+    }
+    return out;
+  };
+  const build = (ni) => {
+    const n = gltf.nodes[ni];
+    let obj;
+    if (n.mesh !== void 0) {
+      const prims = gltf.meshes[n.mesh].primitives.map((p) => {
+        const g = new BufferGeometry();
+        g.setAttribute("position", new BufferAttribute(readAccessor(p.attributes.POSITION, true), 3));
+        if (p.attributes.TEXCOORD_0 !== void 0) g.setAttribute("uv", new BufferAttribute(readAccessor(p.attributes.TEXCOORD_0, true), 2));
+        if (p.indices !== void 0) g.setIndex(new BufferAttribute(readAccessor(p.indices, false), 1));
+        const mesh = new Mesh(g);
+        if (p.material !== void 0) mesh.userData.materialName = gltf.materials?.[p.material]?.name ?? "";
+        return mesh;
+      });
+      if (prims.length === 1) obj = prims[0];
+      else {
+        obj = new Group();
+        for (const m of prims) obj.add(m);
+      }
+    } else obj = new Object3D();
+    obj.name = n.name ?? "";
+    obj.userData = { ...obj.userData, ...n.extras ?? {} };
+    if (n.translation) obj.position.fromArray(n.translation);
+    if (n.rotation) obj.quaternion.fromArray(n.rotation);
+    if (n.scale) obj.scale.fromArray(n.scale);
+    if (n.matrix) new Matrix4().fromArray(n.matrix).decompose(obj.position, obj.quaternion, obj.scale);
+    for (const c of n.children ?? []) obj.add(build(c));
+    return obj;
+  };
+  const root = new Group();
+  for (const ni of gltf.scenes[0].nodes) root.add(build(ni));
+  root.updateMatrixWorld(true);
+  return { root, json: gltf };
+}
+
+// entry.ts
+var fs = __toESM(require("node:fs"));
+var path = __toESM(require("node:path"));
+
 // src/types/f1.ts
 var pressureAt = (p, isFront, isLeft) => isFront ? isLeft ? p.fl : p.fr : isLeft ? p.rl : p.rr;
 var axlePressures = (front, rear) => ({ fl: front, fr: front, rl: rear, rr: rear });
@@ -17388,6 +17536,17 @@ function encodeTriggerEffect(effect, out, offset) {
     default:
       out[offset] = MODE_OFF;
   }
+}
+function slopeZones(startZone, endZone, startStrength, endStrength) {
+  const s0 = clampInt(startZone, 0, 8);
+  const s1 = clampInt(endZone, s0 + 1, 9);
+  const out = [];
+  for (let i = 0; i < 10; i++) {
+    if (i < s0) out.push(0);
+    else if (i >= s1) out.push(clampInt(endStrength, 0, 8));
+    else out.push(clampInt(startStrength + (endStrength - startStrength) * (i - s0) / (s1 - s0), 0, 8));
+  }
+  return out;
 }
 var EMPTY_OUTPUT = {
   rumble: null,
@@ -18399,6 +18558,8 @@ function straightModeWindows(track2) {
 // src/lib/sim/tyre-slip.ts
 var RAD2DEG3 = 180 / Math.PI;
 var PEAK_ANGLE_OVER_RATIO = 1.2;
+var clamp012 = (v) => Math.max(0, Math.min(1, v));
+var lerp3 = (a, b, t) => a + (b - a) * t;
 var createWheelSlip = () => ({ loadN: 0, slipAngleRad: 0, ndSlip: 0, slipRatio: 0, onRoad: true });
 var createAxleSlipSample = () => ({
   frontSlipDeg: 0,
@@ -18450,6 +18611,19 @@ var AxleSlipScratch = class {
   }
 };
 var _telemetryWheels = [createWheelSlip(), createWheelSlip(), createWheelSlip(), createWheelSlip()];
+function axleSlipFromTelemetry(t, out = createAxleSlipSample()) {
+  for (let i = 0; i < 4; i++) {
+    const o = _telemetryWheels[i];
+    o.loadN = t.wheelLoadsN?.[i] ?? 0;
+    o.slipAngleRad = (t.wheelSlipAnglesDeg?.[i] ?? 0) / RAD2DEG3;
+    o.ndSlip = t.tireSlipRatio?.[i] ?? 0;
+    o.slipRatio = t.wheelSlipRatios?.[i] ?? 0;
+    o.onRoad = true;
+  }
+  return axleSlip(_telemetryWheels[0], _telemetryWheels[1], _telemetryWheels[2], _telemetryWheels[3], out);
+}
+var throttleSlipAllowance = (speedKmh, strength = 0.5) => lerp3(0.25, 0.35, clamp012((speedKmh - 40) / 120)) + (0.5 - clamp012(strength)) * 0.4;
+var brakeSlipMargin = (strength = 0.5) => lerp3(-0.05, 0.35, clamp012(strength));
 
 // src/lib/sim/aero-wake.ts
 var CLEAN_AIR_WAKE_STATE = Object.freeze({
@@ -28227,6 +28401,14 @@ function createLc26Sim(track2, root, profile = LC26_SIM_PROFILE) {
   return new F12026CarSim(track2, root, profile);
 }
 
+// src/monzaire/cars/index.ts
+var CAR_PROFILES = {
+  lc26: LC26_SIM_PROFILE
+};
+function carProfile(id) {
+  return id && CAR_PROFILES[id] || LC26_SIM_PROFILE;
+}
+
 // src/lib/input/stick-shape.ts
 function shapeStick(x, deadzone, outer, linearity) {
   const a = Math.abs(x);
@@ -28235,11 +28417,761 @@ function shapeStick(x, deadzone, outer, linearity) {
   return Math.sign(x) * Math.pow(u, linearity);
 }
 
+// src/lib/input/dualsense-audio-haptics.ts
+var SILENT_HAPTICS = {
+  gain: 0,
+  kerbL: 0,
+  kerbR: 0,
+  kerbHz: 10,
+  roughL: 0,
+  roughR: 0,
+  lockL: 0,
+  lockR: 0,
+  spinL: 0,
+  spinR: 0,
+  scrub: 0,
+  slide: 0,
+  impact: 0,
+  engine: 0,
+  engineHz: 40
+};
+var WORKLET_SOURCE = String.raw`
+const KEYS = ["gain","kerbL","kerbR","kerbHz","roughL","roughR","lockL","lockR","spinL","spinR","scrub","slide","impact","engine","engineHz"];
+class DualSenseHaptics extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.target = {};
+    this.cur = {};
+    for (const k of KEYS) { this.target[k] = 0; this.cur[k] = 0; }
+    this.target.kerbHz = this.cur.kerbHz = 10;
+    this.target.engineHz = this.cur.engineHz = 40;
+    this.ph = { kerbL: 0, kerbR: 0.37, knock: 0, lock: 0, spin: 0, thump: 0, eng: 0 };
+    this.knockL = 0; this.knockR = 0;
+    this.lp = [0, 0, 0, 0, 0, 0];
+    this.pulses = [];
+    this.seed = 22222;
+    this.port.onmessage = (e) => {
+      const d = e.data;
+      if (d && d.type === "params") Object.assign(this.target, d.params);
+      else if (d && d.type === "pulse") this.pulses.push({ side: d.side, left: Math.round(sampleRate * d.seconds), hz: d.hz, amp: d.amp, ph: 0 });
+    };
+  }
+  noise() {
+    this.seed = (this.seed * 1664525 + 1013904223) >>> 0;
+    return this.seed / 2147483648 - 1;
+  }
+  process(_inputs, outputs) {
+    const out = outputs[0];
+    const n = out[0] ? out[0].length : 128;
+    const L = out[2], R = out[3];
+    const dt = 1 / sampleRate;
+    const glide = 1 - Math.exp(-dt / 0.015);
+    const t = this.target, c = this.cur, ph = this.ph;
+    const TAU = Math.PI * 2;
+    for (let i = 0; i < n; i++) {
+      for (const k of KEYS) c[k] += (t[k] - c[k]) * glide;
+      // Kerb stripes: each wrap of the stripe phase starts a decaying knock on that side
+      const kr = Math.max(1, c.kerbHz) * dt;
+      ph.kerbL += kr; if (ph.kerbL >= 1) { ph.kerbL -= 1; if (c.kerbL > 0.01) this.knockL = 1; }
+      ph.kerbR += kr; if (ph.kerbR >= 1) { ph.kerbR -= 1; if (c.kerbR > 0.01) this.knockR = 1; }
+      const knockDecay = Math.exp(-dt / 0.024);
+      this.knockL *= knockDecay; this.knockR *= knockDecay;
+      ph.knock = (ph.knock + 95 * dt) % 1;
+      const knock = Math.sin(TAU * ph.knock) * 2.2;
+      // Noise bands: rough ground (~60 Hz), scrub / slide (~180 Hz), one pole pair per side
+      const wn1 = this.noise(), wn2 = this.noise();
+      const aLow = 1 - Math.exp(-TAU * 60 * dt), aMid = 1 - Math.exp(-TAU * 180 * dt);
+      this.lp[0] += (wn1 - this.lp[0]) * aLow; this.lp[1] += (this.lp[0] - this.lp[1]) * aLow;
+      this.lp[2] += (wn2 - this.lp[2]) * aLow; this.lp[3] += (this.lp[2] - this.lp[3]) * aLow;
+      this.lp[4] += (wn1 - this.lp[4]) * aMid; this.lp[5] += (wn2 - this.lp[5]) * aMid;
+      const roughNL = this.lp[1] * 12, roughNR = this.lp[3] * 12;
+      const bandL = (this.lp[4] - this.lp[1]) * 7, bandR = (this.lp[5] - this.lp[3]) * 7;
+      ph.lock = (ph.lock + 55 * dt) % 1;
+      const lockW = ph.lock < 0.5 ? 0.5 : -0.5;
+      ph.spin = (ph.spin + 85 * dt) % 1;
+      const spinW = (2 * ph.spin - 1) * 0.8;
+      ph.thump = (ph.thump + 40 * dt) % 1;
+      const thump = Math.sin(TAU * ph.thump);
+      ph.eng = (ph.eng + Math.max(10, c.engineHz) * dt) % 1;
+      const eng = Math.sin(TAU * ph.eng) * 0.7 + Math.sin(TAU * 2 * ph.eng) * 0.3;
+      const common = c.impact * thump + c.engine * eng;
+      const g = c.gain;
+      let l = g * (common + c.kerbL * this.knockL * knock + c.roughL * roughNL + c.lockL * lockW + c.spinL * spinW
+        + (c.scrub * 0.6 + c.slide) * bandL);
+      let r = g * (common + c.kerbR * this.knockR * knock + c.roughR * roughNR + c.lockR * lockW + c.spinR * spinW
+        + (c.scrub * 0.6 + c.slide) * bandR);
+      // One-off pulses carry their own level, so a Test plays out of the car too (where the gain is 0)
+      for (let p = this.pulses.length - 1; p >= 0; p--) {
+        const pu = this.pulses[p];
+        pu.ph = (pu.ph + pu.hz * dt) % 1;
+        const v = Math.sin(TAU * pu.ph) * pu.amp;
+        if (pu.side !== "right") l += v;
+        if (pu.side !== "left") r += v;
+        if (--pu.left <= 0) this.pulses.splice(p, 1);
+      }
+      // Soft clip: stacked cues stay inside the actuators' range without a hard edge
+      if (L) L[i] = Math.tanh(l * 1.2) * 0.95;
+      if (R) R[i] = Math.tanh(r * 1.2) * 0.95;
+    }
+    return true;
+  }
+}
+registerProcessor("dualsense-haptics", DualSenseHaptics);
+`;
+var DEVICE_LABEL = /dualsense|wireless controller/i;
+var UPDATE_EPS = 0.01;
+var DualSenseAudioHaptics = class {
+  status = { state: "off", message: null };
+  listeners = /* @__PURE__ */ new Set();
+  ctx = null;
+  node = null;
+  last = { ...SILENT_HAPTICS };
+  starting = null;
+  subscribe = (fn) => {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  };
+  getStatus = () => this.status;
+  setStatus(state, message = null) {
+    this.status = { state, message };
+    for (const fn of this.listeners) fn();
+  }
+  supported() {
+    if (typeof window === "undefined" || typeof AudioContext === "undefined") return false;
+    return "setSinkId" in AudioContext.prototype && typeof AudioWorkletNode !== "undefined" && typeof navigator.mediaDevices?.enumerateDevices === "function";
+  }
+  running() {
+    return this.status.state === "on";
+  }
+  /**
+   * The pad's audio output id. With `ask`, a browser that hides device names asks for the microphone once (the stream
+   * is stopped straight away); without it, null until that was allowed on an earlier visit.
+   */
+  async findDevice(ask) {
+    const pick = async () => {
+      const outputs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "audiooutput" && d.deviceId);
+      const pad = outputs.find((d) => /dualsense/i.test(d.label)) ?? outputs.find((d) => DEVICE_LABEL.test(d.label));
+      return pad?.deviceId ?? null;
+    };
+    const found = await pick();
+    if (found || !ask) return found;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      for (const track2 of stream.getTracks()) track2.stop();
+    } catch {
+      return null;
+    }
+    return pick();
+  }
+  /**
+   * Starts the synth on the pad's USB audio output. `ask` allows the one-time microphone prompt (call it from a click);
+   * without it, starting only works when the browser already lists the pad. Resolves true when running.
+   */
+  start(ask) {
+    if (this.running()) return Promise.resolve(true);
+    if (this.starting) return this.starting;
+    this.starting = this.doStart(ask).finally(() => {
+      this.starting = null;
+    });
+    return this.starting;
+  }
+  async doStart(ask) {
+    if (!this.supported()) {
+      this.setStatus("unsupported", "HD haptics need Chrome or Edge 110 or later");
+      return false;
+    }
+    this.setStatus("starting");
+    let deviceId;
+    try {
+      deviceId = await this.findDevice(ask);
+    } catch (e) {
+      this.setStatus("error", e instanceof Error ? e.message : String(e));
+      return false;
+    }
+    if (!deviceId) {
+      this.setStatus(
+        ask ? "error" : "off",
+        ask ? "The DualSense's audio output was not found: connect it with a USB cable, and allow the browser to list audio devices" : null
+      );
+      return false;
+    }
+    let ctx = null;
+    try {
+      ctx = new AudioContext({ latencyHint: "interactive", sampleRate: 48e3 });
+      await ctx.setSinkId?.(deviceId);
+      const dest = ctx.destination;
+      if (dest.maxChannelCount < 4) {
+        void ctx.close();
+        this.setStatus("error", `The browser opened the DualSense with ${dest.maxChannelCount} channels; HD haptics need its 4`);
+        return false;
+      }
+      dest.channelCount = 4;
+      dest.channelCountMode = "explicit";
+      dest.channelInterpretation = "discrete";
+      const url = URL.createObjectURL(new Blob([WORKLET_SOURCE], { type: "text/javascript" }));
+      try {
+        await ctx.audioWorklet.addModule(url);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      const node = new AudioWorkletNode(ctx, "dualsense-haptics", {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [4],
+        channelCount: 4,
+        channelCountMode: "explicit",
+        channelInterpretation: "discrete"
+      });
+      node.connect(dest);
+      if (ctx.state === "suspended") await ctx.resume().catch(() => {
+      });
+      this.ctx = ctx;
+      this.node = node;
+      this.last = { ...SILENT_HAPTICS };
+      this.setStatus("on");
+      return true;
+    } catch (e) {
+      if (ctx) void ctx.close().catch(() => {
+      });
+      this.setStatus("error", e instanceof Error ? e.message : String(e));
+      return false;
+    }
+  }
+  /** Sends the synth new levels (only when something moved) */
+  update(params) {
+    const node = this.node;
+    if (!node) return;
+    if (this.ctx?.state === "suspended") void this.ctx.resume().catch(() => {
+    });
+    let changed = false;
+    for (const k of Object.keys(params)) {
+      const eps = k === "kerbHz" || k === "engineHz" ? 0.5 : UPDATE_EPS;
+      if (Math.abs(params[k] - this.last[k]) > eps) {
+        changed = true;
+        break;
+      }
+    }
+    if (!changed) return;
+    this.last = { ...params };
+    node.port.postMessage({ type: "params", params });
+  }
+  /** A one-off tone on one side or both (the shift knock, the settings' Test) */
+  pulse(side, seconds, hz, amp) {
+    this.node?.port.postMessage({ type: "pulse", side, seconds, hz, amp });
+  }
+  silence() {
+    this.update({ ...SILENT_HAPTICS });
+  }
+  async stop() {
+    const ctx = this.ctx;
+    this.node?.disconnect();
+    this.node = null;
+    this.ctx = null;
+    if (ctx) await ctx.close().catch(() => {
+    });
+    this.setStatus("off");
+  }
+};
+var dualSenseAudioHaptics = new DualSenseAudioHaptics();
+
+// src/lib/sim/handling-cues.ts
+var clamp013 = (v) => Math.max(0, Math.min(1, v));
+var CRASH_G = 10;
+function pastPeak(ndSlip) {
+  const x = clamp013((ndSlip - 0.85) / 0.3);
+  return x * x * (3 - 2 * x);
+}
+var BALANCE_SPAN = 0.2;
+var _slip = createAxleSlipSample();
+function handlingCues(t, out = { understeer: 0, oversteer: 0 }) {
+  const s = axleSlipFromTelemetry(t, _slip);
+  out.understeer = pastPeak(s.frontNdSlip) * clamp013((s.frontNdSlip - s.rearNdSlip) / BALANCE_SPAN);
+  out.oversteer = pastPeak(s.rearNdSlip) * clamp013((s.rearNdSlip - s.frontNdSlip) / BALANCE_SPAN);
+  return out;
+}
+
+// src/lib/sim/gamepad-haptics.ts
+var KERB_PULSE_HZ = 12;
+var kerbPulseOn = (timeS) => timeS * KERB_PULSE_HZ % 1 < 0.5;
+var ROUGH_VEL_FLOOR_MS = 0.08;
+var ROUGH_VEL_FULL_MS = 0.9;
+var ROUGH_LOAD_GATE_LOW_N = 200;
+var ROUGH_LOAD_GATE_HIGH_N = 1e3;
+var ROUGH_HOLD_S = 0.05;
+var OFFTRACK_TEXTURE_GAIN = 0.4;
+var IMPACT_HEAVE_FLOOR_G = 1.4;
+var IMPACT_HEAVE_FULL_G = 3;
+var IMPACT_MIN_SPEED_KMH = 10;
+var IMPACT_CRASH_FLOOR = 0.6;
+var IMPACT_DECAY_S = 0.1;
+var WEIGHT_TAU_S = 2;
+var MAX_MIX_DT_S = 0.25;
+var clamp014 = (v) => Math.min(1, Math.max(0, v));
+var magnitude01 = (v) => Number.isFinite(v) ? clamp014(v) : 0;
+var smoothstep3 = (edge0, edge1, x) => {
+  const t = clamp014((x - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+};
+function createRumbleMixState() {
+  return { lastTimeS: NaN, roughHold: [0, 0, 0, 0], impactEnvelope: 0, weightN: 0, contactSeq: 0 };
+}
+function resetRumbleMixState(state) {
+  state.lastTimeS = NaN;
+  state.roughHold.fill(0);
+  state.impactEnvelope = 0;
+  state.weightN = 0;
+}
+var finiteOr = (v, fallback) => typeof v === "number" && Number.isFinite(v) ? v : fallback;
+function surfaceRoughness(t, hold, decay, perWheel) {
+  const texSpeed = smoothstep3(10, 90, t.speedKmh);
+  let sum = 0;
+  for (let i = 0; i < 4; i++) {
+    const vel = Math.abs(finiteOr(t.suspensionVelocityMs?.[i], 0));
+    let rough = clamp014((vel - ROUGH_VEL_FLOOR_MS) / (ROUGH_VEL_FULL_MS - ROUGH_VEL_FLOOR_MS));
+    rough *= rough;
+    if (hold) {
+      rough = Math.max(rough, hold[i] * decay);
+      hold[i] = rough;
+    }
+    const surface = t.wheelSurfaces?.[i];
+    const vibration = surface === "grass" || surface === "runoff" ? DEFAULT_SURFACE_TABLE[surface].vibration : 0;
+    const gate = smoothstep3(ROUGH_LOAD_GATE_LOW_N, ROUGH_LOAD_GATE_HIGH_N, finiteOr(t.wheelLoadsN?.[i], 0));
+    const wheel = gate * layerRumble(rough, OFFTRACK_TEXTURE_GAIN * vibration * texSpeed);
+    if (perWheel) perWheel[i] = wheel;
+    sum += wheel;
+  }
+  return sum / 4;
+}
+function bodyHeaveG(t, mix, dt) {
+  const loads = t.wheelLoadsN;
+  if (!mix || !loads) return 0;
+  let sum = 0;
+  let min = Infinity;
+  for (let i = 0; i < 4; i++) {
+    const n = finiteOr(loads[i], 0);
+    sum += n;
+    min = Math.min(min, n);
+  }
+  const verticalG = Math.max(0.2, finiteOr(t.verticalG, 1));
+  const heaveG = mix.weightN > 0 ? sum / mix.weightN - verticalG : 0;
+  if (min > ROUGH_LOAD_GATE_LOW_N && heaveG < IMPACT_HEAVE_FLOOR_G) {
+    const weightN = sum / verticalG;
+    if (mix.weightN <= 0) mix.weightN = weightN;
+    else if (dt > 0) mix.weightN += (weightN - mix.weightN) * (1 - Math.exp(-dt / WEIGHT_TAU_S));
+  }
+  return heaveG;
+}
+function impactPulse(t, horizontalG, crash, mix, dt) {
+  const heaveG = bodyHeaveG(t, mix, dt);
+  let hit = 0;
+  if (t.speedKmh > IMPACT_MIN_SPEED_KMH) {
+    hit = clamp014((heaveG - IMPACT_HEAVE_FLOOR_G) / (IMPACT_HEAVE_FULL_G - IMPACT_HEAVE_FLOOR_G));
+  }
+  if (crash) {
+    const over = clamp014((horizontalG - CRASH_G) / CRASH_G);
+    hit = Math.max(hit, IMPACT_CRASH_FLOOR + (1 - IMPACT_CRASH_FLOOR) * over);
+  }
+  if (mix && t.carContact && t.carContact.seq !== mix.contactSeq) {
+    mix.contactSeq = t.carContact.seq;
+    hit = Math.max(hit, IMPACT_CRASH_FLOOR + (1 - IMPACT_CRASH_FLOOR) * clamp014(t.carContact.speedMs / 12));
+  }
+  if (!mix) return hit;
+  const decay = dt > 0 ? Math.exp(-dt / IMPACT_DECAY_S) : 0;
+  mix.impactEnvelope = Math.max(hit, mix.impactEnvelope * decay);
+  return mix.impactEnvelope;
+}
+function layerRumble(acc, effect) {
+  return acc + magnitude01(effect) * (1 - acc);
+}
+var createRumbleCues = () => ({
+  kerb: 0,
+  scrub: 0,
+  texture: 0,
+  impact: 0,
+  lockUp: 0,
+  wheelspin: 0,
+  rearSlide: 0,
+  rackLoad: 0,
+  roughWheels: [0, 0, 0, 0]
+});
+function hapticMagnitudes(t, timeS, mix, cues) {
+  let decayDt = 0;
+  if (mix) {
+    const dt = timeS - mix.lastTimeS;
+    decayDt = dt > 0 && dt <= MAX_MIX_DT_S ? dt : 0;
+    mix.lastTimeS = timeS;
+  }
+  const gLat = typeof t.lateralG === "number" && Number.isFinite(t.lateralG) ? Math.abs(t.lateralG) : 0;
+  const gLon = typeof t.longitudinalG === "number" && Number.isFinite(t.longitudinalG) ? Math.abs(t.longitudinalG) : 0;
+  const horizontalG = Math.hypot(gLat, gLon);
+  const crash = horizontalG > CRASH_G;
+  const speedFactor = clamp014(t.speedKmh / 300);
+  const onKerb = t.onKerbLeft || t.onKerbRight;
+  const kerbLevel = onKerb ? 0.55 + 0.35 * speedFactor : 0;
+  const kerb = kerbPulseOn(timeS) ? kerbLevel : 0;
+  const scrub = 0.4 * pastPeak(Math.max(t.tireSlipRatio[0], t.tireSlipRatio[1]));
+  const texture = 0.04 * speedFactor;
+  let weak = layerRumble(0, kerb);
+  weak = layerRumble(weak, scrub);
+  weak = layerRumble(weak, texture);
+  const impact = impactPulse(t, horizontalG, crash, mix, decayDt);
+  const minSlip = Math.min(...t.wheelSlipRatios);
+  const lockUp = t.speedKmh > 30 ? 0.8 * smoothstep3(0.12, 0.45, -minSlip) : 0;
+  const rearSlip = Math.max(t.wheelSlipRatios[2], t.wheelSlipRatios[3]);
+  const wheelspin = 0.6 * smoothstep3(0.12, 0.5, rearSlip);
+  const rearSlide = crash ? 0 : 0.45 * handlingCues(t, _cues).oversteer;
+  const rolling = clamp014((t.speedKmh - 1) * 0.2);
+  const rackLoad = 0.25 * rolling * Math.pow(clamp014(Math.abs(t.ffbTorqueNorm ?? 0)), 1.5);
+  const roughSurface = surfaceRoughness(
+    t,
+    mix?.roughHold,
+    decayDt > 0 ? Math.exp(-decayDt / ROUGH_HOLD_S) : 0,
+    cues?.roughWheels
+  );
+  if (cues) {
+    cues.kerb = kerbLevel;
+    cues.scrub = scrub;
+    cues.texture = texture;
+    cues.impact = impact;
+    cues.lockUp = lockUp;
+    cues.wheelspin = wheelspin;
+    cues.rearSlide = rearSlide;
+    cues.rackLoad = rackLoad;
+  }
+  let strong = layerRumble(0, impact);
+  strong = layerRumble(strong, lockUp);
+  strong = layerRumble(strong, Math.max(wheelspin, rearSlide));
+  strong = layerRumble(strong, rackLoad);
+  strong = layerRumble(strong, roughSurface);
+  return { weak, strong };
+}
+var _cues = { understeer: 0, oversteer: 0 };
+function limitBuzz(ndSlip) {
+  if (!(ndSlip > 0.5)) return 0;
+  return (Math.pow(clamp014((ndSlip - 0.5) / 0.5), 4) * 0.95 + 0.05) * 0.4;
+}
+var _triggerSlip = createAxleSlipSample();
+function triggerCues(t, options) {
+  const minSlip = Math.min(...t.wheelSlipRatios);
+  const absActive = t.f12026?.absActive === true;
+  const locking = t.brake > 0.05 && (absActive || t.speedKmh > 30 && minSlip < -0.12);
+  const rearSlip = Math.max(t.wheelSlipRatios[2], t.wheelSlipRatios[3]);
+  const tcActive = t.f12026?.tcActive === true;
+  const spinning = t.throttle > 0.1 && (tcActive || rearSlip > 0.12);
+  let brakeLimit = 0;
+  let throttleLimit = 0;
+  const aids = t.liveTuner;
+  const alwaysOn = options?.triggerSlipAlwaysOn === true;
+  if ((alwaysOn || aids && (aids.absLevel === 0 || aids.tcLevel === 0)) && t.speedKmh > 2) {
+    const slip = axleSlipFromTelemetry(t, _triggerSlip);
+    const wheelspin = rearSlip > 0.02;
+    if ((alwaysOn || aids?.absLevel === 0) && t.brake > 0.2 && !wheelspin) {
+      brakeLimit = limitBuzz(slip.brakeNdSlip + brakeSlipMargin());
+    }
+    if ((alwaysOn || aids?.tcLevel === 0) && t.throttle > 0.2 && wheelspin) {
+      throttleLimit = limitBuzz(slip.rearNdSlip - throttleSlipAllowance(t.speedKmh));
+    }
+  }
+  return {
+    locking,
+    absActive,
+    lockScale: clamp014(-minSlip / 0.45),
+    spinning,
+    tcActive,
+    spinScale: clamp014(rearSlip / 0.5),
+    brakeLimit: magnitude01(brakeLimit),
+    throttleLimit: magnitude01(throttleLimit)
+  };
+}
+
+// src/lib/sim/rev-range.ts
+function revRangeFor(carId) {
+  if (carId === "liana") return [5200, 6500];
+  if (carId === "mtr-496r") return [8e3, 9400];
+  if (carId === "lc-lmdh") return [6900, 8150];
+  if (carId === "nissan-r33-jgtc") return [5e3, 6700];
+  if (carId === "nissan-r32-jtcc") return [6300, 7500];
+  return carId === "amg-gt3" ? [6200, 7500] : [10800, 14600];
+}
+
+// src/lib/sim/dualsense-feedback.ts
+var clamp015 = (v) => Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0;
+var smoothstep4 = (e0, e1, x) => {
+  const t = clamp015((x - e0) / (e1 - e0));
+  return t * t * (3 - 2 * t);
+};
+var level8 = (v) => Math.min(8, Math.max(1, Math.round(v)));
+var ABS_TRIGGER_HZ = 20;
+var LOCK_TRIGGER_HZ = 12;
+var TC_TRIGGER_HZ = 18;
+var SPIN_TRIGGER_HZ = 35;
+var LIMIT_TRIGGER_HZ = 40;
+var BLINK_MS = 125;
+var TRIGGER_HOLD_S = 0.15;
+var KERB_LOW_MOTOR = 0.6;
+var IDLE_PLAYER_LEDS = 4;
+function hexColor(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return [225, 6, 0];
+  const v = parseInt(m[1], 16);
+  return [v >> 16 & 255, v >> 8 & 255, v & 255];
+}
+function revLightbar(rpm, range, nowMs2) {
+  const [lo, hi] = range;
+  if (!Number.isFinite(rpm) || !(hi > lo)) return [0, 40, 10];
+  if (rpm >= hi) return Math.floor(nowMs2 / BLINK_MS) % 2 === 0 ? [0, 60, 255] : [0, 0, 0];
+  const f = (rpm - lo) / (hi - lo);
+  if (f < 0) return [0, 40 + Math.round(60 * clamp015(rpm / lo)), 10];
+  return f < 0.5 ? [Math.round(510 * f), 220, 0] : [255, Math.round(220 * (1 - (f - 0.5) * 2)), 0];
+}
+function revPlayerLeds(rpm, range, nowMs2) {
+  const [lo, hi] = range;
+  if (!Number.isFinite(rpm) || rpm < lo || !(hi > lo)) return 0;
+  if (rpm >= hi) return Math.floor(nowMs2 / BLINK_MS) % 2 === 0 ? 31 : 0;
+  const lit = Math.min(5, 1 + Math.floor((rpm - lo) / (hi - lo) * 5));
+  return (1 << lit) - 1;
+}
+function brakeTriggerEffect(t, strength, cues) {
+  const s = clamp015(strength);
+  if (s <= 0) return TRIGGER_OFF;
+  if (cues.locking) {
+    const amplitude = level8(2 + 6 * s * (0.4 + 0.6 * cues.lockScale));
+    return { mode: "vibration", position: 1, amplitude, frequencyHz: cues.absActive ? ABS_TRIGGER_HZ : LOCK_TRIGGER_HZ };
+  }
+  if (cues.brakeLimit > 0) {
+    return { mode: "vibration", position: 1, amplitude: level8(1 + 3 * s * (cues.brakeLimit / 0.4)), frequencyHz: LIMIT_TRIGGER_HZ };
+  }
+  return { mode: "zones", strengths: slopeZones(1, 7, 1 + 2 * s, 2 + 6 * s) };
+}
+function throttleTriggerEffect(t, strength, cues) {
+  const s = clamp015(strength);
+  if (s <= 0) return TRIGGER_OFF;
+  if (cues.spinning) {
+    const amplitude = level8(1 + 7 * s * (0.3 + 0.7 * cues.spinScale));
+    return { mode: "vibration", position: 1, amplitude, frequencyHz: cues.tcActive ? TC_TRIGGER_HZ : SPIN_TRIGGER_HZ };
+  }
+  if (cues.throttleLimit > 0) {
+    return { mode: "vibration", position: 1, amplitude: level8(1 + 2 * s * (cues.throttleLimit / 0.4)), frequencyHz: LIMIT_TRIGGER_HZ };
+  }
+  return { mode: "zones", strengths: slopeZones(3, 9, 1, 1 + 2 * s) };
+}
+var leftKerb = (t) => t.onKerbLeft || t.wheelSurfaces?.[0] === "kerb" || t.wheelSurfaces?.[2] === "kerb";
+var rightKerb = (t) => t.onKerbRight || t.wheelSurfaces?.[1] === "kerb" || t.wheelSurfaces?.[3] === "kerb";
+var DualSenseFeedback = class {
+  timeS = 0;
+  mix = createRumbleMixState();
+  cues = createRumbleCues();
+  lastGear = NaN;
+  held = { left: { effect: null, untilS: 0 }, right: { effect: null, untilS: 0 } };
+  reset() {
+    resetRumbleMixState(this.mix);
+    this.lastGear = NaN;
+    this.held.left.effect = null;
+    this.held.right.effect = null;
+  }
+  /** A vibration goes out at once and outlasts its cue by {@link TRIGGER_HOLD_S}; a resistance waits for it */
+  hold(side, effect) {
+    const h = this.held[side];
+    if (effect.mode === "vibration") {
+      h.effect = effect;
+      h.untilS = this.timeS + TRIGGER_HOLD_S;
+      return effect;
+    }
+    if (h.effect && this.timeS < h.untilS) return h.effect;
+    h.effect = null;
+    return effect;
+  }
+  frame(input) {
+    const { telemetry: t, settings } = input;
+    this.timeS += Math.max(0, input.dtS);
+    const nowMs2 = this.timeS * 1e3;
+    const driverRgb = hexColor(input.driverColor);
+    const idleLightbar = settings.lightbar === "off" ? [0, 0, 0] : driverRgb;
+    if (!input.driving) {
+      this.reset();
+      return {
+        output: {
+          rumble: input.hdHaptics ? null : { low: 0, high: 0 },
+          leftTrigger: TRIGGER_OFF,
+          rightTrigger: TRIGGER_OFF,
+          lightbar: idleLightbar,
+          playerLeds: settings.revLeds ? IDLE_PLAYER_LEDS : 0,
+          micLed: "off"
+        },
+        haptics: SILENT_HAPTICS,
+        shift: false
+      };
+    }
+    const range = revRangeFor(t.f12026?.carId ?? input.vehicle);
+    const { weak, strong } = hapticMagnitudes(t, this.timeS, this.mix, this.cues);
+    const tc = triggerCues(t, { triggerSlipAlwaysOn: input.triggerSlipAlwaysOn });
+    const rumbleGain = input.rumbleOn ? settings.rumbleStrength : 0;
+    const kerbHit = this.cues.kerb > 0 && kerbPulseOn(this.timeS) ? this.cues.kerb : 0;
+    const low = layerRumble(strong, KERB_LOW_MOTOR * kerbHit);
+    const rumble = input.hdHaptics ? null : { low: clamp015(low * rumbleGain), high: clamp015(weak * rumbleGain) };
+    const triggers = settings.adaptiveTriggers;
+    const leftTrigger = triggers ? this.hold("left", brakeTriggerEffect(t, settings.triggerStrength, tc)) : TRIGGER_OFF;
+    const rightTrigger = triggers ? this.hold("right", throttleTriggerEffect(t, settings.triggerStrength, tc)) : TRIGGER_OFF;
+    const lightbar = settings.lightbar === "revs" ? revLightbar(t.rpm, range, nowMs2) : settings.lightbar === "driver" ? driverRgb : [0, 0, 0];
+    const playerLeds = settings.revLeds ? revPlayerLeds(t.rpm, range, nowMs2) : 0;
+    const micLed = t.manualOverrideActive ? "on" : t.overtakeAvailable ? "pulse" : "off";
+    const gear = t.gear;
+    const shift = Number.isFinite(this.lastGear) && gear !== this.lastGear && t.speedKmh > 2;
+    this.lastGear = gear;
+    let haptics = SILENT_HAPTICS;
+    if (input.hdHaptics && input.rumbleOn) {
+      const c = this.cues;
+      const slip = t.wheelSlipRatios;
+      const lockAt = (i) => t.speedKmh > 30 ? 0.8 * smoothstep4(0.12, 0.45, -(slip[i] ?? 0)) : 0;
+      const spinAt = (i) => 0.6 * smoothstep4(0.12, 0.5, slip[i] ?? 0);
+      const rough = c.roughWheels;
+      const speedMs = Math.max(0, t.speedKmh / 3.6);
+      const engineOn = t.rpm > 500 ? 1 : 0;
+      haptics = {
+        gain: settings.hapticStrength,
+        kerbL: leftKerb(t) ? c.kerb : 0,
+        kerbR: rightKerb(t) ? c.kerb : 0,
+        kerbHz: Math.min(40, Math.max(5, speedMs / 1.4)),
+        roughL: clamp015((rough[0] + rough[2]) / 2 * 1.5 + c.texture * 0.6),
+        roughR: clamp015((rough[1] + rough[3]) / 2 * 1.5 + c.texture * 0.6),
+        lockL: lockAt(0),
+        lockR: lockAt(1),
+        spinL: spinAt(2),
+        spinR: spinAt(3),
+        scrub: c.scrub,
+        slide: c.rearSlide,
+        impact: c.impact,
+        engine: engineOn * settings.engineHaptics * (0.05 + 0.12 * clamp015(t.throttle)),
+        engineHz: Math.min(160, Math.max(20, t.rpm / 80))
+      };
+    }
+    return { output: { rumble, leftTrigger, rightTrigger, lightbar, playerLeds, micLed }, haptics, shift: shift && input.hdHaptics && input.rumbleOn };
+  }
+};
+
+// src/monzaire/dualsense-node.ts
+var MONZAIRE_DUALSENSE = {
+  adaptiveTriggers: true,
+  triggerStrength: 1,
+  rumbleStrength: 1.3,
+  hdHaptics: true,
+  hapticStrength: 1.35,
+  engineHaptics: 0.45,
+  lightbar: "revs",
+  revLeds: true
+};
+var RETRY_MS = 2e3;
+var NodeDualSense = class {
+  hid = null;
+  dev = null;
+  transport = "usb";
+  vibrationV2 = true;
+  seq = 0;
+  setupSent = false;
+  retryAt = 0;
+  feedback = new DualSenseFeedback();
+  /** The game's HD haptics stream is playing on the pad (it then leaves the rumble emulation off) */
+  hdHaptics = false;
+  status = "no DualSense";
+  constructor() {
+    try {
+      this.hid = require("node-hid");
+    } catch {
+      this.status = "node-hid missing: run npm install in sim-js";
+    }
+  }
+  open() {
+    if (this.dev) return true;
+    const now = Date.now();
+    if (!this.hid || now < this.retryAt) return false;
+    this.retryAt = now + RETRY_MS;
+    const info = this.hid.devices().find((d) => isDualSenseIds(d.vendorId, d.productId) && d.usagePage === 1 && d.usage === 5);
+    if (!info) return false;
+    try {
+      this.dev = new this.hid.HID(info.path);
+      this.transport = info.interface === -1 || /bluetooth/i.test(String(info.path)) ? "bluetooth" : "usb";
+      let version = null;
+      try {
+        const f = this.dev.getFeatureReport(DS_FIRMWARE_FEATURE_REPORT_ID, 64);
+        version = parseFeatureVersion(new DataView(Uint8Array.from(f).buffer));
+      } catch {
+      }
+      this.vibrationV2 = usesVibrationV2(info.productId, version);
+      this.seq = 0;
+      this.setupSent = false;
+      this.dev.on?.("error", () => this.close());
+      this.status = `DualSense on ${this.transport}`;
+      process.stderr.write(`Monzaire: ${this.status}
+`);
+      return true;
+    } catch (e) {
+      this.dev = null;
+      this.status = `DualSense found but could not be opened: ${e}`;
+      return false;
+    }
+  }
+  close() {
+    try {
+      this.dev?.close();
+    } catch {
+    }
+    this.dev = null;
+    this.feedback.reset();
+  }
+  get usb() {
+    return !!this.dev && this.transport === "usb";
+  }
+  send(output) {
+    if (!this.dev) return;
+    const block = buildCommonBlock(output, { vibrationV2: this.vibrationV2, lightbarSetup: !this.setupSent });
+    this.setupSent = true;
+    const { reportId, data } = buildOutputReport(block, this.transport, this.seq);
+    this.seq = this.seq + 1 & 15;
+    try {
+      this.dev.write([reportId, ...data]);
+    } catch {
+      this.close();
+    }
+  }
+  /** One frame of feedback; returns the HD haptics levels for the game's synth (null: no pad) */
+  frame(t, dtS, driving2) {
+    if (!this.open()) return null;
+    const f = this.feedback.frame({
+      telemetry: t,
+      dtS,
+      driving: driving2,
+      rumbleOn: true,
+      settings: MONZAIRE_DUALSENSE,
+      triggerSlipAlwaysOn: false,
+      driverColor: "#1b2a6b",
+      hdHaptics: this.hdHaptics && this.transport === "usb",
+      vehicle: "lc26"
+    });
+    this.send(f.output);
+    return f;
+  }
+  /** Triggers free, motors still (on quit) */
+  quiet() {
+    if (!this.dev) return;
+    this.send({ ...EMPTY_OUTPUT, rumble: { low: 0, high: 0 }, leftTrigger: TRIGGER_OFF, rightTrigger: TRIGGER_OFF, playerLeds: 0 });
+  }
+};
+
 // entry.ts
 var LIMITER_RPM = LC26_ENGINE.limiterRpm;
+var trackDir = process.env.MONZAIRE_TRACK;
+var trackRoot = null;
+if (trackDir) {
+  const raw = JSON.parse(fs.readFileSync(path.join(trackDir, "track_data.json"), "utf8"));
+  setActiveTrack(raw.metadata?.id ?? path.basename(trackDir), raw);
+  const glb = path.join(trackDir, raw.metadata?.mesh?.url ?? "track.glb");
+  if (fs.existsSync(glb)) trackRoot = loadGlbGeometry(glb);
+}
 var track = getActiveTrackData();
-var sim = createLc26Sim(track, null);
+var sim = createLc26Sim(track, null, carProfile(process.env.MONZAIRE_CAR));
+if (trackRoot) sim.attachTrackRoot(trackRoot);
 sim.resetToStartGrid(false, 0);
+var onColliders = () => sim.onTrackColliders;
 var PAD = { deadzone: PAD_SENSITIVITY.default.deadzone, outerDeadzone: 0.02, linearity: 1, throttleGamma: 1, brakeGamma: 1 };
 function trackInfo() {
   return {
@@ -28263,8 +29195,21 @@ function trackInfo() {
     }))
   };
 }
+var dualSense = new NodeDualSense();
 var CAR_FIELDS = 28;
 var WHEEL_FIELDS = 12;
+var HAPTIC_FIELDS = 17;
+var HAPTIC_KEYS = ["gain", "kerbL", "kerbR", "kerbHz", "roughL", "roughR", "lockL", "lockR", "spinL", "spinR", "scrub", "slide", "impact", "engine", "engineHz"];
+var driving = true;
+function setDriving(on) {
+  driving = on;
+}
+function setHdHaptics(on) {
+  dualSense.hdHaptics = on;
+}
+function quietPad() {
+  dualSense.quiet();
+}
 function step(dt, throttle, brake, stick2, kb, up, down, xMode, boost) {
   const pad = Number.isFinite(stick2);
   const t = sim.step(dt, {
@@ -28313,6 +29258,11 @@ function step(dt, throttle, brake, stick2, kb, up, down, xMode, boost) {
     const c = tv.contactInCar ?? { x: 0, y: 0, z: 0 };
     row.push(c.x, c.y, c.z, tv.loadedRadiusM, tv.verticalDeflectionM, tv.lateralForceN, tv.carcassDeflectionXM ?? 0, tv.carcassDeflectionYM ?? 0, w.spinVel, w.fzN, w.slideSpeedMs, w.combinedSlipNorm);
   }
+  const f = dualSense.frame(t, dt, driving);
+  row.push(f ? dualSense.usb ? 2 : 1 : 0, f?.shift ? 1 : 0);
+  for (const k of HAPTIC_KEYS) row.push(f ? f.haptics[k] : 0);
+  const z4 = [0, 0, 0, 0];
+  row.push(...t.tireGrainLevel ?? z4, ...t.tireBlisterLevel ?? z4, ...t.tireFlatSpotSeverity ?? z4);
   return row;
 }
 function reset() {
@@ -28334,11 +29284,16 @@ function steerLockDeg() {
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   CAR_FIELDS,
+  HAPTIC_FIELDS,
   WHEEL_FIELDS,
+  onColliders,
+  quietPad,
   recover,
   reset,
   setAutoGearbox,
   setAutopilot,
+  setDriving,
+  setHdHaptics,
   steerLockDeg,
   step,
   trackInfo

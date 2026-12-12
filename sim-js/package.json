@@ -4,8 +4,15 @@
   "description": "LibreCorsa's car physics (MIT, 70b4bf7fb) for Monzaire",
   "license": "MIT",
   "scripts": {
-    "build": "esbuild entry.ts --bundle --format=cjs --platform=node --main-fields=module,main --alias:@=./src --loader:.json=json --outfile=lc_sim.cjs --log-level=warning"
+    "build": "esbuild entry.ts --bundle --format=cjs --platform=node --main-fields=module,main --alias:@=./src --loader:.json=json --external:node-hid --outfile=lc_sim.cjs --log-level=warning",
+    "realism": "esbuild tests/realism.ts --bundle --format=cjs --platform=node --main-fields=module,main --alias:@=./src --loader:.json=json --external:node-hid --outfile=tests/.realism.cjs --log-level=warning && node tests/.realism.cjs"
   },
-  "dependencies": { "three": "0.187.0" },
-  "devDependencies": { "esbuild": "^0.28.2", "@types/three": "^0.187.0" }
+  "dependencies": {
+    "node-hid": "^3.4.0",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "esbuild": "^0.28.2"
+  }
 }

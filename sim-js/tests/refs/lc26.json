@@ -1,0 +1,11 @@
+{
+  "car": "LC26 (a 2026-rules F1 car)",
+  "note": "Approximate public figures for 2026 F1 cars: early-season data, team and FIA statements. Lateral g is steady cornering on the flat pad.",
+  "t100": 2.6,
+  "t200": 4.8,
+  "vmaxKmh": 345,
+  "brake200m": 52,
+  "brake300m": 105,
+  "peakBrakeG": 5.0,
+  "latG": { "90": 2.4, "180": 3.6, "250": 4.3 }
+}
