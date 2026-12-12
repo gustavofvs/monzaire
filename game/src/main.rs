@@ -17,6 +17,7 @@ mod engine_audio;
 mod graphics;
 mod haptics;
 mod hud;
+mod chase_camera;
 mod wheel_display;
 mod lc_sim;
 mod lc_track;
@@ -118,6 +119,44 @@ pub enum CameraMode {
     TV,
     /// Low beside the front-left tyre, looking back along the car: the tyre at work
     Tyre,
+    /// Just ahead of the steering wheel, the dash in shot
+    Dash,
+    /// Over the driver's left shoulder
+    Shoulder,
+    /// High behind the car
+    Helicopter,
+}
+
+impl CameraMode {
+    /// The order the camera key goes through them (LibreCorsa's cycle first, then the extra views)
+    pub const CYCLE: [CameraMode; 9] = [
+        CameraMode::Cockpit,
+        CameraMode::Dash,
+        CameraMode::TCam,
+        CameraMode::Chase,
+        CameraMode::TV,
+        CameraMode::Shoulder,
+        CameraMode::Nose,
+        CameraMode::Helicopter,
+        CameraMode::Tyre,
+    ];
+    pub fn parse(s: &str) -> CameraMode {
+        match s {
+            "tcam" => CameraMode::TCam,
+            "cockpit" => CameraMode::Cockpit,
+            "nose" => CameraMode::Nose,
+            "tv" => CameraMode::TV,
+            "tyre" => CameraMode::Tyre,
+            "dash" => CameraMode::Dash,
+            "shoulder" => CameraMode::Shoulder,
+            "helicopter" => CameraMode::Helicopter,
+            _ => CameraMode::Chase,
+        }
+    }
+    pub fn next(self) -> CameraMode {
+        let i = Self::CYCLE.iter().position(|c| *c == self).unwrap_or(0);
+        Self::CYCLE[(i + 1) % Self::CYCLE.len()]
+    }
 }
 
 #[derive(Component)]
@@ -219,14 +258,7 @@ fn start_session(mut commands: Commands, settings: Res<Settings>, menu: Res<menu
         autopilot: false,
         timing: false,
     });
-    *mode = match settings.camera.as_str() {
-        "tcam" => CameraMode::TCam,
-        "cockpit" => CameraMode::Cockpit,
-        "nose" => CameraMode::Nose,
-        "tv" => CameraMode::TV,
-        "tyre" => CameraMode::Tyre,
-        _ => CameraMode::Chase,
-    };
+    *mode = CameraMode::parse(&settings.camera);
 }
 
 /// The settings into the session: the physics' aids and the DualSense, the HUD, the picture, the sound
@@ -391,14 +423,7 @@ fn shot_run(mut commands: Commands, drive: Res<Drive>, circuit: Res<Circuit>, ru
     commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
     run.count += 1;
     run.next += 5.0;
-    *mode = match run.count % 6 {
-        0 => CameraMode::Chase,
-        1 => CameraMode::Cockpit,
-        2 => CameraMode::TCam,
-        3 => CameraMode::Tyre,
-        4 => CameraMode::Nose,
-        _ => CameraMode::TV,
-    };
+    *mode = [CameraMode::Chase, CameraMode::Cockpit, CameraMode::Dash, CameraMode::Shoulder, CameraMode::Helicopter, CameraMode::TCam][run.count as usize % 6];
     if run.count >= 24 {
         exit.write(AppExit::Success);
     }
@@ -457,14 +482,7 @@ fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut drive:
         settings.auto_gearbox = !drive.frame.auto_gearbox;
     }
     if camera {
-        *cam = match *cam {
-            CameraMode::Chase => CameraMode::TCam,
-            CameraMode::TCam => CameraMode::Cockpit,
-            CameraMode::Cockpit => CameraMode::Nose,
-            CameraMode::Nose => CameraMode::TV,
-            CameraMode::TV => CameraMode::Tyre,
-            CameraMode::Tyre => CameraMode::Chase,
-        };
+        *cam = cam.next();
     }
     if keys.just_pressed(KeyCode::KeyR) {
         drive.sim.recover();
@@ -666,7 +684,19 @@ fn wobble(t: f32, seed: f32) -> f32 {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn follow_camera(time: Res<Time>, car: Res<CarState>, circuit: Res<Circuit>, mode: Res<CameraMode>, settings: Res<Settings>, model: Option<Res<car_model::CarModel>>, mut cam: Query<(&mut Transform, &mut Projection), With<MainCamera>>, mut head: Local<Head>) {
+fn follow_camera(
+    time: Res<Time>,
+    car: Res<CarState>,
+    drive: Res<Drive>,
+    circuit: Res<Circuit>,
+    mode: Res<CameraMode>,
+    settings: Res<Settings>,
+    model: Option<Res<car_model::CarModel>>,
+    mut cam: Query<(&mut Transform, &mut Projection), With<MainCamera>>,
+    mut head: Local<Head>,
+    mut chase: Local<chase_camera::ChaseCamera>,
+    mut heli: Local<Option<(Vec3, Vec3, Vec3)>>,
+) {
     let model = model.as_deref();
     let Ok((mut t, mut proj)) = cam.single_mut() else { return };
     let pos = car.position;
@@ -704,12 +734,58 @@ fn follow_camera(time: Res<Time>, car: Res<CarState>, circuit: Res<Circuit>, mod
     let shake = |amp: f32| Vec3::new(wobble(tm, 1.0), wobble(tm, 7.0), wobble(tm * 0.7, 3.0)) * amp * rush * rush;
     let fov = match *mode {
         CameraMode::Chase => {
-            let speed = car.speed_ms;
-            let want = pos - flat_fwd * (6.2 + speed * 0.012) + Vec3::Y * 1.9;
-            let k = 1.0 - (-dt * 9.0).exp();
-            t.translation = t.translation.lerp(want, k);
-            *t = t.looking_at(pos + flat_fwd * 2.5 + Vec3::Y * 0.6, Vec3::Y);
-            62.0 + speed * 0.06
+            // LibreCorsa's dynamic chase camera
+            let wheelbase = model.map(|m| (m.wheel_centres[0].z - m.wheel_centres[2].z).abs()).filter(|w| *w > 1.5).unwrap_or(3.0);
+            let o = chase.update(
+                dt,
+                &chase_camera::ChaseInput {
+                    car_pos: pos,
+                    car_rot: rot,
+                    car_vel: head.vel,
+                    long_g: drive.frame.long_g,
+                    lat_g: drive.frame.lat_g,
+                    vert_g: 1.0 + head.accel.y / 9.81,
+                    wheelbase,
+                    cg_height: 0.3,
+                    boost: drive.frame.boost,
+                },
+            );
+            *t = Transform::from_translation(o.position).looking_at(o.look_at, o.up);
+            o.fov_deg
+        }
+        CameraMode::Dash => {
+            // Just ahead of the wheel, from the driver's eye (LibreCorsa's fallback over-wheel view)
+            let (tr, _) = onboard(&car, model, "cockpit", (Vec3::new(0.0, 0.74, 0.0), 0.0, 55.0));
+            let eye = model.and_then(|m| m.cameras.get("cockpit").map(|c| c.0)).unwrap_or(Vec3::new(0.0, 0.74, 0.0));
+            let at = car.position + rot * (eye + Vec3::new(0.0, -0.05, 0.25));
+            let _ = tr;
+            *t = Transform::from_translation(at + rot * shake(0.003)).with_rotation(rot * Quat::from_rotation_y(std::f32::consts::PI) * Quat::from_rotation_x((-8f32).to_radians()));
+            58.0 + rush * 4.0
+        }
+        CameraMode::Shoulder => {
+            // Over the driver's left shoulder: the helmet on the right, the wheel and the halo in shot
+            let eye = model.and_then(|m| m.cameras.get("cockpit").map(|c| c.0)).unwrap_or(Vec3::new(0.0, 0.74, 0.0));
+            let base = model.and_then(|m| m.cameras.get("shoulder").map(|c| c.0)).unwrap_or(eye + Vec3::new(0.24, 0.04, -0.15));
+            let at = car.position + rot * (base + head.offset * 0.7 + shake(0.003));
+            let target = car.position + rot * (base + Vec3::new(-0.13, -0.1, 5.5));
+            *t = Transform::from_translation(at).looking_at(target, rot * Vec3::Y);
+            58.0 + rush * 5.0
+        }
+        CameraMode::Helicopter => {
+            // High behind the car, flying after it
+            let want = pos - flat_fwd * 28.0 + Vec3::new(14.0, 24.0, 14.0);
+            let look_want = pos + flat_fwd * 14.0;
+            let (hp, hl, last) = heli.get_or_insert((want, look_want, pos));
+            if last.distance(pos) > (2.0 * head.vel.length() * dt).max(5.0) {
+                *hp = want;
+                *hl = look_want;
+            } else {
+                *hp = hp.lerp(want, (dt * 6.0).min(1.0));
+                *hl = hl.lerp(look_want, (dt * 12.0).min(1.0));
+            }
+            *last = pos;
+            *t = Transform::from_translation(*hp).looking_at(*hl, Vec3::Y);
+            52.0
         }
         CameraMode::Cockpit => {
             // The helmet camera: the driver's eyes, carried by the head. It sways with the forces, turns into the

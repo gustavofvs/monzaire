@@ -76,6 +76,21 @@ pub struct Frame {
     pub grain: [f32; 4],
     pub blister: [f32; 4],
     pub flat_spot: [f32; 4],
+    /// Tread temperature in three bands (left, middle, right as seen from behind), FL, FR, RL, RR
+    pub bands: [[f32; 3]; 4],
+    pub psi: [f32; 4],
+    pub psi_optimal: [f32; 4],
+    /// The tread's working window (°C)
+    pub temp_window: [f32; 2],
+    pub brake_c: [f32; 4],
+    pub brake_core_c: [f32; 4],
+    pub dirt: [f32; 4],
+    pub mguk_kw: f32,
+    pub boost: bool,
+    /// Steering torque, −1..1, and whether it clips
+    pub ffb: f32,
+    pub ffb_clip: bool,
+    pub off_track: bool,
 }
 
 /// One sample of the circuit: centre, unit vectors (right across the road, up) and the widths LibreCorsa gives it
@@ -265,6 +280,18 @@ impl LcProcess {
             grain: std::array::from_fn(|k| tyre(0, k)),
             blister: std::array::from_fn(|k| tyre(4, k)),
             flat_spot: std::array::from_fn(|k| tyre(8, k)),
+            bands: std::array::from_fn(|i| std::array::from_fn(|k| tyre(12 + i * 3 + k, 0))),
+            psi: std::array::from_fn(|k| tyre(24, k)),
+            psi_optimal: std::array::from_fn(|k| tyre(28, k)),
+            temp_window: [tyre(32, 0), tyre(33, 0)],
+            brake_c: std::array::from_fn(|k| tyre(34, k)),
+            brake_core_c: std::array::from_fn(|k| tyre(38, k)),
+            dirt: std::array::from_fn(|k| tyre(42, k)),
+            mguk_kw: tyre(46, 0),
+            boost: tyre(47, 0) > 0.5,
+            ffb: tyre(48, 0),
+            ffb_clip: tyre(49, 0) > 0.5,
+            off_track: tyre(50, 0) > 0.5,
         }
     }
 

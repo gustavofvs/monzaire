@@ -814,7 +814,7 @@ fn pct(v: f32) -> String {
     format!("{:.0}%", v * 100.0)
 }
 
-const CAMERAS: [&str; 6] = ["chase", "tcam", "cockpit", "nose", "tv", "tyre"];
+const CAMERAS: [&str; 9] = ["cockpit", "dash", "tcam", "chase", "tv", "shoulder", "nose", "helicopter", "tyre"];
 
 fn camera_name(c: &str) -> &'static str {
     match c {
@@ -823,6 +823,9 @@ fn camera_name(c: &str) -> &'static str {
         "nose" => "Bico",
         "tv" => "TV",
         "tyre" => "Pneu",
+        "dash" => "Painel",
+        "shoulder" => "Ombro",
+        "helicopter" => "Helicóptero",
         _ => "Perseguição",
     }
 }
@@ -887,11 +890,11 @@ fn row(item: &Item, s: &Settings) -> (String, Control) {
                 Key::Hud => ("Painel na tela", Toggle(s.hud)),
                 Key::Help => ("Ajuda dos controles", Toggle(s.help)),
                 Key::Units => ("Velocidade em", Choice(if s.kmh { "km/h".into() } else { "mph".into() })),
-                Key::HudMap => ("Mapa", Choice(["Desligado", "3D inclinado", "Plano"][s.hud_map.clamp(0, 2) as usize].into())),
+                Key::HudMap => ("Mapa do circuito", Toggle(s.hud_map > 0)),
                 Key::HudRadar => ("Radar de proximidade", Toggle(s.hud_radar)),
                 Key::HudTyres => ("Pneus", Toggle(s.hud_tyres)),
-                Key::HudGmeter => ("Torre de tempos e setores", Toggle(s.hud_gmeter)),
-                Key::HudPedals => ("Acelerador e freio", Toggle(s.hud_pedals)),
+                Key::HudGmeter => ("Traço dos pedais", Toggle(s.hud_gmeter)),
+                Key::HudPedals => ("Barra de delta", Toggle(s.hud_pedals)),
                 Key::HudMotion => ("Animações", Toggle(s.hud_motion)),
                 Key::HudAccent => ("Cor de destaque", Choice(crate::hud::ACCENTS[s.hud_accent.rem_euclid(crate::hud::ACCENTS.len() as i32) as usize].0.into())),
                 Key::HudScale => ("Tamanho", Slider((s.hud_scale - 0.7) / 0.6, pct(s.hud_scale))),
@@ -972,7 +975,7 @@ fn change(k: Key, s: &mut Settings, dir: i32) {
         Key::Hud => s.hud = !s.hud,
         Key::Help => s.help = !s.help,
         Key::Units => s.kmh = !s.kmh,
-        Key::HudMap => s.hud_map = (s.hud_map + dir).rem_euclid(3),
+        Key::HudMap => s.hud_map = if s.hud_map > 0 { 0 } else { 1 },
         Key::HudRadar => s.hud_radar = !s.hud_radar,
         Key::HudTyres => s.hud_tyres = !s.hud_tyres,
         Key::HudGmeter => s.hud_gmeter = !s.hud_gmeter,

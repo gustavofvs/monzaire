@@ -134,6 +134,14 @@ export function step(dt: number, throttle: number, brake: number, stick: number,
   // The tyres' surface state, FL, FR, RL, RR: graining, blistering, flat-spot severity (0..1)
   const z4 = [0, 0, 0, 0];
   row.push(...(t.tireGrainLevel ?? z4), ...(t.tireBlisterLevel ?? z4), ...(t.tireFlatSpotSeverity ?? z4));
+  // The HUD's extras: tread bands (outer/middle/inner as seen from behind), pressures and their optimum, the tread's
+  // working window, brake disc surface and core, dirt, then MGU-K power, the boost, the steering torque and its
+  // clipping, and whether the car is off the track
+  const tb = t.tireBandTempsC ?? [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  for (let i = 0; i < 4; i++) row.push(tb[i][0], tb[i][1], tb[i][2]);
+  row.push(...(t.tirePressuresPsi ?? z4), ...(t.tireOptimalPsi ?? z4), ...(t.tireOptimalTempC ?? [85, 105]));
+  row.push(...(t.brakeTempsC ?? z4), ...(t.brakeCoreTempsC ?? z4), ...(t.tireDirtyLevel ?? z4));
+  row.push(t.mgukPowerKw ?? 0, t.manualOverrideActive ? 1 : 0, t.ffbTorqueNorm ?? 0, t.ffbClipping ? 1 : 0, t.offTrack ? 1 : 0);
   return row;
 }
 
