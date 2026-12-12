@@ -890,7 +890,7 @@ fn row(item: &Item, s: &Settings) -> (String, Control) {
                 Key::HudMap => ("Mapa", Choice(["Desligado", "3D inclinado", "Plano"][s.hud_map.clamp(0, 2) as usize].into())),
                 Key::HudRadar => ("Radar de proximidade", Toggle(s.hud_radar)),
                 Key::HudTyres => ("Pneus", Toggle(s.hud_tyres)),
-                Key::HudGmeter => ("Medidor de força G", Toggle(s.hud_gmeter)),
+                Key::HudGmeter => ("Torre de tempos e setores", Toggle(s.hud_gmeter)),
                 Key::HudPedals => ("Acelerador e freio", Toggle(s.hud_pedals)),
                 Key::HudMotion => ("Animações", Toggle(s.hud_motion)),
                 Key::HudAccent => ("Cor de destaque", Choice(crate::hud::ACCENTS[s.hud_accent.rem_euclid(crate::hud::ACCENTS.len() as i32) as usize].0.into())),

@@ -1,90 +1,75 @@
-//! The driving HUD: small, dark and in 3D.
-//! The car panels are drawn into textures and hung on plates in front of the driving camera, tilted towards the
-//! middle of the screen and swaying a touch with the car's G forces. They are real 3D, but cost no extra camera or
-//! render pass: every extra 3D view would redraw the sun's shadows.
-//!  - right plate: shift lights, gear (it pops on a shift), speed, revs, pedals and the hybrid's charge
-//!  - left plate: the four tyres (temperature as colour, wear as a bar, a coral rim while one slides) and a G meter
-//!  - a 3D map: the whole circuit as a small floating model in the bottom-left corner, turning with the car, which is
-//!    a glowing dot on it
-//!  - a proximity radar, top centre, that only grows in while another car is within 25 m, with a sweep turning in it
-//!    and coral glows on the screen edge a car is alongside
-//! Everything is the player's own: each part can be switched off, and the accent, size, glass and motion are settings.
+//! The driving HUD, flat and dark, in two parts.
+//!  - the car's dial, bottom right: an open ring of revs (white, red at the top) with the throttle and brake as
+//!    thin inner arcs, speed above a big gear, revs beside it, mode lights, then tags for the distance driven, the
+//!    driver aids and a bar for the tyres (or the hybrid's charge)
+//!  - the session, as on a broadcast: a timing tower of this session's laps (best first, with the gap to it and the
+//!    lap being driven at the bottom), a name strip for the driver and the car, and a chart of the sectors against
+//!    the best ones
+//! Also: the whole circuit as a small floating 3D model in the bottom-left corner turning with the car, and a
+//! proximity radar that only grows in while another car is within 25 m.
+//! Each part can be switched off; accent, size, glass and motion are settings (the HUD rebuilds when one changes).
 use crate::lc_track::Circuit;
 use crate::menu::Settings;
+use crate::modes::Timing;
 use crate::{CarState, Drive, MainCamera};
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::RenderTarget;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use bevy::render::render_resource::TextureFormat;
 use bevy::transform::TransformSystems;
 use bevy::window::PrimaryWindow;
 use std::f32::consts::PI;
 
 pub const INK: Color = Color::srgb(0.02, 0.024, 0.032);
-pub const MINT: Color = Color::srgb(0.3, 0.92, 0.7);
-pub const CORAL: Color = Color::srgb(1.0, 0.36, 0.3);
-const AMBER: Color = Color::srgb(1.0, 0.74, 0.25);
-const DIM: Color = Color::srgba(1.0, 1.0, 1.0, 0.1);
+pub const MINT: Color = Color::srgb(0.3, 0.92, 0.6);
+pub const CORAL: Color = Color::srgb(1.0, 0.33, 0.28);
+const GREY: Color = Color::srgba(0.62, 0.64, 0.68, 0.55);
+const FAINT: Color = Color::srgba(1.0, 1.0, 1.0, 0.22);
+const PURPLE: Color = Color::srgb(0.7, 0.6, 1.0);
 
 /// The accent colours the player picks from
 pub const ACCENTS: [(&str, Color); 6] = [
+    ("Ciano", Color::srgb(0.1, 0.88, 1.0)),
     ("Vermelho", Color::srgb(1.0, 0.24, 0.2)),
-    ("Ciano", Color::srgb(0.15, 0.85, 1.0)),
     ("Âmbar", Color::srgb(1.0, 0.74, 0.25)),
-    ("Menta", Color::srgb(0.3, 0.92, 0.7)),
+    ("Menta", Color::srgb(0.3, 0.92, 0.6)),
     ("Lilás", Color::srgb(0.7, 0.6, 1.0)),
     ("Branco", Color::srgb(0.95, 0.96, 1.0)),
 ];
 
 const RADAR_RANGE: f32 = 25.0;
 const MAX_RIVALS: usize = 8;
-/// How far in front of the eye the plates hang (m): nearer than any cockpit part
+const TOWER_ROWS: usize = 10;
+/// How far in front of the eye the map model hangs (m): nearer than any cockpit part
 const DEPTH: f32 = 0.2;
-/// Texture pixels per logical pixel, for crisp text on the plates
-const SUPER: f32 = 2.0;
 
-/// The other cars on track (position, orientation): the radar and the map draw them. Empty while driving alone;
+/// The other cars on track (position, orientation): the radar draws them. Empty while driving alone;
 /// `MONZAIRE_RADAR_DEMO=1` puts two phantom cars beside and behind the player to see the radar work
 #[derive(Resource, Default)]
 pub struct Rivals(pub Vec<(Vec3, Quat)>);
 
-/// When the HUD was (re)built, for its entrance
+/// When the HUD was (re)built, for its entrance; and the distance driven this session
 #[derive(Resource, Default)]
 struct Born(f32);
+#[derive(Resource, Default)]
+struct Odometer(f32);
 
 #[derive(Component)]
 struct HudRoot;
-/// The UI drawn on a plate: its content glides in and sways inside the plate, so the plate itself never moves
-/// against the camera (motion blur would smear a moving plate and could black out the frame)
+/// A panel that slides in from an edge at the start: its offset and its delay
 #[derive(Component)]
-struct PlateUi {
-    right: bool,
-    delay: f32,
-}
-/// A plate in front of the camera: where it sits on screen (logical px from the corner it hangs in), its size, its
-/// tilt and its entrance
-#[derive(Component, Clone, Copy)]
-struct Plate {
-    right: bool,
-    margin: Vec2,
-    size: Vec2,
-    yaw: f32,
-    pitch: f32,
-    delay: f32,
-}
-/// The floating circuit model and its pivot
+struct Enter(Vec2, f32);
 #[derive(Component)]
 struct MapPivot;
 #[derive(Component)]
 struct MapModel;
 #[derive(Component)]
 struct MapDot;
-/// A segment of one of the dial's arcs, with its place along it, 0..1
+/// A segment of one of the dial's arcs, with its place along it, 0..1 (the rev ring), or fixed
 #[derive(Component, Clone, Copy)]
 enum ArcSeg {
     Rev(f32),
+    Fixed,
     Throttle(f32),
     Brake(f32),
 }
@@ -94,18 +79,35 @@ enum Readout {
     Speed,
     Unit,
     Rpm,
+    Odo,
+    BarLabel,
 }
 #[derive(Component)]
-struct ErsFill;
+enum Lamp {
+    Straight,
+    Auto,
+    Limiter,
+}
 #[derive(Component)]
-struct TyreTile(usize);
+struct BarFill;
 #[derive(Component)]
-struct TyreTemp(usize);
+struct TyreDot(usize);
 #[derive(Component)]
-struct TyreWear(usize);
+enum TowerText {
+    Title,
+    Clock,
+    Row(usize, u8),
+    LiveTime,
+    LiveGap,
+}
 #[derive(Component)]
-struct GDot;
-/// The radar disc and how far it has grown in, 0..1
+struct TowerRow(usize);
+#[derive(Component)]
+struct TowerBadge(usize);
+#[derive(Component)]
+struct SectorBar(usize, bool);
+#[derive(Component)]
+struct SectorGap(usize);
 #[derive(Component)]
 struct Radar(f32);
 #[derive(Component)]
@@ -120,7 +122,7 @@ struct Style {
     map: i32,
     radar: bool,
     tyres: bool,
-    gmeter: bool,
+    tower: bool,
     pedals: bool,
     motion: bool,
     scale: f32,
@@ -130,46 +132,40 @@ struct Style {
 
 impl Style {
     fn of(s: &Settings) -> Self {
-        Style { on: s.hud, map: s.hud_map, radar: s.hud_radar, tyres: s.hud_tyres, gmeter: s.hud_gmeter, pedals: s.hud_pedals, motion: s.hud_motion, scale: s.hud_scale, accent: s.hud_accent, opacity: s.hud_opacity }
+        Style { on: s.hud, map: s.hud_map, radar: s.hud_radar, tyres: s.hud_tyres, tower: s.hud_gmeter, pedals: s.hud_pedals, motion: s.hud_motion, scale: s.hud_scale, accent: s.hud_accent, opacity: s.hud_opacity }
     }
     fn accent(&self) -> Color {
         accent(self.accent)
     }
+    fn px(&self, v: f32) -> Val {
+        Val::Px(v * self.scale)
+    }
+    fn bg(&self) -> Color {
+        Color::srgba(0.03, 0.035, 0.045, (self.opacity.max(0.2) * 1.3).min(0.95))
+    }
 }
 
-/// Dark glass: a slight sheen at the top, a faint rim
+/// Dark glass, used by other panels too
 pub fn glass(a: f32) -> impl Bundle {
-    (BackgroundGradient(vec![glass_gradient(a)]), BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.09)))
-}
-
-fn glass_gradient(a: f32) -> Gradient {
-    Gradient::Linear(LinearGradient::to_bottom(vec![ColorStop::auto(Color::srgba(0.09, 0.1, 0.12, (a * 1.25).min(1.0))), ColorStop::auto(Color::srgba(0.01, 0.012, 0.016, (a * 1.45).min(1.0)))]))
+    (BackgroundColor(Color::srgba(0.03, 0.035, 0.045, (a * 1.3).min(0.95))), BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.08)))
 }
 
 fn accent(i: i32) -> Color {
     ACCENTS[i.rem_euclid(ACCENTS.len() as i32) as usize].1
 }
 
-fn mix(a: Color, b: Color, t: f32) -> Color {
-    let (a, b) = (a.to_srgba(), b.to_srgba());
-    let t = t.clamp(0.0, 1.0);
-    Color::srgba(a.red + (b.red - a.red) * t, a.green + (b.green - a.green) * t, a.blue + (b.blue - a.blue) * t, a.alpha + (b.alpha - a.alpha) * t)
-}
-
 fn ease_out(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
-fn px(v: f32) -> Val {
-    Val::Px(v * SUPER)
-}
-
-fn radius(v: f32) -> BorderRadius {
-    BorderRadius::all(Val::Px(v * SUPER))
-}
-
 fn text(s: &str, size: f32, weight: FontWeight, c: Color) -> impl Bundle {
-    (Text::new(s), crate::menu::font(size * SUPER, weight), TextColor(c))
+    (Text::new(s), crate::menu::font(size, weight), TextColor(c))
+}
+
+fn set(t: &mut Text, s: String) {
+    if t.0 != s {
+        t.0 = s;
+    }
 }
 
 pub struct HudPlugin;
@@ -179,9 +175,9 @@ impl Plugin for HudPlugin {
         let driving = || in_state(crate::menu::AppState::Driving).and_then(resource_exists::<Circuit>);
         app.init_resource::<Rivals>()
             .init_resource::<Born>()
-            .add_systems(Update, (demo_rivals, build, update_cluster, update_tyres, update_radar).chain().run_if(driving()))
-            // After the camera has moved for the frame, before transforms propagate
-            .add_systems(PostUpdate, (place_plates, place_map).before(TransformSystems::Propagate).run_if(driving()));
+            .init_resource::<Odometer>()
+            .add_systems(Update, (demo_rivals, build, enter, update_dial, update_tower, update_radar, fade_help).chain().run_if(driving()))
+            .add_systems(PostUpdate, place_map.before(TransformSystems::Propagate).run_if(driving()));
     }
 }
 
@@ -195,24 +191,31 @@ fn demo_rivals(car: Res<CarState>, time: Res<Time>, mut rivals: ResMut<Rivals>, 
     rivals.0 = local.iter().map(|l| (car.position + car.rotation * *l, car.rotation)).collect();
 }
 
-/// A texture the UI draws a plate into, the camera that draws it, and the plate in front of the driving camera
+/// The key help fades after the first seconds
+fn fade_help(time: Res<Time>, born: Res<Born>, mut help: Query<&mut Visibility, With<crate::HelpText>>) {
+    if born.0 > -50.0 && time.elapsed_secs() - born.0 > 10.0 {
+        for mut v in &mut help {
+            if *v != Visibility::Hidden {
+                *v = Visibility::Hidden;
+            }
+        }
+    }
+}
+
+/// Segments along an arc of a circle of radius `r` about (c, c), from `from` to `to` degrees (0 at the top,
+/// clockwise)
 #[allow(clippy::too_many_arguments)]
-fn plate(commands: &mut Commands, images: &mut Assets<Image>, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>, cam: Entity, order: isize, p: Plate) -> Entity {
-    let image = images.add(Image::new_target_texture((p.size.x * SUPER) as u32, (p.size.y * SUPER) as u32, TextureFormat::Bgra8UnormSrgb, None));
-    let ui_cam = commands.spawn((HudRoot, Camera2d, Camera { order, clear_color: ClearColorConfig::Custom(Color::NONE), ..default() }, RenderTarget::Image(image.clone().into()))).id();
-    let material = materials.add(StandardMaterial {
-        base_color_texture: Some(image),
-        unlit: true,
-        fog_enabled: false,
-        // Cut out, not blended: blended things are left out of the motion-vector pass, and motion blur would smear
-        // the plate with the road behind it
-        alpha_mode: AlphaMode::Mask(0.3),
-        cull_mode: None,
-        double_sided: true,
-        ..default()
-    });
-    commands.spawn((HudRoot, p, Mesh3d(meshes.add(Rectangle::new(1.0, 1.0))), MeshMaterial3d(material), Transform::default(), Visibility::Hidden, NotShadowCaster, NotShadowReceiver, ChildOf(cam)));
-    ui_cam
+fn arc(p: &mut ChildSpawnerCommands, st: &Style, c: f32, r: f32, n: usize, from: f32, to: f32, w: f32, h: f32, tag: impl Fn(f32) -> ArcSeg, colour: Color) {
+    for i in 0..n {
+        let f = (i as f32 + 0.5) / n as f32;
+        let a = (from + (to - from) * f).to_radians();
+        p.spawn((
+            tag(f),
+            Node { position_type: PositionType::Absolute, left: st.px(c + r * a.sin() - w / 2.0), top: st.px(c - r * a.cos() - h / 2.0), width: st.px(w), height: st.px(h), ..default() },
+            UiTransform { rotation: Rot2::radians(a), ..default() },
+            BackgroundColor(colour),
+        ));
+    }
 }
 
 /// Build (or rebuild) everything when the style changes
@@ -226,7 +229,6 @@ fn build(
     mut born: ResMut<Born>,
     main: Query<Entity, With<MainCamera>>,
     old: Query<Entity, With<HudRoot>>,
-    mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut last: Local<Option<Style>>,
@@ -236,124 +238,160 @@ fn build(
         return;
     }
     let Ok(cam) = main.single() else { return };
-    // Only the first build glides in: a change in the pause menu should show at once
-    born.0 = if last.is_none() { time.elapsed_secs() + 0.5 } else { -10.0 };
+    born.0 = if last.is_none() { time.elapsed_secs() + 0.5 } else { -100.0 };
     *last = Some(st);
     for e in &old {
         commands.entity(e).despawn();
     }
-    // The screen's own UI (radar, timing) draws with the driving camera, as one pass
     commands.entity(cam).insert(IsDefaultUiCamera);
     if !st.on {
         return;
     }
     let k = st.scale;
-    let accent = st.accent();
+    let acc = st.accent();
     let has_ers = settings.car == "lc26" || drive.frame.ers_pct < 99.5;
+    let car = crate::menu::CARS.iter().find(|c| c.id == settings.car);
 
-    // ---- Right plate: the dial ----
-    // A dark disc: the revs round the outside (270°, gap at the bottom), throttle and brake as inner arcs on the
-    // left and right, speed above the gear, revs below it; the driver aids as small tags under the disc
-    let dial = 236.0;
-    let size = Vec2::new(dial, dial + 34.0);
-    let ui = plate(&mut commands, &mut images, &mut meshes, &mut materials, cam, -2, Plate { right: true, margin: Vec2::new(34.0, 26.0) * k, size: size * k, yaw: -0.3, pitch: -0.14, delay: 0.1 });
-    let tag = |s: String| (Node { padding: UiRect::axes(px(8.0), px(3.0)), border: UiRect::all(px(1.0)), border_radius: radius(8.0), ..default() }, BackgroundColor(Color::srgba(0.02, 0.024, 0.032, 0.85)), BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.14)), children![(Text::new(s), crate::menu::font(11.0 * SUPER, FontWeight::SEMIBOLD), TextColor(Color::WHITE))]);
-    let aid = |name: &str, v: i32| format!("{name} {}", match v { x if x < 0 => "auto".into(), 0 => "off".into(), x => x.to_string() });
+    // ---- The dial, bottom right ----
+    let d = 290.0;
+    let c = d / 2.0;
+    let tag = |s: String| {
+        (
+            Node { padding: UiRect::axes(st.px(10.0), st.px(3.0)), border: UiRect::all(Val::Px(1.0)), border_radius: BorderRadius::all(st.px(7.0)), ..default() },
+            BackgroundColor(st.bg()),
+            BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.16)),
+            children![(Text::new(s), crate::menu::font(13.0 * k, FontWeight::SEMIBOLD), TextColor(Color::WHITE))],
+        )
+    };
+    let aid = |n: &str, v: i32| match v {
+        x if x < 0 => format!("{n} auto"),
+        0 => format!("{n} off"),
+        x => format!("{n} {x}"),
+    };
     commands
-        .spawn((HudRoot, UiTargetCamera(ui), PlateUi { right: true, delay: 0.1 }, UiTransform::IDENTITY, Node { width: Val::Percent(100.0), height: Val::Percent(100.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: px(6.0), ..default() }))
-        .with_children(|root| {
-            let c = dial / 2.0;
-            root.spawn((
-                Node { width: px(dial), height: px(dial), border: UiRect::all(px(1.0)), border_radius: BorderRadius::MAX, justify_content: JustifyContent::Center, align_items: AlignItems::Center, flex_direction: FlexDirection::Column, ..default() },
-                BackgroundGradient(vec![Gradient::Radial(RadialGradient::new(UiPosition::CENTER, RadialGradientShape::ClosestSide, vec![ColorStop::auto(Color::srgba(0.07, 0.08, 0.1, (st.opacity * 1.5).min(0.97))), ColorStop::auto(Color::srgba(0.01, 0.012, 0.016, (st.opacity * 1.5).min(0.97)))]))]),
-                BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.1)),
+        .spawn((HudRoot, Enter(Vec2::new(60.0, 60.0), 0.1), UiTransform::IDENTITY, Node { position_type: PositionType::Absolute, right: st.px(26.0), bottom: st.px(16.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: st.px(7.0), ..default() }))
+        .with_children(|col| {
+            col.spawn((
+                Node { width: st.px(d), height: st.px(d), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() },
+                // A soft shade behind it, so it reads over a bright sky
+                BackgroundGradient(vec![Gradient::Radial(RadialGradient::new(UiPosition::CENTER, RadialGradientShape::ClosestSide, vec![ColorStop::auto(Color::srgba(0.0, 0.0, 0.0, st.opacity * 0.8)), ColorStop::auto(Color::srgba(0.0, 0.0, 0.0, st.opacity * 0.6)), ColorStop::auto(Color::srgba(0.0, 0.0, 0.0, 0.0))]))]),
             ))
             .with_children(|h| {
-                let arc = |h: &mut ChildSpawnerCommands, r: f32, n: usize, from: f32, to: f32, w: f32, ht: f32, tag: &dyn Fn(f32) -> ArcSeg| {
-                    for i in 0..n {
-                        let f = (i as f32 + 0.5) / n as f32;
-                        let a = (from + (to - from) * f).to_radians();
-                        h.spawn((
-                            tag(f),
-                            Node { position_type: PositionType::Absolute, left: px(c + r * a.sin() - w / 2.0), top: px(c - r * a.cos() - ht / 2.0), width: px(w), height: px(ht), border_radius: radius(w / 2.0), ..default() },
-                            UiTransform { rotation: Rot2::radians(a), ..default() },
-                            BackgroundColor(DIM),
-                        ));
-                    }
-                };
-                arc(h, c - 12.0, 46, -135.0, 135.0, 4.0, 13.0, &|f| ArcSeg::Rev(f));
+                // The ring of revs, open at the bottom
+                arc(h, &st, c, c - 12.0, 110, -128.0, 128.0, 4.6, 15.0, ArcSeg::Rev, GREY);
+                // The top marker
+                h.spawn((Node { position_type: PositionType::Absolute, left: st.px(c - 4.5), top: st.px(28.0), width: st.px(9.0), height: st.px(9.0), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(Color::WHITE)));
+                // A thin arc over the speed
+                arc(h, &st, c, c - 36.0, 28, -42.0, 42.0, 3.0, 3.0, |_| ArcSeg::Fixed, GREY);
                 if st.pedals {
-                    arc(h, c - 30.0, 16, -128.0, -52.0, 4.0, 9.0, &|f| ArcSeg::Throttle(f));
-                    arc(h, c - 30.0, 16, 128.0, 52.0, 4.0, 9.0, &|f| ArcSeg::Brake(f));
+                    arc(h, &st, c, c - 30.0, 30, -122.0, -52.0, 3.4, 6.0, ArcSeg::Throttle, GREY);
+                    arc(h, &st, c, c - 30.0, 30, 122.0, 52.0, 3.4, 6.0, ArcSeg::Brake, GREY);
                 }
-                h.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Baseline, column_gap: px(3.0), margin: UiRect::top(px(-6.0)), ..default() }).with_children(|s| {
-                    s.spawn((Readout::Speed, text("0", 26.0, FontWeight::SEMIBOLD, Color::WHITE)));
-                    s.spawn((Readout::Unit, text("km/h", 11.0, FontWeight::MEDIUM, Color::srgba(1.0, 1.0, 1.0, 0.55))));
+                // Mode lights left of the gear, revs right of it
+                h.spawn(Node { position_type: PositionType::Absolute, left: st.px(56.0), top: st.px(110.0), flex_direction: FlexDirection::Column, row_gap: st.px(9.0), align_items: AlignItems::Center, ..default() }).with_children(|l| {
+                    l.spawn((Lamp::Straight, text("DRS", 12.0 * k, FontWeight::BOLD, FAINT)));
+                    l.spawn((Lamp::Auto, text("AUTO", 12.0 * k, FontWeight::BOLD, FAINT)));
+                    l.spawn((Lamp::Limiter, text("LIM", 12.0 * k, FontWeight::BOLD, FAINT)));
                 });
-                h.spawn((Readout::Gear, text("N", 96.0, FontWeight::BOLD, Color::WHITE), UiTransform::IDENTITY, Node { margin: UiRect::vertical(px(-12.0)), ..default() }));
-                h.spawn((Readout::Rpm, text("0", 17.0, FontWeight::BOLD, accent)));
-                h.spawn(text("rpm", 10.0, FontWeight::MEDIUM, Color::srgba(1.0, 1.0, 1.0, 0.5)));
+                h.spawn(Node { position_type: PositionType::Absolute, right: st.px(46.0), top: st.px(124.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, ..default() }).with_children(|r| {
+                    r.spawn((Readout::Rpm, text("0", 24.0 * k, FontWeight::BOLD, Color::WHITE)));
+                    r.spawn(text("rpm", 15.0 * k, FontWeight::MEDIUM, Color::WHITE));
+                });
+                h.spawn(Node { flex_direction: FlexDirection::Column, align_items: AlignItems::Center, margin: UiRect::top(st.px(4.0)), ..default() }).with_children(|m| {
+                    m.spawn((Readout::Speed, text("0", 34.0 * k, FontWeight::MEDIUM, Color::WHITE)));
+                    m.spawn((Readout::Unit, text("km/h", 13.0 * k, FontWeight::MEDIUM, Color::srgba(1.0, 1.0, 1.0, 0.8))));
+                    m.spawn((Readout::Gear, text("N", 112.0 * k, FontWeight::BOLD, Color::WHITE), UiTransform::IDENTITY, Node { margin: UiRect::top(st.px(-14.0)), ..default() }));
+                });
             });
-            root.spawn(Node { flex_direction: FlexDirection::Row, column_gap: px(6.0), align_items: AlignItems::Center, ..default() }).with_children(|t| {
-                t.spawn(tag(aid("TC", settings.tc_level)));
-                t.spawn(tag(aid("ABS", settings.abs_level)));
-                t.spawn(tag(if settings.brake_bias > 0.0 { format!("BB {:.1}", settings.brake_bias) } else { "BB auto".into() }));
-                if has_ers {
-                    t.spawn((Node { width: px(54.0), height: px(6.0), border_radius: radius(3.0), overflow: Overflow::clip(), ..default() }, BackgroundColor(DIM))).with_children(|b| {
-                        b.spawn((ErsFill, Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(accent)));
-                    });
+            col.spawn(tag(String::new())).insert(Readout::Odo);
+            col.spawn(Node { flex_direction: FlexDirection::Row, column_gap: st.px(8.0), ..default() }).with_children(|r| {
+                r.spawn(tag(aid("TC", settings.tc_level)));
+                r.spawn(tag(aid("ABS", settings.abs_level)));
+                r.spawn(tag(if settings.brake_bias > 0.0 { format!("BB {:.0}%", settings.brake_bias) } else { "BB auto".into() }));
+            });
+            col.spawn(Node { flex_direction: FlexDirection::Row, column_gap: st.px(8.0), align_items: AlignItems::Center, ..default() }).with_children(|r| {
+                r.spawn((Readout::BarLabel, text(if has_ers { "ERS" } else { "Pneus" }, 13.0 * k, FontWeight::BOLD, Color::WHITE)));
+                r.spawn((Node { width: st.px(150.0), height: st.px(10.0), ..default() }, BackgroundColor(Color::srgba(0.25, 0.26, 0.3, 0.8)))).with_children(|b| {
+                    b.spawn((BarFill, Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::WHITE)));
+                });
+                if st.tyres {
+                    for i in 0..4 {
+                        r.spawn((TyreDot(i), Node { width: st.px(10.0), height: st.px(10.0), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(MINT)));
+                    }
                 }
             });
         });
 
-    // ---- Left plate: tyres and G ----
-    if st.tyres || st.gmeter {
-        let w = if st.tyres && st.gmeter { 214.0 } else { 116.0 };
-        let size = Vec2::new(w, 128.0);
-        let bottom = if st.map > 0 { 30.0 + 150.0 } else { 30.0 };
-        let ui = plate(&mut commands, &mut images, &mut meshes, &mut materials, cam, -1, Plate { right: false, margin: Vec2::new(34.0, bottom) * k, size: size * k, yaw: 0.32, pitch: -0.12, delay: 0.25 });
+    if st.tower {
+        // ---- The timing tower, top left ----
+        let head = Color::srgba(0.0, 0.0, 0.0, (st.opacity * 1.3).min(0.95));
+        let row_bg = Color::srgba(0.02, 0.025, 0.035, (st.opacity * 1.1).min(0.9));
         commands
-            .spawn((
-                HudRoot,
-                UiTargetCamera(ui),
-                PlateUi { right: false, delay: 0.25 },
-                UiTransform::IDENTITY,
-                Node { width: Val::Percent(100.0), height: Val::Percent(100.0), flex_direction: FlexDirection::Row, align_items: AlignItems::Center, justify_content: JustifyContent::SpaceEvenly, border: UiRect::all(px(1.0)), border_radius: radius(18.0), ..default() },
-                glass(st.opacity),
-            ))
-            .with_children(|p| {
-                if st.tyres {
-                    p.spawn(Node { flex_direction: FlexDirection::Row, column_gap: px(5.0), align_items: AlignItems::Center, ..default() }).with_children(|car| {
-                        let column = |car: &mut ChildSpawnerCommands, wheels: [usize; 2]| {
-                            car.spawn(Node { flex_direction: FlexDirection::Column, row_gap: px(12.0), ..default() }).with_children(|c| {
-                                for i in wheels {
-                                    c.spawn((
-                                        TyreTile(i),
-                                        Node { width: px(34.0), height: px(44.0), flex_direction: FlexDirection::Column, justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, padding: UiRect::axes(px(3.0), px(5.0)), border: UiRect::all(px(1.5)), border_radius: radius(10.0), ..default() },
-                                        BackgroundColor(MINT),
-                                        BorderColor::all(Color::NONE),
-                                    ))
-                                    .with_children(|t| {
-                                        t.spawn((TyreTemp(i), text("--", 12.0, FontWeight::BOLD, INK)));
-                                        t.spawn((Node { width: Val::Percent(70.0), height: px(3.0), border_radius: radius(1.5), overflow: Overflow::clip(), ..default() }, BackgroundColor(INK.with_alpha(0.25)))).with_children(|w| {
-                                            w.spawn((TyreWear(i), Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(INK.with_alpha(0.85))));
-                                        });
-                                    });
-                                }
-                            });
-                        };
-                        column(car, [0, 2]);
-                        car.spawn((Node { width: px(8.0), height: px(80.0), border_radius: radius(4.0), ..default() }, BackgroundColor(DIM)));
-                        column(car, [1, 3]);
+            .spawn((HudRoot, Enter(Vec2::new(-80.0, 0.0), 0.2), UiTransform::IDENTITY, Node { position_type: PositionType::Absolute, left: st.px(22.0), top: st.px(64.0), width: st.px(250.0), flex_direction: FlexDirection::Column, ..default() }))
+            .with_children(|t| {
+                t.spawn((Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, padding: UiRect::axes(st.px(10.0), st.px(6.0)), border: UiRect::top(st.px(3.0)), ..default() }, BackgroundColor(head), BorderColor::all(acc)))
+                    .with_children(|h| {
+                        h.spawn((TowerText::Title, text("", 13.0 * k, FontWeight::BOLD, Color::WHITE)));
+                        h.spawn((TowerText::Clock, text("", 13.0 * k, FontWeight::SEMIBOLD, Color::WHITE)));
+                    });
+                t.spawn((Node { padding: UiRect::axes(st.px(10.0), st.px(4.0)), justify_content: JustifyContent::SpaceBetween, ..default() }, BackgroundColor(row_bg)))
+                    .with_children(|h| {
+                        h.spawn(text("Voltas da sessão", 11.0 * k, FontWeight::BOLD, Color::srgba(1.0, 1.0, 1.0, 0.65)));
+                        h.spawn(text("Gap", 11.0 * k, FontWeight::BOLD, Color::srgba(1.0, 1.0, 1.0, 0.65)));
+                    });
+                for i in 0..TOWER_ROWS {
+                    t.spawn((TowerRow(i), Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: st.px(8.0), padding: UiRect::axes(st.px(10.0), st.px(2.5)), display: Display::None, ..default() }, BackgroundColor(row_bg))).with_children(|r| {
+                        r.spawn((TowerText::Row(i, 0), text("", 13.0 * k, FontWeight::BOLD, Color::WHITE), Node { width: st.px(22.0), ..default() }));
+                        r.spawn((TowerText::Row(i, 1), text("", 13.0 * k, FontWeight::SEMIBOLD, Color::WHITE), Node { flex_grow: 1.0, ..default() }));
+                        r.spawn((TowerBadge(i), Node { padding: UiRect::axes(st.px(5.0), st.px(0.0)), ..default() }, BackgroundColor(MINT))).with_children(|b| {
+                            b.spawn((TowerText::Row(i, 2), text("", 11.0 * k, FontWeight::BOLD, INK)));
+                        });
+                        r.spawn((Node { width: st.px(66.0), justify_content: JustifyContent::FlexEnd, ..default() },)).with_children(|g| {
+                            g.spawn((TowerText::Row(i, 3), text("", 13.0 * k, FontWeight::SEMIBOLD, Color::WHITE)));
+                        });
                     });
                 }
-                if st.gmeter {
-                    let d = 84.0;
-                    p.spawn((Node { width: px(d), height: px(d), border: UiRect::all(px(1.0)), border_radius: BorderRadius::MAX, justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() }, BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.18)))).with_children(|g| {
-                        g.spawn((Node { position_type: PositionType::Absolute, width: px(d * 0.5), height: px(d * 0.5), border: UiRect::all(px(1.0)), border_radius: BorderRadius::MAX, ..default() }, BorderColor::all(DIM)));
-                        g.spawn((Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: px(1.0), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.07))));
-                        g.spawn((Node { position_type: PositionType::Absolute, width: px(1.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.07))));
-                        g.spawn((GDot, Node { position_type: PositionType::Absolute, width: px(10.0), height: px(10.0), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(accent), BoxShadow::new(accent.with_alpha(0.9), Val::Px(0.0), Val::Px(0.0), Val::Px(0.0), px(6.0))));
+                // The lap being driven
+                t.spawn((Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, padding: UiRect::axes(st.px(10.0), st.px(5.0)), margin: UiRect::top(st.px(2.0)), border: UiRect::left(st.px(3.0)), ..default() }, BackgroundColor(head), BorderColor::all(acc)))
+                    .with_children(|r| {
+                        r.spawn((TowerText::LiveTime, text("", 15.0 * k, FontWeight::BOLD, Color::WHITE)));
+                        r.spawn((TowerText::LiveGap, text("", 15.0 * k, FontWeight::BOLD, Color::WHITE)));
+                    });
+            });
+
+        // ---- The name strip, bottom centre ----
+        let (name, class) = car.map(|c| (c.name, c.class)).unwrap_or(("", ""));
+        commands
+            .spawn((HudRoot, Enter(Vec2::new(0.0, 80.0), 0.35), UiTransform::IDENTITY, Node { position_type: PositionType::Absolute, bottom: st.px(22.0), width: Val::Percent(100.0), justify_content: JustifyContent::Center, ..default() }))
+            .with_children(|w| {
+                w.spawn((Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Stretch, ..default() }, BackgroundColor(head))).with_children(|s| {
+                    s.spawn((Node { padding: UiRect::axes(st.px(11.0), st.px(6.0)), align_items: AlignItems::Center, ..default() }, BackgroundColor(acc))).with_children(|n| {
+                        n.spawn(text("1", 18.0 * k, FontWeight::BOLD, INK));
+                    });
+                    s.spawn(Node { flex_direction: FlexDirection::Column, padding: UiRect::new(st.px(12.0), st.px(18.0), st.px(4.0), st.px(5.0)), ..default() }).with_children(|n| {
+                        n.spawn(text("Você", 16.0 * k, FontWeight::BOLD, Color::WHITE));
+                        n.spawn(text(&format!("{name}  ·  {class}"), 11.0 * k, FontWeight::MEDIUM, Color::srgba(1.0, 1.0, 1.0, 0.65)));
+                    });
+                });
+            });
+
+        // ---- The sector chart, above the dial ----
+        commands
+            .spawn((HudRoot, Enter(Vec2::new(60.0, 0.0), 0.3), UiTransform::IDENTITY, Node { position_type: PositionType::Absolute, right: st.px(30.0), bottom: st.px(420.0), width: st.px(240.0), flex_direction: FlexDirection::Column, row_gap: st.px(5.0), padding: UiRect::all(st.px(9.0)), border: UiRect::top(st.px(2.0)), ..default() }, BackgroundColor(row_bg), BorderColor::all(acc)))
+            .with_children(|g| {
+                g.spawn(text("Setores contra o recorde", 11.0 * k, FontWeight::BOLD, Color::srgba(1.0, 1.0, 1.0, 0.65)));
+                for s in 0..3 {
+                    g.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: st.px(6.0), ..default() }).with_children(|r| {
+                        r.spawn((Node { width: st.px(22.0), ..default() },)).with_children(|l| {
+                            l.spawn(text(&format!("S{}", s + 1), 12.0 * k, FontWeight::BOLD, Color::WHITE));
+                        });
+                        r.spawn(Node { flex_direction: FlexDirection::Column, row_gap: st.px(2.0), flex_grow: 1.0, ..default() }).with_children(|b| {
+                            b.spawn((SectorBar(s, false), Node { width: Val::Percent(0.0), height: st.px(6.0), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.3))));
+                            b.spawn((SectorBar(s, true), Node { width: Val::Percent(0.0), height: st.px(6.0), ..default() }, BackgroundColor(Color::WHITE)));
+                        });
+                        r.spawn((Node { width: st.px(56.0), justify_content: JustifyContent::FlexEnd, ..default() },)).with_children(|l| {
+                            l.spawn((SectorGap(s), text("", 12.0 * k, FontWeight::BOLD, Color::WHITE)));
+                        });
                     });
                 }
             });
@@ -373,13 +411,14 @@ fn build(
                 c.spawn((
                     Radar(0.0),
                     Node { width: Val::Px(d), height: Val::Px(d), border: UiRect::all(Val::Px(1.0)), border_radius: BorderRadius::MAX, justify_content: JustifyContent::Center, align_items: AlignItems::Center, overflow: Overflow::clip(), ..default() },
-                    glass(st.opacity),
+                    BackgroundGradient(vec![]),
+                    BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.12)),
                     UiTransform::IDENTITY,
                     Visibility::Hidden,
                 ))
                 .with_children(|r| {
                     for f in [0.4, 0.75] {
-                        r.spawn((Node { position_type: PositionType::Absolute, width: Val::Px(d * f), height: Val::Px(d * f), border: UiRect::all(Val::Px(1.0)), border_radius: BorderRadius::MAX, ..default() }, BorderColor::all(DIM)));
+                        r.spawn((Node { position_type: PositionType::Absolute, width: Val::Px(d * f), height: Val::Px(d * f), border: UiRect::all(Val::Px(1.0)), border_radius: BorderRadius::MAX, ..default() }, BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.1))));
                     }
                     let (cw, ch) = (9.0 * k, 20.0 * k);
                     r.spawn((Node { position_type: PositionType::Absolute, width: Val::Px(cw), height: Val::Px(ch), border_radius: BorderRadius::all(Val::Px(3.0 * k)), ..default() }, BackgroundColor(Color::WHITE)));
@@ -407,14 +446,26 @@ fn build(
     }
 }
 
-/// The whole circuit as a small slab, centred on its middle, on a dark disc with an accent rim, hung in the
-/// bottom-left corner. The pivot turns it with the car; the model itself never changes
+/// Panels slide in from their edge at the start
+fn enter(time: Res<Time>, born: Res<Born>, settings: Res<Settings>, mut q: Query<(&Enter, &mut UiTransform)>) {
+    let t = time.elapsed_secs() - born.0;
+    if t > 2.5 {
+        return;
+    }
+    for (e, mut tr) in &mut q {
+        let f = if settings.hud_motion { ease_out((t - e.1) / 0.7) } else { 1.0 };
+        let off = e.0 * (1.0 - f) * settings.hud_scale;
+        tr.translation = Val2::px(off.x, off.y);
+    }
+}
+
+/// The whole circuit as a small slab on a dark disc with an accent rim, hung in the bottom-left corner. The pivot
+/// turns it with the car; the model never changes
 fn spawn_map(commands: &mut Commands, circuit: &Circuit, cam: Entity, st: &Style, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) {
     let n = circuit.samples.len();
     let (min, max) = circuit.samples.iter().fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |(a, b), s| (a.min(Vec2::new(s.p[0], s.p[2])), b.max(Vec2::new(s.p[0], s.p[2]))));
     let centre = (min + max) / 2.0;
     let floor = circuit.samples.iter().map(|s| s.p[1]).fold(f32::MAX, f32::min);
-    // In model units the circuit spans about 1, so its size on screen is the pivot's scale
     let unit = 1.0 / (max - min).max_element().max(1.0);
     let at = |i: usize, lat: f32| {
         let p = circuit.point(i, lat);
@@ -427,7 +478,6 @@ fn spawn_map(commands: &mut Commands, circuit: &Circuit, cam: Entity, st: &Style
     let side = [0.25, 0.28, 0.34, 1.0];
     let thick = 5.0 * unit;
     for i in 0..n {
-        // Widened so the road reads at this size
         let half = circuit.samples[i].w * 0.5 + 6.0;
         let (l, r) = (at(i, -half), at(i, half));
         let down = Vec3::Y * thick;
@@ -446,30 +496,27 @@ fn spawn_map(commands: &mut Commands, circuit: &Circuit, cam: Entity, st: &Style
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, col)
         .with_inserted_indices(Indices::U32(idx));
-    let unlit = |c: Color, blend: bool| StandardMaterial { base_color: c, unlit: true, fog_enabled: false, cull_mode: None, alpha_mode: if blend { AlphaMode::Mask(0.3) } else { AlphaMode::Opaque }, ..default() };
+    // Opaque only: blended things miss the motion-vector pass and motion blur would smear them with the road
+    let unlit = |c: Color| StandardMaterial { base_color: c, unlit: true, fog_enabled: false, cull_mode: None, ..default() };
     let quiet = || (NotShadowCaster, NotShadowReceiver);
     let pivot = commands.spawn((HudRoot, MapPivot, Transform::default(), Visibility::Hidden, ChildOf(cam))).id();
     let model = commands.spawn((MapModel, Transform::default(), Visibility::Inherited, ChildOf(pivot))).id();
-    commands.spawn((Mesh3d(meshes.add(slab)), MeshMaterial3d(materials.add(unlit(Color::WHITE, false))), quiet(), ChildOf(model)));
-    // The start line
+    commands.spawn((Mesh3d(meshes.add(slab)), MeshMaterial3d(materials.add(unlit(Color::WHITE))), quiet(), ChildOf(model)));
     let p0 = at(0, 0.0);
     let f0 = circuit.forward(0);
     commands.spawn((
         Mesh3d(meshes.add(Cuboid::new((circuit.samples[0].w + 14.0) * unit, 0.004, 0.012))),
-        MeshMaterial3d(materials.add(unlit(st.accent(), false))),
+        MeshMaterial3d(materials.add(unlit(st.accent()))),
         Transform::from_translation(p0 + Vec3::Y * 0.002).with_rotation(Quat::from_rotation_y(f0.x.atan2(f0.z))),
         quiet(),
         ChildOf(model),
     ));
-    // The base: a dark disc with an accent rim, under the model
-    commands.spawn((Mesh3d(meshes.add(Cylinder::new(0.62, 0.01))), MeshMaterial3d(materials.add(unlit(Color::srgba(0.02, 0.024, 0.03, 1.0), true))), Transform::from_xyz(0.0, -0.02, 0.0), quiet(), ChildOf(pivot)));
-    commands.spawn((Mesh3d(meshes.add(Torus::new(0.615, 0.63))), MeshMaterial3d(materials.add(unlit(st.accent(), true))), Transform::from_xyz(0.0, -0.015, 0.0), quiet(), ChildOf(pivot)));
-    // The car
-    commands.spawn((MapDot, Mesh3d(meshes.add(Sphere::new(0.035))), MeshMaterial3d(materials.add(unlit(st.accent(), false))), Transform::default(), quiet(), ChildOf(model)));
+    commands.spawn((Mesh3d(meshes.add(Cylinder::new(0.62, 0.01))), MeshMaterial3d(materials.add(unlit(Color::srgb(0.02, 0.024, 0.03)))), Transform::from_xyz(0.0, -0.02, 0.0), quiet(), ChildOf(pivot)));
+    commands.spawn((Mesh3d(meshes.add(Torus::new(0.615, 0.63))), MeshMaterial3d(materials.add(unlit(st.accent()))), Transform::from_xyz(0.0, -0.015, 0.0), quiet(), ChildOf(pivot)));
+    commands.spawn((MapDot, Mesh3d(meshes.add(Sphere::new(0.035))), MeshMaterial3d(materials.add(unlit(CORAL))), Transform::default(), quiet(), ChildOf(model)));
     commands.insert_resource(MapFrame { centre, floor, unit });
 }
 
-/// How world positions map onto the circuit model
 #[derive(Resource)]
 struct MapFrame {
     centre: Vec2,
@@ -477,59 +524,14 @@ struct MapFrame {
     unit: f32,
 }
 
-/// Where a plate's logical-pixel rectangle lies in the camera's frame at `DEPTH`
 fn screen_to_local(win: &Window, fov: f32, x: f32, y: f32) -> Vec3 {
     let h = DEPTH * (fov / 2.0).tan();
     let w = h * win.width() / win.height();
     Vec3::new((x / win.width() * 2.0 - 1.0) * w, (1.0 - y / win.height() * 2.0) * h, -DEPTH)
 }
 
-/// Keep the plates on their corners, at their size, whatever the camera's field of view does; tilted towards the
-/// middle; swaying a touch with the car's G forces; and gliding in at the start
-#[allow(clippy::type_complexity)]
-fn place_plates(
-    windows: Query<&Window, With<PrimaryWindow>>,
-    cam: Query<&Projection, With<MainCamera>>,
-    mut plates: Query<(&Plate, &mut Transform, &mut Visibility)>,
-    mut uis: Query<(&PlateUi, &mut UiTransform, &ComputedNode)>,
-    drive: Res<Drive>,
-    settings: Res<Settings>,
-    time: Res<Time>,
-    born: Res<Born>,
-    mut sway: Local<Vec2>,
-) {
-    let (Ok(win), Ok(Projection::Perspective(p))) = (windows.single(), cam.single()) else { return };
-    let k = 1.0 - (-time.delta_secs() * 6.0).exp();
-    let g = Vec2::new(drive.frame.lat_g, drive.frame.long_g).clamp(Vec2::splat(-3.0), Vec2::splat(3.0));
-    let prev = *sway;
-    *sway = prev + (g - prev) * k;
-    let s = if settings.hud_motion { *sway } else { Vec2::ZERO };
-    let t = time.elapsed_secs() - born.0;
-    for (pl, mut tr, mut vis) in &mut plates {
-        // The corner it hangs from, and its centre in logical px
-        let cx = if pl.right { win.width() - pl.margin.x - pl.size.x / 2.0 } else { pl.margin.x + pl.size.x / 2.0 };
-        let cy = win.height() - pl.margin.y - pl.size.y / 2.0;
-        let centre = screen_to_local(win, p.fov, cx, cy);
-        let a = screen_to_local(win, p.fov, 0.0, 0.0);
-        let b = screen_to_local(win, p.fov, pl.size.x, pl.size.y);
-        // The plate turns about its own centre; a tilt makes its outer edge come nearer, so pull it in a little
-        let size = Vec2::new((b.x - a.x).abs(), (b.y - a.y).abs()) * 0.94;
-        *tr = Transform::from_translation(centre).with_rotation(Quat::from_euler(EulerRot::YXZ, pl.yaw, pl.pitch, 0.0)).with_scale(size.extend(1.0));
-        *vis = Visibility::Inherited;
-    }
-    // Inside the plates: the content glides in from the outer edge, then leans with the G forces, as if the
-    // panel were sprung
-    for (ui, mut tr, node) in &mut uis {
-        let w = node.size().x;
-        let enter = if settings.hud_motion { 1.0 - ease_out((t - ui.delay) / 0.7) } else { 0.0 };
-        let side = if ui.right { 1.0 } else { -1.0 };
-        tr.translation = Val2::px(side * enter * w - s.x * 4.0 * SUPER, s.y * 3.0 * SUPER);
-        tr.rotation = Rot2::radians(-s.x * 0.01);
-    }
-}
-
 /// Hang the circuit model in its corner, tilted to be seen from above, turned so the car drives up the screen
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn place_map(
     windows: Query<&Window, With<PrimaryWindow>>,
     cam: Query<&Projection, With<MainCamera>>,
@@ -548,71 +550,88 @@ fn place_map(
     let size = 150.0 * k;
     let t = time.elapsed_secs() - born.0;
     let grow = if settings.hud_motion { ease_out((t - 0.4) / 0.7) } else { 1.0 };
-    let (cx, cy) = (34.0 * k + size / 2.0, win.height() - 30.0 * k - size / 2.0);
-    let c = screen_to_local(win, p.fov, cx, cy);
+    let c = screen_to_local(win, p.fov, 34.0 * k + size / 2.0, win.height() - 30.0 * k - size / 2.0);
     let a = screen_to_local(win, p.fov, 0.0, 0.0);
     let b = screen_to_local(win, p.fov, size, 0.0);
     let span = (b.x - a.x).abs();
-    // Seen from above at an angle (3D), or straight down (flat)
     let tilt = if settings.hud_map == 2 { 1.45 } else { 0.95 };
     let fwd = (car.rotation * Vec3::Z).with_y(0.0).normalize_or(Vec3::Z);
     let heading = fwd.x.atan2(fwd.z);
-    // The model's +Z is the world's +Z: turn it so the car's heading points away from the eye (up the screen)
     *pt = Transform::from_translation(c).with_rotation(Quat::from_rotation_x(tilt)).with_scale(Vec3::splat(span * 0.82 * grow.max(0.001)));
-    // Turn the model about the vertical so the car's forward points up the screen (-Z in the pivot's frame)
     if let Ok(mut m) = model.single_mut() {
         m.rotation = Quat::from_rotation_y(PI - heading);
     }
     if let Ok(mut d) = dot.single_mut() {
-        let pulse = 1.0;
         d.translation = Vec3::new(car.position.x - f.centre.x, (car.position.y - f.floor) * 3.0 + 9.0, car.position.z - f.centre.y) * f.unit;
-        d.scale = Vec3::splat(pulse);
     }
     *vis = Visibility::Inherited;
 }
 
-fn update_cluster(
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn update_dial(
     drive: Res<Drive>,
     settings: Res<Settings>,
     time: Res<Time>,
-    mut segs: Query<(&ArcSeg, &mut BackgroundColor)>,
-    mut readouts: Query<(&Readout, &mut Text, Option<&mut UiTransform>)>,
-    mut ers: Query<&mut Node, With<ErsFill>>,
+    mut odo: ResMut<Odometer>,
+    mut segs: Query<(&ArcSeg, &mut BackgroundColor), (Without<BarFill>, Without<TyreDot>)>,
+    mut readouts: Query<(&Readout, Option<&mut Text>, Option<&Children>, Option<&mut UiTransform>), Without<Lamp>>,
+    mut texts: Query<&mut Text, (Without<Readout>, Without<Lamp>)>,
+    mut lamps: Query<(&Lamp, &mut TextColor)>,
+    mut bar: Query<&mut Node, With<BarFill>>,
+    mut dots: Query<(&TyreDot, &mut BackgroundColor), (Without<ArcSeg>, Without<BarFill>)>,
     mut smooth: Local<(f32, f32, f32)>,
     mut gear: Local<(i32, f32)>,
 ) {
     let f = &drive.frame;
+    let dt = time.delta_secs();
     let now = time.elapsed_secs();
-    let accent = Style::of(&settings).accent();
+    let acc = Style::of(&settings).accent();
+    odo.0 += f.speed_ms * dt;
     let lim = f.limiter_rpm.max(1.0);
-    // Light smoothing so the arcs sweep instead of flickering
-    let k = 1.0 - (-time.delta_secs() * 18.0).exp();
+    let k = 1.0 - (-dt * 18.0).exp();
     smooth.0 += (f.rpm - smooth.0) * k;
     smooth.1 += (f.throttle - smooth.1) * k;
     smooth.2 += (f.brake - smooth.2) * k;
     let fill = (smooth.0 / lim).clamp(0.0, 1.0);
-    let flash = f.rpm > lim * 0.975 && (now * 16.0).sin() > 0.0;
+    let at_limit = f.rpm > lim * 0.975;
+    let blink = (now * 16.0).sin() > 0.0;
     for (s, mut bg) in &mut segs {
-        bg.0 = match *s {
-            // White through the range, the accent near the top, coral at the very top; all coral at the limiter
-            ArcSeg::Rev(p) if flash => CORAL.with_alpha(if p <= fill { 1.0 } else { 0.35 }),
-            ArcSeg::Rev(p) if p <= fill => if p < 0.72 { Color::WHITE } else if p < 0.9 { accent } else { CORAL },
-            ArcSeg::Rev(p) if p >= 0.9 => CORAL.with_alpha(0.25),
-            ArcSeg::Throttle(p) if p <= smooth.1 => MINT,
+        let want = match *s {
+            ArcSeg::Fixed => GREY,
+            ArcSeg::Rev(p) if at_limit && blink => {
+                if p <= fill {
+                    CORAL
+                } else {
+                    GREY
+                }
+            }
+            ArcSeg::Rev(p) if p <= fill => {
+                if p < 0.85 {
+                    Color::WHITE
+                } else {
+                    CORAL
+                }
+            }
+            ArcSeg::Rev(p) if p >= 0.85 => CORAL.with_alpha(0.35),
+            ArcSeg::Throttle(p) if p <= smooth.1 => acc,
             ArcSeg::Brake(p) if p <= smooth.2 => CORAL,
-            _ => DIM,
+            _ => GREY,
         };
+        if bg.0 != want {
+            bg.0 = want;
+        }
     }
     if f.gear != gear.0 {
         *gear = (f.gear, now);
     }
-    for (r, mut t, tr) in &mut readouts {
+    let tyre_left = (0..4).map(|i| 100.0 - f.tyre_wear_pct[i]).fold(100.0f32, f32::min);
+    let has_ers = settings.car == "lc26" || f.ers_pct < 99.5;
+    for (r, t, kids, tr) in &mut readouts {
         let s: String = match r {
             Readout::Gear => {
-                // A pop on every shift
                 if let Some(mut tr) = tr {
                     let a = if settings.hud_motion { 1.0 - ease_out((now - gear.1) / 0.26) } else { 0.0 };
-                    tr.scale = Vec2::splat(1.0 + 0.2 * a);
+                    tr.scale = Vec2::splat(1.0 + 0.18 * a);
                 }
                 match f.gear {
                     -1 => "R".into(),
@@ -623,67 +642,160 @@ fn update_cluster(
             Readout::Speed => format!("{:.0}", f.speed_ms * if settings.kmh { 3.6 } else { 2.236_94 }),
             Readout::Unit => (if settings.kmh { "km/h" } else { "mph" }).into(),
             Readout::Rpm => format!("{:.0}", (f.rpm / 50.0).round() * 50.0),
+            Readout::Odo => format!("{:.1} km", odo.0 / 1000.0),
+            Readout::BarLabel => (if has_ers { "ERS" } else { "Pneus" }).into(),
         };
-        // Only touch the text when it changes: a new string lays out the glyphs again
-        if t.0 != s {
-            t.0 = s;
+        if let Some(mut t) = t {
+            set(&mut t, s);
+        } else if let Some(kids) = kids {
+            // A tag: its text is its child
+            for c in kids.iter() {
+                if let Ok(mut t) = texts.get_mut(c) {
+                    set(&mut t, s.clone());
+                }
+            }
         }
     }
-    for mut n in &mut ers {
-        n.width = Val::Percent(f.ers_pct.clamp(0.0, 100.0));
+    for (l, mut c) in &mut lamps {
+        let on = match l {
+            Lamp::Straight => f.x_mode,
+            Lamp::Auto => f.auto_gearbox,
+            Lamp::Limiter => at_limit && blink,
+        };
+        c.0 = if !on {
+            FAINT
+        } else if matches!(l, Lamp::Limiter) {
+            CORAL
+        } else {
+            acc
+        };
     }
-}
-
-/// Cold blue → working mint → hot amber → overheated coral
-fn temp_colour(t: f32) -> Color {
-    let stops = [(40.0, Color::srgb(0.35, 0.6, 1.0)), (70.0, Color::srgb(0.3, 0.85, 0.95)), (85.0, MINT), (105.0, MINT), (118.0, AMBER), (130.0, CORAL)];
-    let mut c = stops[0].1;
-    for w in stops.windows(2) {
-        if t >= w[0].0 {
-            c = mix(w[0].1, w[1].1, (t - w[0].0) / (w[1].0 - w[0].0));
-        }
+    for mut n in &mut bar {
+        n.width = Val::Percent(if has_ers { f.ers_pct } else { tyre_left }.clamp(0.0, 100.0));
     }
-    c
+    for (d, mut bg) in &mut dots {
+        let t = f.tyre_temp_c[d.0];
+        bg.0 = if t < 70.0 {
+            Color::srgb(0.35, 0.6, 1.0)
+        } else if t < 105.0 {
+            MINT
+        } else if t < 118.0 {
+            Color::srgb(1.0, 0.74, 0.25)
+        } else {
+            CORAL
+        };
+    }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn update_tyres(
+fn update_tower(
     drive: Res<Drive>,
-    car: Res<CarState>,
-    time: Res<Time>,
-    settings: Res<Settings>,
-    mut tiles: Query<(&TyreTile, &mut BackgroundColor, &mut BorderColor)>,
-    mut temps: Query<(&TyreTemp, &mut Text)>,
-    mut wear: Query<(&TyreWear, &mut Node), Without<GDot>>,
-    mut dot: Query<&mut Node, (With<GDot>, Without<TyreWear>)>,
-    mut g: Local<Vec2>,
+    timing: Res<Timing>,
+    mut texts: Query<(&TowerText, &mut Text, &mut TextColor)>,
+    mut rows: Query<(&TowerRow, &mut Node), Without<SectorBar>>,
+    mut badges: Query<(&TowerBadge, &mut BackgroundColor), Without<SectorBar>>,
+    mut bars: Query<(&SectorBar, &mut Node, &mut BackgroundColor), (Without<TowerBadge>, Without<TowerRow>)>,
+    mut gaps: Query<(&SectorGap, &mut Text, &mut TextColor), Without<TowerText>>,
 ) {
-    let f = &drive.frame;
-    let blink = if settings.hud_motion { 0.5 + 0.5 * (time.elapsed_secs() * 14.0).sin() } else { 1.0 };
-    for (t, mut bg, mut border) in &mut tiles {
-        bg.0 = temp_colour(f.tyre_temp_c[t.0]);
-        let sliding = car.wheels[t.0].combined_slip > 0.12;
-        *border = BorderColor::all(if sliding { Color::WHITE.with_alpha(blink) } else { Color::NONE });
-    }
-    for (t, mut txt) in &mut temps {
-        let s = format!("{:.0}", f.tyre_temp_c[t.0]);
-        if txt.0 != s {
-            txt.0 = s;
+    // This session's laps, quickest clean ones first, then the rest
+    let mut laps: Vec<(usize, f64, bool)> = timing.laps.iter().enumerate().map(|(i, (t, _, c))| (i + 1, *t, *c)).collect();
+    laps.sort_by(|a, b| (!a.2).cmp(&!b.2).then(a.1.total_cmp(&b.1)));
+    let best = laps.first().filter(|l| l.2).map(|l| l.1);
+    for (r, mut v) in &mut rows {
+        let want = if r.0 < laps.len() { Display::Flex } else { Display::None };
+        if v.display != want {
+            v.display = want;
         }
     }
-    for (w, mut n) in &mut wear {
-        n.width = Val::Percent((100.0 - f.tyre_wear_pct[w.0]).clamp(0.0, 100.0));
+    for (b, mut bg) in &mut badges {
+        if let Some(l) = laps.get(b.0) {
+            bg.0 = if !l.2 {
+                CORAL
+            } else if Some(l.1) == best {
+                PURPLE
+            } else {
+                MINT
+            };
+        }
     }
-    // The dot moves the way the body is thrown: right in a left-hander, forward under braking (3 g at the rim)
-    let k = 1.0 - (-time.delta_secs() * 12.0).exp();
-    let prev = *g;
-    *g = prev + (Vec2::new(f.lat_g, f.long_g) - prev) * k;
-    let half = 42.0 * SUPER;
-    for mut n in &mut dot {
-        let x = (g.x / 3.0).clamp(-1.0, 1.0) * half;
-        let y = (g.y / 3.0).clamp(-1.0, 1.0) * half;
-        n.left = Val::Px(half + x - 5.0 * SUPER);
-        n.top = Val::Px(half + y - 5.0 * SUPER);
+    let elapsed = drive.elapsed;
+    for (t, mut txt, mut col) in &mut texts {
+        let s = match t {
+            TowerText::Title => timing.title(),
+            TowerText::Clock => format!("Volta {}  ·  {:02}:{:02}", timing.laps.len() + 1, (elapsed / 60.0) as u32, (elapsed % 60.0) as u32),
+            TowerText::Row(i, part) => match laps.get(*i) {
+                Some(l) => match part {
+                    0 => format!("{}", i + 1),
+                    1 => format!("Volta {}", l.0),
+                    2 => (if !l.2 {
+                        "inválida"
+                    } else if Some(l.1) == best {
+                        "melhor"
+                    } else {
+                        "ok"
+                    })
+                    .into(),
+                    _ => match best {
+                        Some(b) if *i > 0 && l.2 => format!("+{:.3}", l.1 - b),
+                        _ => crate::fmt_time(Some(l.1)),
+                    },
+                },
+                None => String::new(),
+            },
+            TowerText::LiveTime => crate::fmt_time(timing.lap_time(elapsed)),
+            TowerText::LiveGap => match timing.delta() {
+                Some(g) => {
+                    col.0 = if g < 0.0 { MINT } else { CORAL };
+                    format!("{}{:.2}", if g < 0.0 { "−" } else { "+" }, g.abs())
+                }
+                None => {
+                    let bad = timing.running() && !timing.clean();
+                    col.0 = if bad { CORAL } else { Color::WHITE };
+                    (if bad { "inválida" } else { "" }).into()
+                }
+            },
+        };
+        set(&mut txt, s);
+    }
+    // Sectors: this lap's (done ones, and the one being driven) against the record's
+    let (done, now_s, now_t) = timing.live_sectors(elapsed);
+    let rec = timing.best_sectors();
+    let longest = rec.iter().flatten().chain(done.iter()).cloned().fold(1.0f64, f64::max).max(now_t);
+    for (b, mut n, mut bg) in &mut bars {
+        let v = if b.1 {
+            if b.0 < done.len() {
+                Some(done[b.0])
+            } else if b.0 == now_s && timing.running() {
+                Some(now_t)
+            } else {
+                None
+            }
+        } else {
+            rec.as_ref().and_then(|r| r.get(b.0).copied())
+        };
+        n.width = Val::Percent(v.map(|v| (v / longest * 100.0) as f32).unwrap_or(0.0));
+        if b.1 {
+            let r = rec.as_ref().and_then(|r| r.get(b.0).copied());
+            bg.0 = match (b.0 < done.len(), v, r) {
+                (true, Some(v), Some(r)) if v < r => MINT,
+                (true, Some(_), Some(_)) => CORAL,
+                _ => Color::WHITE,
+            };
+        }
+    }
+    for (g, mut t, mut c) in &mut gaps {
+        let s = match (done.get(g.0), rec.as_ref().and_then(|r| r.get(g.0))) {
+            (Some(v), Some(r)) => {
+                c.0 = if v < r { MINT } else { CORAL };
+                format!("{}{:.3}", if v < r { "−" } else { "+" }, (v - r).abs())
+            }
+            (Some(v), None) => {
+                c.0 = Color::WHITE;
+                format!("{v:.3}")
+            }
+            _ => String::new(),
+        };
+        set(&mut t, s);
     }
 }
 
@@ -711,7 +823,6 @@ fn update_radar(
         .collect();
     let near = local.iter().any(|(l, _)| l.with_y(0.0).length() < RADAR_RANGE);
     for (mut r, mut v, mut tr, mut bg) in &mut radar {
-        // Grows in when a car comes near, shrinks away when the last one has gone
         let target = if near { 1.0 } else { 0.0 };
         r.0 = if st.motion { r.0 + (target - r.0) * (1.0 - (-time.delta_secs() * 10.0).exp()) } else { target };
         let shown = r.0 > 0.02;
@@ -727,7 +838,7 @@ fn update_radar(
                 start: sweep,
                 ..ConicGradient::new(UiPosition::CENTER, vec![AngularColorStop::new(acc.with_alpha(0.0), 0.0), AngularColorStop::new(acc.with_alpha(0.0), 1.4 * PI), AngularColorStop::new(acc.with_alpha(0.4), 2.0 * PI)])
             }),
-            glass_gradient(st.opacity),
+            Gradient::Linear(LinearGradient::to_bottom(vec![ColorStop::auto(st.bg()), ColorStop::auto(st.bg())])),
         ];
     }
     let half = 75.0 * st.scale;
@@ -735,7 +846,6 @@ fn update_radar(
     for (b, mut n, mut t, mut v) in &mut blips {
         match local.get(b.0) {
             Some((l, yaw)) if l.with_y(0.0).length() < RADAR_RANGE => {
-                // The car's +X is its left: draw it on the left
                 n.left = Val::Px(half - l.x * px - 4.5 * st.scale);
                 n.top = Val::Px(half - l.z * px - 10.0 * st.scale);
                 t.rotation = Rot2::radians(-yaw);

@@ -126,12 +126,41 @@ pub struct Timing {
     best: Option<Lap>,
     best_sectors: Vec<Option<f64>>,
     pub last: Option<(f64, bool)>,
+    /// Every lap finished this session: its time, sectors and whether it was clean
+    pub laps: Vec<(f64, Vec<f64>, bool)>,
     /// (text, colour, seconds left)
     banner: Option<(String, Color, f32)>,
     gap: Option<f64>,
 }
 
 impl Timing {
+    /// The running lap's time so far, for the steering wheel's screen
+    pub fn lap_time(&self, elapsed: f64) -> Option<f64> {
+        self.running.then(|| elapsed - self.start)
+    }
+    /// The gap to the record at this point of the lap (negative is ahead)
+    pub fn delta(&self) -> Option<f64> {
+        self.gap.filter(|_| self.running)
+    }
+    pub fn running(&self) -> bool {
+        self.running
+    }
+    pub fn clean(&self) -> bool {
+        self.clean
+    }
+    /// The sectors of the lap in progress, the one being driven and its time so far
+    pub fn live_sectors(&self, elapsed: f64) -> (Vec<f64>, usize, f64) {
+        (self.sectors.clone(), self.sector, elapsed - self.sector_start)
+    }
+    pub fn best_sectors(&self) -> Option<Vec<f64>> {
+        self.best.as_ref().map(|b| b.sectors.clone())
+    }
+    pub fn title(&self) -> String {
+        self.lap_name()
+    }
+    pub fn best_time(&self) -> Option<f64> {
+        self.best.as_ref().map(|b| b.time)
+    }
     pub fn new(mode: Mode, car: &str, track: &str, records: &Records) -> Self {
         let lengths = crate::menu::track_info(track).sectors.clone();
         let total: f32 = lengths.iter().sum();
@@ -212,6 +241,8 @@ pub fn track_lap(drive: Res<Drive>, circuit: Res<Circuit>, mut timing: ResMut<Ti
             sector_banner(&mut timing, s, st);
             let clean = timing.clean;
             timing.last = Some((lap_time, clean));
+            let secs = timing.sectors.clone();
+            timing.laps.push((lap_time, secs, clean));
             let mut trace = std::mem::take(&mut timing.trace);
             trace.resize(TRACE, lap_time);
             let lap = Lap { time: lap_time, sectors: timing.sectors.clone(), trace };
@@ -275,32 +306,8 @@ pub enum Field {
     Banner,
 }
 
+/// The timing itself is drawn by the HUD's tower (hud.rs); this keeps the banner that announces sectors and laps
 pub fn spawn_hud(commands: &mut Commands) {
-    let ink = Color::WHITE;
-    commands
-        .spawn((
-            TimingHud,
-            Node { position_type: PositionType::Absolute, top: Val::Px(24.0), right: Val::Px(24.0), width: Val::Px(250.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(4.0), padding: UiRect::new(Val::Px(14.0), Val::Px(14.0), Val::Px(10.0), Val::Px(12.0)), border: UiRect::all(Val::Px(1.0)), border_radius: BorderRadius::all(Val::Px(16.0)), ..default() },
-            crate::hud::glass(0.62),
-        ))
-        .with_children(|p| {
-            let t = |s: &str, size: f32, c: Color| (Text::new(s), crate::menu::font(size, FontWeight::SEMIBOLD), TextColor(c));
-            p.spawn((Field::Mode, t("", 11.0, Color::srgba(1.0, 1.0, 1.0, 0.55))));
-            p.spawn(Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Baseline, ..default() }).with_children(|r| {
-                r.spawn((Field::Lap, t("", 28.0, ink)));
-                r.spawn((Field::Gap, t("", 16.0, ink)));
-            });
-            p.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(6.0), margin: UiRect::vertical(Val::Px(4.0)), ..default() }).with_children(|r| {
-                for k in 0..3 {
-                    r.spawn((Field::SectorBox(k), Node { flex_grow: 1.0, flex_direction: FlexDirection::Column, padding: UiRect::axes(Val::Px(7.0), Val::Px(4.0)), border_radius: BorderRadius::all(Val::Px(8.0)), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.07)))).with_children(|b| {
-                        b.spawn(t(&format!("S{}", k + 1), 9.0, Color::srgba(1.0, 1.0, 1.0, 0.5)));
-                        b.spawn((Field::Sector(k), t("--.---", 13.0, ink)));
-                    });
-                }
-            });
-            p.spawn((Field::Best, t("", 11.0, Color::srgba(1.0, 1.0, 1.0, 0.85))));
-            p.spawn((Field::Target, t("", 10.0, Color::srgba(1.0, 1.0, 1.0, 0.6))));
-        });
     commands.spawn((
         TimingHud,
         Node { position_type: PositionType::Absolute, top: Val::Percent(22.0), width: Val::Percent(100.0), justify_content: JustifyContent::Center, ..default() },

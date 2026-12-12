@@ -17,6 +17,7 @@ mod engine_audio;
 mod graphics;
 mod haptics;
 mod hud;
+mod wheel_display;
 mod lc_sim;
 mod lc_track;
 mod menu;
@@ -39,7 +40,7 @@ use menu::{AppState, Paused, Settings};
 
 /// The physics process and the lap clock
 #[derive(Resource)]
-struct Drive {
+pub struct Drive {
     sim: LcProcess,
     controls: Controls,
     frame: Frame,
@@ -47,7 +48,7 @@ struct Drive {
     last_lap: Option<f64>,
     best_lap: Option<f64>,
     last_progress: f32,
-    elapsed: f64,
+    pub elapsed: f64,
     autopilot: bool,
     timing: bool,
 }
@@ -126,7 +127,7 @@ pub struct MainCamera;
 struct HudPanel;
 
 #[derive(Component)]
-struct HelpText;
+pub struct HelpText;
 
 #[derive(Component)]
 struct Sun;
@@ -177,6 +178,7 @@ fn main() {
         .insert_state(if shots { AppState::Driving } else { AppState::Menu })
         .add_plugins((menu::plugin, showroom::plugin))
         .add_plugins(hud::HudPlugin)
+        .add_plugins(wheel_display::WheelDisplayPlugin)
         .add_systems(OnEnter(AppState::Driving), (menu::leave_menu, start_session, setup).chain())
         .add_systems(Update, (read_input, step_physics).chain().run_if(driving.clone()).run_if(running))
         .add_systems(Update, (sync_car, suspension_arms, follow_camera, modes::track_lap, modes::update_hud, modes::late_font, shot_run, apply_settings, session_command).chain().after(step_physics).run_if(driving.clone()))
@@ -762,7 +764,7 @@ fn follow_camera(time: Res<Time>, car: Res<CarState>, circuit: Res<Circuit>, mod
     }
 }
 
-fn fmt_time(t: Option<f64>) -> String {
+pub fn fmt_time(t: Option<f64>) -> String {
     match t {
         Some(t) => format!("{}:{:06.3}", (t / 60.0) as u32, t % 60.0),
         None => "-:--.---".into(),
