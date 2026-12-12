@@ -1,0 +1,11 @@
+{
+  "car": "Ferrari 296 GT3 (real, approx.)",
+  "note": "Public GT3 figures at a typical BoP: ~0-100 3.4 s, ~280 km/h at Monza, ABS braking ~1.8-2.0 g peak, ~1.6 g at 90 km/h and ~2.2 g at 180 km/h steady (GT3 MoTeC data, onboard telemetry). Approximate.",
+  "t100": 3.4,
+  "t200": 9.0,
+  "vmaxKmh": 285,
+  "brake200m": 105,
+  "brake300m": 230,
+  "peakBrakeG": 1.9,
+  "latG": { "90": 1.6, "180": 2.2, "250": 2.5 }
+}

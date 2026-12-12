@@ -8140,8 +8140,8 @@ var Triangle = class _Triangle {
    * @param {Box3} box - The box to intersect.
    * @return {boolean} Whether this triangle intersects with the given box or not.
    */
-  intersectsBox(box2) {
-    return box2.intersectsTriangle(this);
+  intersectsBox(box4) {
+    return box4.intersectsTriangle(this);
   }
   /**
    * Returns the closest point on the triangle to the given point.
@@ -8318,9 +8318,9 @@ var Box3 = class {
    * @param {Box3} box - The box to copy.
    * @return {Box3} A reference to this bounding box.
    */
-  copy(box2) {
-    this.min.copy(box2.min);
-    this.max.copy(box2.max);
+  copy(box4) {
+    this.min.copy(box4.min);
+    this.max.copy(box4.max);
     return this;
   }
   /**
@@ -8463,8 +8463,8 @@ var Box3 = class {
    * @param {Box3} box - The bounding box to test.
    * @return {boolean} Whether the bounding box contains the given bounding box or not.
    */
-  containsBox(box2) {
-    return this.min.x <= box2.min.x && box2.max.x <= this.max.x && this.min.y <= box2.min.y && box2.max.y <= this.max.y && this.min.z <= box2.min.z && box2.max.z <= this.max.z;
+  containsBox(box4) {
+    return this.min.x <= box4.min.x && box4.max.x <= this.max.x && this.min.y <= box4.min.y && box4.max.y <= this.max.y && this.min.z <= box4.min.z && box4.max.z <= this.max.z;
   }
   /**
    * Returns a point as a proportion of this box's width, height and depth.
@@ -8486,8 +8486,8 @@ var Box3 = class {
    * @param {Box3} box - The bounding box to test.
    * @return {boolean} Whether the given bounding box intersects with this bounding box.
    */
-  intersectsBox(box2) {
-    return box2.max.x >= this.min.x && box2.min.x <= this.max.x && box2.max.y >= this.min.y && box2.min.y <= this.max.y && box2.max.z >= this.min.z && box2.min.z <= this.max.z;
+  intersectsBox(box4) {
+    return box4.max.x >= this.min.x && box4.min.x <= this.max.x && box4.max.y >= this.min.y && box4.min.y <= this.max.y && box4.max.z >= this.min.z && box4.min.z <= this.max.z;
   }
   /**
    * Returns `true` if the given bounding sphere intersects with this bounding box.
@@ -8632,9 +8632,9 @@ var Box3 = class {
    * @param {Box3} box - The bounding box to intersect with.
    * @return {Box3} A reference to this bounding box.
    */
-  intersect(box2) {
-    this.min.max(box2.min);
-    this.max.min(box2.max);
+  intersect(box4) {
+    this.min.max(box4.min);
+    this.max.min(box4.max);
     if (this.isEmpty()) this.makeEmpty();
     return this;
   }
@@ -8646,9 +8646,9 @@ var Box3 = class {
    * @param {Box3} box - The bounding box that will be unioned with this instance.
    * @return {Box3} A reference to this bounding box.
    */
-  union(box2) {
-    this.min.min(box2.min);
-    this.max.max(box2.max);
+  union(box4) {
+    this.min.min(box4.min);
+    this.max.max(box4.max);
     return this;
   }
   /**
@@ -8688,8 +8688,8 @@ var Box3 = class {
    * @param {Box3} box - The box to test for equality.
    * @return {boolean} Whether this bounding box is equal with the given one.
    */
-  equals(box2) {
-    return box2.min.equals(this.min) && box2.max.equals(this.max);
+  equals(box4) {
+    return box4.min.equals(this.min) && box4.max.equals(this.max);
   }
   /**
    * Returns a serialized structure of the bounding box.
@@ -9342,8 +9342,8 @@ var Sphere = class {
    * @param {Box3} box - The box to test.
    * @return {boolean} Whether this sphere intersects with the given box or not.
    */
-  intersectsBox(box2) {
-    return box2.intersectsSphere(this);
+  intersectsBox(box4) {
+    return box4.intersectsSphere(this);
   }
   /**
    * Returns `true` if this sphere intersects with the given plane.
@@ -10436,8 +10436,8 @@ var Plane = class {
    * @param {Box3} box - The bounding box to test.
    * @return {boolean} Whether the given bounding box intersects with the plane or not.
    */
-  intersectsBox(box2) {
-    return box2.intersectsPlane(this);
+  intersectsBox(box4) {
+    return box4.intersectsPlane(this);
   }
   /**
    * Returns `true` if the given bounding sphere intersects with the plane.
@@ -11381,33 +11381,33 @@ var Ray = class {
    * @param {Vector3} target - The target vector that is used to store the method's result.
    * @return {?Vector3} The intersection point.
    */
-  intersectBox(box2, target) {
+  intersectBox(box4, target) {
     let tmin, tmax, tymin, tymax, tzmin, tzmax;
     const invdirx = 1 / this.direction.x, invdiry = 1 / this.direction.y, invdirz = 1 / this.direction.z;
     const origin = this.origin;
     if (invdirx >= 0) {
-      tmin = (box2.min.x - origin.x) * invdirx;
-      tmax = (box2.max.x - origin.x) * invdirx;
+      tmin = (box4.min.x - origin.x) * invdirx;
+      tmax = (box4.max.x - origin.x) * invdirx;
     } else {
-      tmin = (box2.max.x - origin.x) * invdirx;
-      tmax = (box2.min.x - origin.x) * invdirx;
+      tmin = (box4.max.x - origin.x) * invdirx;
+      tmax = (box4.min.x - origin.x) * invdirx;
     }
     if (invdiry >= 0) {
-      tymin = (box2.min.y - origin.y) * invdiry;
-      tymax = (box2.max.y - origin.y) * invdiry;
+      tymin = (box4.min.y - origin.y) * invdiry;
+      tymax = (box4.max.y - origin.y) * invdiry;
     } else {
-      tymin = (box2.max.y - origin.y) * invdiry;
-      tymax = (box2.min.y - origin.y) * invdiry;
+      tymin = (box4.max.y - origin.y) * invdiry;
+      tymax = (box4.min.y - origin.y) * invdiry;
     }
     if (tmin > tymax || tymin > tmax) return null;
     if (tymin > tmin || isNaN(tmin)) tmin = tymin;
     if (tymax < tmax || isNaN(tmax)) tmax = tymax;
     if (invdirz >= 0) {
-      tzmin = (box2.min.z - origin.z) * invdirz;
-      tzmax = (box2.max.z - origin.z) * invdirz;
+      tzmin = (box4.min.z - origin.z) * invdirz;
+      tzmax = (box4.max.z - origin.z) * invdirz;
     } else {
-      tzmin = (box2.max.z - origin.z) * invdirz;
-      tzmax = (box2.min.z - origin.z) * invdirz;
+      tzmin = (box4.max.z - origin.z) * invdirz;
+      tzmax = (box4.min.z - origin.z) * invdirz;
     }
     if (tmin > tzmax || tzmin > tmax) return null;
     if (tzmin > tmin || tmin !== tmin) tmin = tzmin;
@@ -11421,8 +11421,8 @@ var Ray = class {
    * @param {Box3} box - The box to intersect.
    * @return {boolean} Whether this ray intersects with the given box or not.
    */
-  intersectsBox(box2) {
-    return this.intersectBox(box2, _vector$7) !== null;
+  intersectsBox(box4) {
+    return this.intersectBox(box4, _vector$7) !== null;
   }
   /**
    * Intersects this ray with the given triangle, returning the intersection
@@ -11442,7 +11442,7 @@ var Ray = class {
     const dy = direction.y;
     const dz = direction.z;
     const aox = a.x - origin.x, aoy = a.y - origin.y, aoz = a.z - origin.z;
-    const box2 = b.x - origin.x, boy = b.y - origin.y, boz = b.z - origin.z;
+    const box4 = b.x - origin.x, boy = b.y - origin.y, boz = b.z - origin.z;
     const cox = c.x - origin.x, coy = c.y - origin.y, coz = c.z - origin.z;
     const adx = Math.abs(dx), ady = Math.abs(dy), adz = Math.abs(dz);
     let dkx, dky, dkz;
@@ -11450,7 +11450,7 @@ var Ray = class {
     if (adx >= ady && adx >= adz) {
       dkz = dx;
       akz = aox;
-      bkz = box2;
+      bkz = box4;
       ckz = cox;
       if (dx >= 0) {
         dkx = dy;
@@ -11482,7 +11482,7 @@ var Ray = class {
         akx = aoz;
         aky = aox;
         bkx = boz;
-        bky = box2;
+        bky = box4;
         ckx = coz;
         cky = cox;
       } else {
@@ -11490,7 +11490,7 @@ var Ray = class {
         dky = dz;
         akx = aox;
         aky = aoz;
-        bkx = box2;
+        bkx = box4;
         bky = boz;
         ckx = cox;
         cky = coz;
@@ -11505,7 +11505,7 @@ var Ray = class {
         dky = dy;
         akx = aox;
         aky = aoy;
-        bkx = box2;
+        bkx = box4;
         bky = boy;
         ckx = cox;
         cky = coy;
@@ -11515,7 +11515,7 @@ var Ray = class {
         akx = aoy;
         aky = aox;
         bkx = boy;
-        bky = box2;
+        bky = box4;
         ckx = coy;
         cky = cox;
       }
@@ -15651,21 +15651,21 @@ var LC26_SLICKS = {
     }
   }
 };
-function deriveLc26RainTyre(base, kind) {
+function deriveLc26RainTyre(base3, kind) {
   const traits = f1RainTraits(kind, 102.5);
   const k = traits.dryGrip;
   const thermalCurve = F1_RAIN_TYRE_PACK[kind].thermalCurve;
   return {
-    ...base,
+    ...base3,
     name: kind === "wet" ? "Full Wet (W)" : "Intermediate (I)",
-    dyRef: base.dyRef * k,
-    dxRef: base.dxRef * k,
-    dyCurve: base.dyCurve?.map(([fz, mu]) => [fz, Number((mu * k).toFixed(4))]),
-    dxCurve: base.dxCurve?.map(([fz, mu]) => [fz, Number((mu * k).toFixed(4))]),
-    frictionLimitAngleDeg: base.frictionLimitAngleDeg * (kind === "wet" ? 1.12 : 1.06),
-    peakSlipRatio: base.peakSlipRatio * (kind === "wet" ? 1.12 : 1.06),
-    relaxationLength: base.relaxationLength * (kind === "wet" ? 1.1 : 1.05),
-    falloffLevel: Math.min(0.92, base.falloffLevel + (kind === "wet" ? 0.06 : 0.04)),
+    dyRef: base3.dyRef * k,
+    dxRef: base3.dxRef * k,
+    dyCurve: base3.dyCurve?.map(([fz, mu]) => [fz, Number((mu * k).toFixed(4))]),
+    dxCurve: base3.dxCurve?.map(([fz, mu]) => [fz, Number((mu * k).toFixed(4))]),
+    frictionLimitAngleDeg: base3.frictionLimitAngleDeg * (kind === "wet" ? 1.12 : 1.06),
+    peakSlipRatio: base3.peakSlipRatio * (kind === "wet" ? 1.12 : 1.06),
+    relaxationLength: base3.relaxationLength * (kind === "wet" ? 1.1 : 1.05),
+    falloffLevel: Math.min(0.92, base3.falloffLevel + (kind === "wet" ? 0.06 : 0.04)),
     thermalCurve,
     wearPerJ: WEAR_PER_J.medium,
     wet: traits
@@ -16002,7 +16002,7 @@ var LC26_BRAKES = {
    */
   migrationAtFullPedal: 0.06
 };
-function computeRollCentreHeight(axle3, tyreRadius) {
+function computeRollCentreHeight(axle3, tyreRadius3) {
   const hp = axle3.hardpoints;
   const avg = (a, b) => [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
   const upperCar = avg(hp[0], hp[1]);
@@ -16012,13 +16012,13 @@ function computeRollCentreHeight(axle3, tyreRadius) {
   const su = (upperCar[1] - upperTyre[1]) / (upperCar[0] - upperTyre[0]);
   const sl = (lowerCar[1] - lowerTyre[1]) / (lowerCar[0] - lowerTyre[0]);
   if (Math.abs(su - sl) < 1e-6) {
-    return Math.max(0, tyreRadius + lowerTyre[1] + sl * (axle3.track * 0.5 - lowerTyre[0]));
+    return Math.max(0, tyreRadius3 + lowerTyre[1] + sl * (axle3.track * 0.5 - lowerTyre[0]));
   }
   const icU = (lowerTyre[1] - sl * lowerTyre[0] - upperTyre[1] + su * upperTyre[0]) / (su - sl);
   const icV = upperTyre[1] + su * (icU - upperTyre[0]);
-  const slope = (icV + tyreRadius) / icU;
-  const v = -tyreRadius + slope * (axle3.track * 0.5);
-  return Math.max(0, v + tyreRadius);
+  const slope = (icV + tyreRadius3) / icU;
+  const v = -tyreRadius3 + slope * (axle3.track * 0.5);
+  return Math.max(0, v + tyreRadius3);
 }
 
 // src/lib/sim/lc26-aero.ts
@@ -16052,7 +16052,7 @@ function wingAngleDeg(spec, preset, xModeBlend, trim = NO_TRIM) {
 function estimateAeroCoefficients(preset, airDensity, heaveM, pitchRad, xModeBlend = 0, wings = createWingRuntimes(), trim = NO_TRIM) {
   let down = 0;
   let drag = 0;
-  let front = 0;
+  let front2 = 0;
   const L = LC26_CHASSIS.wheelbase;
   const b = L * LC26_CHASSIS.frontWeightFraction;
   for (const w of wings) {
@@ -16064,10 +16064,10 @@ function estimateAeroCoefficients(preset, airDensity, heaveM, pitchRad, xModeBle
     const fd = w.area * w.aoaCl.evaluate(angle) * s.clGain * ghCl;
     down += fd;
     drag += w.area * w.aoaCd.evaluate(angle) * s.cdGain * ghCd;
-    front += fd * Math.min(1.5, Math.max(-0.5, (s.position[2] + b) / L));
+    front2 += fd * Math.min(1.5, Math.max(-0.5, (s.position[2] + b) / L));
   }
   const q = 0.5 * airDensity;
-  return { downforceCoef: q * down, dragCoef: q * drag, frontShare: down !== 0 ? front / down : 0.5 };
+  return { downforceCoef: q * down, dragCoef: q * drag, frontShare: down !== 0 ? front2 / down : 0.5 };
 }
 
 // src/lib/sim/speed-profile.ts
@@ -16320,13 +16320,13 @@ function isTrackSurfaceKind(v) {
 function resolveSurfaceTable(overrides) {
   const out = {};
   for (const kind of Object.keys(DEFAULT_SURFACE_TABLE)) {
-    const base = DEFAULT_SURFACE_TABLE[kind];
+    const base3 = DEFAULT_SURFACE_TABLE[kind];
     const o = overrides?.[kind];
-    const props = { ...base };
+    const props = { ...base3 };
     if (o) {
-      for (const key of Object.keys(base)) {
+      for (const key of Object.keys(base3)) {
         const v = o[key];
-        if (typeof v === typeof base[key]) props[key] = v;
+        if (typeof v === typeof base3[key]) props[key] = v;
       }
     }
     out[kind] = props;
@@ -17024,12 +17024,12 @@ function buildGlbGeometry(path2) {
     const comps = acc.type === "VEC3" ? 3 : acc.type === "VEC2" ? 2 : 1;
     const comp = COMPONENTS[acc.componentType];
     const stride = view.byteStride ?? comps * comp.size;
-    const base = (view.byteOffset ?? 0) + (acc.byteOffset ?? 0);
+    const base3 = (view.byteOffset ?? 0) + (acc.byteOffset ?? 0);
     const out = asFloat ? new Float32Array(acc.count * comps) : new Uint32Array(acc.count * comps);
     const norm = acc.normalized ? comp.norm : 1;
     for (let i = 0; i < acc.count; i++) {
       for (let c = 0; c < comps; c++) {
-        const v = comp.read(bin, base + i * stride + c * comp.size);
+        const v = comp.read(bin, base3 + i * stride + c * comp.size);
         out[i * comps + c] = norm === 1 ? v : Math.max(v / norm, -1);
       }
     }
@@ -17075,7 +17075,7 @@ var path = __toESM(require("node:path"));
 
 // src/types/f1.ts
 var pressureAt = (p, isFront, isLeft) => isFront ? isLeft ? p.fl : p.fr : isLeft ? p.rl : p.rr;
-var axlePressures = (front, rear) => ({ fl: front, fr: front, rl: rear, rr: rear });
+var axlePressures = (front2, rear) => ({ fl: front2, fr: front2, rl: rear, rr: rear });
 var VEHICLE_MODEL_ID_SET = {
   lc26: true,
   "f12026-car": true,
@@ -17689,9 +17689,9 @@ function batteryFrom(status) {
 }
 function parseInputReport(reportId, data) {
   const n = data.byteLength;
-  let base;
-  if (reportId === DS_USB_INPUT_REPORT_ID && n >= 55) base = 0;
-  else if (reportId === DS_BT_INPUT_REPORT_ID && n >= 56) base = 1;
+  let base3;
+  if (reportId === DS_USB_INPUT_REPORT_ID && n >= 55) base3 = 0;
+  else if (reportId === DS_BT_INPUT_REPORT_ID && n >= 56) base3 = 1;
   else if (reportId === DS_USB_INPUT_REPORT_ID && n >= 9) {
     const l22 = data.getUint8(7) / 255;
     const r22 = data.getUint8(8) / 255;
@@ -17704,7 +17704,7 @@ function parseInputReport(reportId, data) {
       full: false
     };
   } else return null;
-  const u8 = (o) => data.getUint8(base + o);
+  const u8 = (o) => data.getUint8(base3 + o);
   const l2 = u8(4) / 255;
   const r2 = u8(5) / 255;
   return {
@@ -18043,9 +18043,9 @@ var DualSenseHid = class {
       }
       return;
     }
-    const base = this.test && t < this.test.untilMs ? { ...this.desired, ...this.test.output } : this.desired;
-    const motors = base.rumble !== null && (base.rumble.low > 0 || base.rumble.high > 0);
-    const out = motors ? base : { ...base, rumble: this.sentRumble ? { low: 0, high: 0 } : null };
+    const base3 = this.test && t < this.test.untilMs ? { ...this.desired, ...this.test.output } : this.desired;
+    const motors = base3.rumble !== null && (base3.rumble.low > 0 || base3.rumble.high > 0);
+    const out = motors ? base3 : { ...base3, rumble: this.sentRumble ? { low: 0, high: 0 } : null };
     const block = buildCommonBlock(out, { vibrationV2: this.vibrationV2, lightbarSetup: this.lightbarSetupPending });
     if (!force && sameBytes(this.sentBlock, block) && t - this.lastWriteMs < KEEPALIVE_MS * 0.9) return;
     const { reportId, data } = buildOutputReport(block, this.transport, this.seq, this.reportLength);
@@ -18649,14 +18649,14 @@ var NO_DAMAGE_EFFECTS = Object.freeze({
 function withDamage(wake, damage) {
   if (!damage || damage.frontDownforceMult === 1 && damage.rearDownforceMult === 1 && damage.dragMult === 1) return wake;
   const w = wake ?? CLEAN_AIR_WAKE_STATE;
-  const front = w.frontDownforceMultiplier * damage.frontDownforceMult;
+  const front2 = w.frontDownforceMultiplier * damage.frontDownforceMult;
   const rear = w.rearDownforceMultiplier * damage.rearDownforceMult;
   return {
     ...w,
     dragMultiplier: w.dragMultiplier * damage.dragMult,
-    frontDownforceMultiplier: front,
+    frontDownforceMultiplier: front2,
     rearDownforceMultiplier: rear,
-    totalDownforceMultiplier: 0.5 * (front + rear)
+    totalDownforceMultiplier: 0.5 * (front2 + rear)
   };
 }
 
@@ -18704,13 +18704,13 @@ function buildCsrGrid(minX, minZ, maxX, maxZ, count, boxOf) {
   const nx = Math.max(1, Math.ceil((maxX - minX) / CELL_SIZE_M));
   const nz = Math.max(1, Math.ceil((maxZ - minZ) / CELL_SIZE_M));
   const cellCount = nx * nz;
-  const box2 = new Float64Array(4);
+  const box4 = new Float64Array(4);
   const forEachCell = (i, fn) => {
-    if (!boxOf(i, box2)) return;
-    const cx0 = gridCell(box2[0], minX, nx);
-    const cx1 = gridCell(box2[2], minX, nx);
-    const cz0 = gridCell(box2[1], minZ, nz);
-    const cz1 = gridCell(box2[3], minZ, nz);
+    if (!boxOf(i, box4)) return;
+    const cx0 = gridCell(box4[0], minX, nx);
+    const cx1 = gridCell(box4[2], minX, nx);
+    const cz0 = gridCell(box4[1], minZ, nz);
+    const cz1 = gridCell(box4[3], minZ, nz);
     for (let cz = cz0; cz <= cz1; cz++) for (let cx = cx0; cx <= cx1; cx++) fn(cz * nx + cx);
   };
   const cellStart = new Uint32Array(cellCount + 1);
@@ -19081,12 +19081,12 @@ function clearOffroadOverRoad(root) {
     minZ = Math.min(minZ, road[i + 2]);
     maxZ = Math.max(maxZ, road[i + 2]);
   }
-  const grid = buildCsrGrid(minX, minZ, maxX, maxZ, road.length / 9, (t, box2) => {
+  const grid = buildCsrGrid(minX, minZ, maxX, maxZ, road.length / 9, (t, box4) => {
     const o = t * 9;
-    box2[0] = Math.min(road[o], road[o + 3], road[o + 6]);
-    box2[1] = Math.min(road[o + 2], road[o + 5], road[o + 8]);
-    box2[2] = Math.max(road[o], road[o + 3], road[o + 6]);
-    box2[3] = Math.max(road[o + 2], road[o + 5], road[o + 8]);
+    box4[0] = Math.min(road[o], road[o + 3], road[o + 6]);
+    box4[1] = Math.min(road[o + 2], road[o + 5], road[o + 8]);
+    box4[2] = Math.max(road[o], road[o + 3], road[o + 6]);
+    box4[3] = Math.max(road[o + 2], road[o + 5], road[o + 8]);
     return true;
   });
   const onRoad = (x, y, z) => {
@@ -19436,13 +19436,13 @@ var TrackColliderQuery = class _TrackColliderQuery {
         }
       }
     }
-    const grid = buildCsrGrid(minX, minZ, maxX, maxZ, this.triangleCount, (t, box2) => {
+    const grid = buildCsrGrid(minX, minZ, maxX, maxZ, this.triangleCount, (t, box4) => {
       if (!keep[t]) return false;
       const o = t * 9;
-      box2[0] = Math.min(tri[o], tri[o + 3], tri[o + 6]);
-      box2[1] = Math.min(tri[o + 2], tri[o + 5], tri[o + 8]);
-      box2[2] = Math.max(tri[o], tri[o + 3], tri[o + 6]);
-      box2[3] = Math.max(tri[o + 2], tri[o + 5], tri[o + 8]);
+      box4[0] = Math.min(tri[o], tri[o + 3], tri[o + 6]);
+      box4[1] = Math.min(tri[o + 2], tri[o + 5], tri[o + 8]);
+      box4[2] = Math.max(tri[o], tri[o + 3], tri[o + 6]);
+      box4[3] = Math.max(tri[o + 2], tri[o + 5], tri[o + 8]);
       return true;
     });
     this.minX = minX;
@@ -19903,12 +19903,12 @@ var TrackWallQuery = class _TrackWallQuery {
       minX = minZ = 0;
       maxX = maxZ = 1;
     }
-    const grid = buildCsrGrid(minX, minZ, maxX, maxZ, this.segmentCount, (i, box2) => {
+    const grid = buildCsrGrid(minX, minZ, maxX, maxZ, this.segmentCount, (i, box4) => {
       const o = i * WALL_SEGMENT_STRIDE;
-      box2[0] = Math.min(segs[o], segs[o + 2]);
-      box2[1] = Math.min(segs[o + 1], segs[o + 3]);
-      box2[2] = Math.max(segs[o], segs[o + 2]);
-      box2[3] = Math.max(segs[o + 1], segs[o + 3]);
+      box4[0] = Math.min(segs[o], segs[o + 2]);
+      box4[1] = Math.min(segs[o + 1], segs[o + 3]);
+      box4[2] = Math.max(segs[o], segs[o + 2]);
+      box4[3] = Math.max(segs[o + 1], segs[o + 3]);
       return true;
     });
     this.minX = minX;
@@ -20359,13 +20359,13 @@ function turboSteadyBoost(turbo, rpm) {
   return Math.min(turbo.maxBoost, turbo.maxBoost * Math.max(0, rpm / turbo.referenceRpm) ** turbo.gamma);
 }
 var DEFAULT_FRICTION_LIMIT_ANGLE_DEG = 7.5;
-function compoundData(config, compound2) {
-  const data = config.tyreCompounds[compound2];
-  if (!data) throw new Error(`${config.screenName} has no ${compound2}`);
+function compoundData(config2, compound2) {
+  const data = config2.tyreCompounds[compound2];
+  if (!data) throw new Error(`${config2.screenName} has no ${compound2}`);
   return data;
 }
-function deriveRainCompound(base, kind, tyre_compound, name, f1Pack = false) {
-  const th = base.thermalData;
+function deriveRainCompound(base3, kind, tyre_compound, name, f1Pack = false) {
+  const th = base3.thermalData;
   const peakC = 0.5 * (th.optimalTempC[0] + th.optimalTempC[1]);
   const traits = f1Pack ? f1RainTraits(kind, peakC) : WET_TYRE_TRAITS[kind];
   const k = traits.dryGrip;
@@ -20391,11 +20391,11 @@ function deriveRainCompound(base, kind, tyre_compound, name, f1Pack = false) {
     const loss = (1 - g) * (1 + 2 * Math.min(1, over / 40));
     return [t + traits.tempShiftC, Number(Math.max(0.5, 1 - loss).toFixed(4))];
   });
-  const model = { ...base.modelData, ...scaleModel(base.modelData) };
-  model.falloff_level = Math.min(0.95, base.modelData.falloff_level + (kind === "wet" ? 0.06 : 0.04));
+  const model = { ...base3.modelData, ...scaleModel(base3.modelData) };
+  model.falloff_level = Math.min(0.95, base3.modelData.falloff_level + (kind === "wet" ? 0.06 : 0.04));
   model.falloff_slope = kind === "wet" ? 1.5 : 1.8;
   return {
-    ...base,
+    ...base3,
     name,
     shortName: kind === "wet" ? "W" : "I",
     tyre_compound,
@@ -20406,8 +20406,8 @@ function deriveRainCompound(base, kind, tyre_compound, name, f1Pack = false) {
       thermalPerformanceCurve,
       optimalTempC: [th.optimalTempC[0] + traits.tempShiftC, th.optimalTempC[1] + traits.tempShiftC]
     },
-    pressureData: { ...base.pressureData, coldRefC: base.pressureData.coldRefC + 0.55 * traits.tempShiftC },
-    rearOverride: base.rearOverride ? { ...base.rearOverride, modelData: scaleModel(base.rearOverride.modelData) } : void 0
+    pressureData: { ...base3.pressureData, coldRefC: base3.pressureData.coldRefC + 0.55 * traits.tempShiftC },
+    rearOverride: base3.rearOverride ? { ...base3.rearOverride, modelData: scaleModel(base3.rearOverride.modelData) } : void 0
   };
 }
 var F12026_DRIVELINE_EFFICIENCY = 0.93;
@@ -20889,7 +20889,7 @@ var F12026_AERO = {
 var F1_FRONT = { width: 0.28, radius: 0.3625, rimRadius: 0.2413, verticalRateScale: 1 };
 var F1_REAR = { width: 0.375, radius: 0.3625, rimRadius: 0.2413, verticalRateScale: 1 };
 var rateCurve = (rate, staticPsi, perPsi) => [staticPsi, 20, 25, 28, 32].map((p) => [p, rate + perPsi * (p - staticPsi)]);
-function f1Compound(tyre_compound, name, shortName, front, rear, thermalCurve, window2) {
+function f1Compound(tyre_compound, name, shortName, front2, rear, thermalCurve, window2) {
   return {
     name,
     shortName,
@@ -20897,10 +20897,10 @@ function f1Compound(tyre_compound, name, shortName, front, rear, thermalCurve, w
     front: F1_FRONT,
     rear: F1_REAR,
     modelData: {
-      Dy0: front.dyRef,
-      Dx0: front.dxRef,
-      dyCurve: front.dy,
-      dxCurve: front.dx,
+      Dy0: front2.dyRef,
+      Dx0: front2.dxRef,
+      dyCurve: front2.dy,
+      dxCurve: front2.dx,
       lsExpY: 0.72,
       lsExpX: 0.756,
       Fz0: 3460,
@@ -21453,10 +21453,10 @@ function applyDrawnSurfaceRules(root, track2, roadMaterials = [], rules = DRAWN_
     const mid = (p, q) => p.map((v, k) => (v + q[k]) / 2);
     const longest = (f) => Math.max(...[0, 1, 2].map((k) => Math.hypot(f[(k + 1) % 3][0] - f[k][0], f[(k + 1) % 3][2] - f[k][2])));
     const areaXZ = (f) => Math.abs((f[1][0] - f[0][0]) * (f[2][2] - f[0][2]) - (f[2][0] - f[0][0]) * (f[1][2] - f[0][2])) / 2;
-    const box2 = new Box3();
-    if (drawn) for (let i = 0; i < drawn.tris.length; i += 3) box2.expandByPoint(new Vector3(drawn.tris[i], drawn.tris[i + 1], drawn.tris[i + 2]));
-    else for (let i = 0; i < strip.length; i += 2) box2.expandByPoint(new Vector3(strip[i], 0, strip[i + 1])).expandByPoint(new Vector3(strip[i], 1e4, strip[i + 1])).expandByPoint(new Vector3(strip[i], -1e4, strip[i + 1]));
-    box2.expandByScalar(UNDER_DRAWN_M);
+    const box4 = new Box3();
+    if (drawn) for (let i = 0; i < drawn.tris.length; i += 3) box4.expandByPoint(new Vector3(drawn.tris[i], drawn.tris[i + 1], drawn.tris[i + 2]));
+    else for (let i = 0; i < strip.length; i += 2) box4.expandByPoint(new Vector3(strip[i], 0, strip[i + 1])).expandByPoint(new Vector3(strip[i], 1e4, strip[i + 1])).expandByPoint(new Vector3(strip[i], -1e4, strip[i + 1]));
+    box4.expandByScalar(UNDER_DRAWN_M);
     const moved = /* @__PURE__ */ new Map();
     const inside = (x, y, z) => (!strip.length || inStrip(x, z)) && underDrawn(x, y, z);
     const vote = (g, last) => {
@@ -21488,7 +21488,7 @@ function applyDrawnSurfaceRules(root, track2, roadMaterials = [], rules = DRAWN_
       const uv = geom.getAttribute("uv");
       const nTri = Math.floor((idx ? idx.count : pos.count) / 3);
       const toLocal = new Matrix4().copy(mesh.matrixWorld).invert();
-      const lbox = box2.clone().applyMatrix4(toLocal);
+      const lbox = box4.clone().applyMatrix4(toLocal);
       const v = new Vector3();
       const W = new Float64Array(pos.count * 3);
       const done3 = new Uint8Array(pos.count);
@@ -22148,7 +22148,7 @@ function gentler(a, b) {
   if (a < 0 && b < 0) return a > b ? a : b;
   return 0;
 }
-function queryContactPatch(ground, x, z, probeY, fwdX, fwdZ, halfLength, halfWidth, tyreRadius, maxSlope, out) {
+function queryContactPatch(ground, x, z, probeY, fwdX, fwdZ, halfLength, halfWidth, tyreRadius3, maxSlope, out) {
   if (ground.smooth || !(halfLength > 0) || !(halfWidth > 0)) return ground.query(x, z, probeY, out);
   const leftX = fwdZ;
   const leftZ = -fwdX;
@@ -22182,8 +22182,8 @@ function queryContactPatch(ground, x, z, probeY, fwdX, fwdZ, halfLength, halfWid
   const dRight = right === right ? right - hC : -dLeft;
   const sAlong0 = gentler(dLead / halfLength, -dTrail / halfLength);
   const sAcross0 = gentler(dLeft / halfWidth, -dRight / halfWidth);
-  const L = Math.min(halfLength, tyreRadius);
-  const cam = tyreRadius - Math.sqrt(tyreRadius * tyreRadius - L * L);
+  const L = Math.min(halfLength, tyreRadius3);
+  const cam = tyreRadius3 - Math.sqrt(tyreRadius3 * tyreRadius3 - L * L);
   const rLead = Math.max(-cam, dLead - sAlong0 * halfLength);
   const rTrail = Math.max(-cam, dTrail + sAlong0 * halfLength);
   const rLeft = Math.max(-cam, dLeft - sAcross0 * halfWidth);
@@ -22852,7 +22852,7 @@ function damperForce(d, v, knee, reboundKnee = knee) {
   return -(d.slow_rebound * Math.min(-v, reboundKnee) + d.fast_rebound * Math.max(0, -v - reboundKnee));
 }
 function fitMagicFormula(falloff) {
-  const at3 = (C2) => Math.sin(C2 * Math.atan(3 * Math.tan(Math.PI / (2 * C2))));
+  const at3 = (C4) => Math.sin(C4 * Math.atan(3 * Math.tan(Math.PI / (2 * C4))));
   let lo = 1.0001;
   let hi = 1.99;
   for (let i = 0; i < 60; i++) {
@@ -22860,10 +22860,10 @@ function fitMagicFormula(falloff) {
     if (at3(mid) > falloff) lo = mid;
     else hi = mid;
   }
-  const C = 0.5 * (lo + hi);
-  return { B: Math.tan(Math.PI / (2 * C)), C };
+  const C3 = 0.5 * (lo + hi);
+  return { B: Math.tan(Math.PI / (2 * C3)), C: C3 };
 }
-function rhTable(map, table, front, rear) {
+function rhTable(map, table, front2, rear) {
   const seg = (axis, x) => {
     const n = axis.length;
     if (x <= axis[0]) return [0, 0, 0];
@@ -22874,7 +22874,7 @@ function rhTable(map, table, front, rear) {
     return [i, i + 1, span > 0 ? (x - axis[i]) / span : 0];
   };
   const [r0, r1, tr] = seg(map.rearRh, rear);
-  const [c0, c1, tc] = seg(map.frontRh, front);
+  const [c0, c1, tc] = seg(map.frontRh, front2);
   const top = table[r0][c0] + (table[r0][c1] - table[r0][c0]) * tc;
   const bot = table[r1][c0] + (table[r1][c1] - table[r1][c0]) * tc;
   return top + (bot - top) * tr;
@@ -22892,7 +22892,7 @@ function createTyreRuntime(compound2, rear = false) {
   } : compound2;
   const model = data.modelData;
   const fz0 = rear && o?.modelData?.Fz0 === void 0 ? model.Fz0 * (data.rear.width / data.front.width) : model.Fz0;
-  const { B: B2, C } = fitMagicFormula(model.falloff_level);
+  const { B: B2, C: C3 } = fitMagicFormula(model.falloff_level);
   const cam = data.camberData;
   const fla = model.friction_limit_angle && model.friction_limit_angle > 0 ? model.friction_limit_angle : DEFAULT_FRICTION_LIMIT_ANGLE_DEG;
   const dyCurve = model.dyCurve ? new Lut(model.dyCurve) : null;
@@ -22905,7 +22905,7 @@ function createTyreRuntime(compound2, rear = false) {
     peakForceY0: (dyCurve ? dyCurve.evaluate(fz0) : model.Dy0) * fz0,
     peakSlipRatio: model.slip_ratio_limit,
     B: B2,
-    C,
+    C: C3,
     useFalloff: model.use_slip_falloff,
     falloffLevel: model.falloff_level,
     falloffSlope: Math.max(0, model.falloff_slope),
@@ -23047,6 +23047,8 @@ var VehiclePhysics = class _VehiclePhysics {
   drivenPairs;
   /** Torque the centre coupling hands the coupled axle (Nm at the axle, + forward: backwards in reverse); 0 without AWD */
   centreCouplingTorqueNm = 0;
+  /** The electric front axle's torque this step (Nm, + drive, − harvest; `CarPhysicsConfig.frontMotor`) */
+  frontMotorTorqueNm = 0;
   /** Locking torque of the coupled axle's differential (Nm); 0 without AWD */
   coupledLockTorqueNm = 0;
   /** Road-wheel angle at full lock (rad); the garage's steering ratio changes it */
@@ -23252,12 +23254,12 @@ var VehiclePhysics = class _VehiclePhysics {
   torque = new Vector3();
   lastInputs = { throttle: 0, brake: 0, steer: 0 };
   constructor(options) {
-    const cfg = options.config ?? F12026_CAR_CONFIG;
-    this.config = cfg;
+    const cfg3 = options.config ?? F12026_CAR_CONFIG;
+    this.config = cfg3;
     this.ground = options.ground;
-    this.compound = options.compound ?? cfg.compoundSlots.soft;
+    this.compound = options.compound ?? cfg3.compoundSlots.soft;
     this.performanceMode = options.performanceMode ?? "RAC";
-    this.airDensity = options.airDensity ?? cfg.aero.airDensity;
+    this.airDensity = options.airDensity ?? cfg3.aero.airDensity;
     this.ambientC = options.ambientC ?? 27;
     this.trackTempC = options.trackTempC ?? 41;
     this.baseTrackTempC = this.trackTempC;
@@ -23267,14 +23269,14 @@ var VehiclePhysics = class _VehiclePhysics {
     this.drsEligibleAtDetection = options.drsEligibleAtDetection;
     this.walls = options.walls;
     this.onEvent = options.onEvent;
-    const ch = cfg.chassis;
+    const ch = cfg3.chassis;
     this.totalMassKg = ch.totalMassKg;
     this.sprungMassKg = ch.totalMassKg - 2 * ch.unsprungMassFront - 2 * ch.unsprungMassRear;
     this.wheelbaseM = ch.wheelbase;
     this.cgToFrontM = ch.wheelbase * (1 - ch.frontWeightFraction);
     this.cgToRearM = ch.wheelbase * ch.frontWeightFraction;
     this.maxSteerRad = ch.maxRoadWheelDeg * DEG2RAD4;
-    const gears = cfg.gearbox.gears;
+    const gears = cfg3.gearbox.gears;
     this.autoShiftSchedule = {
       upshiftRpm: gears.upshift_rpm,
       limiterRpm: gears.redline_rpm,
@@ -23290,29 +23292,29 @@ var VehiclePhysics = class _VehiclePhysics {
     this.steerComplianceRadPerN = (ch.steerComplianceDegPerKN ?? 0) * DEG2RAD4 / 1e3;
     this.powerSteering = ch.powerSteering;
     this.ffbMechanicalTrailM = ch.ffbMechanicalTrailM ?? DEFAULT_FFB_MECHANICAL_TRAIL_M;
-    this.brakeCompound = cfg.brakes.discMaterial ?? "carbon-ceramic";
-    this.brakePadCurve = cfg.brakes.padMuCurve;
-    this.brakeStartTempC = cfg.brakes.discStartTempC ?? 380;
-    this.brakeRearDuctShare = cfg.brakes.rearDuctShare ?? 1;
-    this.drivenWheels = cfg.drivenAxle === "front" ? [0, 1] : [2, 3];
-    this.coupledWheels = cfg.awd ? cfg.drivenAxle === "front" ? [2, 3] : [0, 1] : null;
+    this.brakeCompound = cfg3.brakes.discMaterial ?? "carbon-ceramic";
+    this.brakePadCurve = cfg3.brakes.padMuCurve;
+    this.brakeStartTempC = cfg3.brakes.discStartTempC ?? 380;
+    this.brakeRearDuctShare = cfg3.brakes.rearDuctShare ?? 1;
+    this.drivenWheels = cfg3.drivenAxle === "front" ? [0, 1] : [2, 3];
+    this.coupledWheels = cfg3.awd ? cfg3.drivenAxle === "front" ? [2, 3] : [0, 1] : null;
     this.drivenPairs = this.coupledWheels ? [this.drivenWheels, this.coupledWheels] : [this.drivenWheels];
     this.allDrivenWheels = this.drivenPairs.flat();
     this.dryInertiaBody = new Vector3(ch.inertia.pitch, ch.inertia.yaw, ch.inertia.roll);
     this.inertiaBody = this.dryInertiaBody.clone();
-    this.floorOffsetY = cfg.aero.floorOffsetY;
-    this.staticRakeDeg = Math.asin((cfg.aero.rear_target_height - cfg.aero.front_target_height) / ch.wheelbase) * RAD2DEG4;
+    this.floorOffsetY = cfg3.aero.floorOffsetY;
+    this.staticRakeDeg = Math.asin((cfg3.aero.rear_target_height - cfg3.aero.front_target_height) / ch.wheelbase) * RAD2DEG4;
     const mkAxle = (spec, dampers, name, mass, inertia) => {
       const heaveActive = suspensionSupportsHeave(spec.type);
       if (!heaveActive && spec.heave.rate > 0) console.warn(`IGNORING HEAVE SPRING BECAUSE SUSPENSION ${name} IS NOT DOUBLE WISHBONE`);
       return { spec, dampers, heaveActive, heaveFreeM: spec.heave.gap, unsprungMass: mass, wheelInertia: inertia };
     };
-    const susp = cfg.suspensions;
+    const susp = cfg3.suspensions;
     this.axles = [
       mkAxle(susp.front, susp.dampers_controller.front, "FRONT", ch.unsprungMassFront, ch.wheelInertiaFront),
       mkAxle(susp.rear, susp.dampers_controller.rear, "REAR", ch.unsprungMassRear, ch.wheelInertiaRear)
     ];
-    this.wings = cfg.aero.wings.map((spec) => ({
+    this.wings = cfg3.aero.wings.map((spec) => ({
       spec,
       aoaCl: new Lut(spec.lutAOA_CL),
       aoaCd: new Lut(spec.lutAOA_CD),
@@ -23321,17 +23323,17 @@ var VehiclePhysics = class _VehiclePhysics {
       yawCl: spec.lutYaw_CL_mult ? new Lut(spec.lutYaw_CL_mult) : null,
       yawCd: spec.lutYaw_CD_mult ? new Lut(spec.lutYaw_CD_mult) : null
     }));
-    this.dragAtElements = cfg.aero.wings.some((w) => w.dragY !== void 0);
-    const modes = cfg.performanceModes;
+    this.dragAtElements = cfg3.aero.wings.some((w) => w.dragY !== void 0);
+    const modes = cfg3.performanceModes;
     this.luts = {
-      power: new Lut(cfg.engine.powerCurve),
-      coast: new Lut(cfg.engine.coastCurve),
-      throttle: new Lut(cfg.engine.throttleResponseCurve),
-      mgukDeploy: new Lut(cfg.ers.torqueLut),
-      mgukHarvest: new Lut(cfg.ers.coastLut),
-      deployVsGear: new Lut(cfg.ers.deployVsGear ?? [[0, 1], [1, 1]]),
-      powerCap: cfg.engine.outputPowerCap ? new Lut(cfg.engine.outputPowerCap.curve) : null,
-      powerCapVsSpeed: cfg.engine.outputPowerCap?.vsSpeedKmh ? new Lut(cfg.engine.outputPowerCap.vsSpeedKmh) : null,
+      power: new Lut(cfg3.engine.powerCurve),
+      coast: new Lut(cfg3.engine.coastCurve),
+      throttle: new Lut(cfg3.engine.throttleResponseCurve),
+      mgukDeploy: new Lut(cfg3.ers.torqueLut),
+      mgukHarvest: new Lut(cfg3.ers.coastLut),
+      deployVsGear: new Lut(cfg3.ers.deployVsGear ?? [[0, 1], [1, 1]]),
+      powerCap: cfg3.engine.outputPowerCap ? new Lut(cfg3.engine.outputPowerCap.curve) : null,
+      powerCapVsSpeed: cfg3.engine.outputPowerCap?.vsSpeedKmh ? new Lut(cfg3.engine.outputPowerCap.vsSpeedKmh) : null,
       deployVsSpeed: {
         PSH: new Lut(modes.PSH.deployVsSpeed),
         RAC: new Lut(modes.RAC.deployVsSpeed),
@@ -23340,7 +23342,7 @@ var VehiclePhysics = class _VehiclePhysics {
         CHR: new Lut(modes.CHR.deployVsSpeed)
       }
     };
-    const rh = cfg.aero.rhMap;
+    const rh = cfg3.aero.rhMap;
     this.mapLuts = rh ? {
       rollCl: new Lut(rh.rollCl),
       rollCd: new Lut(rh.rollCd),
@@ -23350,10 +23352,10 @@ var VehiclePhysics = class _VehiclePhysics {
       yawBalance: new Lut(rh.yawBalance)
     } : null;
     this.tyres = this.tyreRuntimes(this.compound);
-    this.liveBrakeMigrationAmount = (cfg.brakes.migration ?? { amount: 0.015, rampStart: 0 }).amount;
-    this.diffEntryLevel = cfg.differential.diffEntryLevel ?? 4;
-    this.diffMidLevel = cfg.differential.diffMidLevel ?? 5;
-    this.diffExitLevel = cfg.differential.diffExitLevel ?? 6;
+    this.liveBrakeMigrationAmount = (cfg3.brakes.migration ?? { amount: 0.015, rampStart: 0 }).amount;
+    this.diffEntryLevel = cfg3.differential.diffEntryLevel ?? 4;
+    this.diffMidLevel = cfg3.differential.diffMidLevel ?? 5;
+    this.diffExitLevel = cfg3.differential.diffExitLevel ?? 6;
     this.diffEntryDefault = this.diffEntryLevel;
     this.diffExitDefault = this.diffExitLevel;
     const kinOptions = {
@@ -23449,7 +23451,7 @@ var VehiclePhysics = class _VehiclePhysics {
     const geo = this.tyres[0].data;
     const halfF = tf + 0.5 * geo.front.width;
     const halfR = tr + 0.5 * geo.rear.width;
-    const py2 = cfg.aero.floorOffsetY + 0.2;
+    const py2 = cfg3.aero.floorOffsetY + 0.2;
     this.wallProbePoints = [];
     const plan = options.bodyPlan ?? ch.bodyPlan;
     if (plan?.length) {
@@ -23465,7 +23467,7 @@ var VehiclePhysics = class _VehiclePhysics {
       }
       for (const i of convexHullIndices(pts)) this.wallProbePoints.push(new Vector3(pts[i].x, py2, pts[i].z));
     } else {
-      const wingZ = cfg.aero.wings.map((wg) => wg.positionZ);
+      const wingZ = cfg3.aero.wings.map((wg) => wg.positionZ);
       const noseZ = Math.max(a, ...wingZ) + 0.3;
       const tailZ = Math.min(-b, ...wingZ) - 0.3;
       for (const side of [1, -1]) {
@@ -23486,9 +23488,9 @@ var VehiclePhysics = class _VehiclePhysics {
     if (this.wallOutline.length > _outlineCorners.length / 2) throw new Error(`barrier outline of ${this.wallOutline.length} corners`);
     this.setTyreBlanketState();
     this.computeStaticGeometry();
-    this.engineOmega = cfg.engine.idleRpm * RPM2RADS;
-    this.turbocharged = cfg.engine.turbo !== void 0;
-    this.ersEnergyJ = cfg.ers.ERS_MAX_CHARGE;
+    this.engineOmega = cfg3.engine.idleRpm * RPM2RADS;
+    this.turbocharged = cfg3.engine.turbo !== void 0;
+    this.ersEnergyJ = cfg3.ers.ERS_MAX_CHARGE;
     this.dynamicBrakeBias = this.brakeBias;
     this.telemetry = this.createTelemetry();
   }
@@ -23539,10 +23541,10 @@ var VehiclePhysics = class _VehiclePhysics {
     this.ffbSubframeSamples.length = 0;
     return out;
   }
-  setPerformanceMode(mode2) {
-    if (mode2 === this.performanceMode) return;
-    this.performanceMode = mode2;
-    this.onEvent?.({ type: "CHANGED_PERFORMANCE_MODE", mode: mode2 });
+  setPerformanceMode(mode4) {
+    if (mode4 === this.performanceMode) return;
+    this.performanceMode = mode4;
+    this.onEvent?.({ type: "CHANGED_PERFORMANCE_MODE", mode: mode4 });
   }
   /** Reset the ERS per-lap deploy / harvest allowances (called automatically on a lap wrap) */
   resetLapEnergy() {
@@ -23912,10 +23914,10 @@ var VehiclePhysics = class _VehiclePhysics {
     this.sprungMassKg = this.totalMassKg - 2 * ch.unsprungMassFront - 2 * ch.unsprungMassRear;
     this.inertiaBody.copy(this.dryInertiaBody).multiplyScalar(this.totalMassKg / ch.totalMassKg);
   }
-  staticCornerLoad(front) {
+  staticCornerLoad(front2) {
     const ch = this.config.chassis;
     const tankShiftN = this.fuelKg * G2 * (ch.fuelTank?.z ?? 0) / ch.wheelbase;
-    return 0.5 * (this.totalMassKg * G2 * (front ? ch.frontWeightFraction : 1 - ch.frontWeightFraction) + (front ? tankShiftN : -tankShiftN));
+    return 0.5 * (this.totalMassKg * G2 * (front2 ? ch.frontWeightFraction : 1 - ch.frontWeightFraction) + (front2 ? tankShiftN : -tankShiftN));
   }
   /**
    * Sine of the body's static nose-down pitch that puts the floor (or, with a ride-height map, its pickups, whose
@@ -24383,7 +24385,7 @@ var VehiclePhysics = class _VehiclePhysics {
         const traits = td.wetTraits ?? SLICK_TRAITS;
         const wet = wWaterMm > 0 ? wetGripFactor(traits, wWaterMm, absVx, severity, w.wear) * surfaceWetMultiplier(g.props.wetFriction, wWetness, severity) : 1;
         const wlf = evaluateFlashTempAndWlfGrip(traits, w.surfaceTempC, Math.hypot(vsx, vy), fz, wWetness);
-        const base = thermal * wlf.viscoelasticMult * pressureGrip * degradation * g.grip * this.trackEvolution.gripMultiplier * wet * this.damageGrip[i];
+        const base3 = thermal * wlf.viscoelasticMult * pressureGrip * degradation * g.grip * this.trackEvolution.gripMultiplier * wet * this.damageGrip[i];
         const forceSign = w.tanSlipAngle > 0 ? -1 : 1;
         const gInto = w.camberLeftRad * forceSign;
         const camberGrip = MathUtils.clamp(1 + cam.dcamber0 * gInto + cam.dcamber1 * gInto * gInto, 0.7, 1.1);
@@ -24393,8 +24395,8 @@ var VehiclePhysics = class _VehiclePhysics {
         const dX = tyrePeakMu(tyre2, fz, "x");
         const brakeMod = w.slipRatio < 0 ? 1 + tyre2.brakeDxMod : 1;
         const speedGrip = tyre2.brush ? brushSpeedGrip(tyre2.brush, Math.hypot(vsx, vy)) : 1;
-        const muY = dY * base * camberGrip * speedGrip;
-        const muX = dX * brakeMod * base * camberGripX * speedGrip;
+        const muY = dY * base3 * camberGrip * speedGrip;
+        const muX = dX * brakeMod * base3 * camberGripX * speedGrip;
         w.muY = muY;
         w.muX = muX;
         let tanPeak;
@@ -24403,7 +24405,7 @@ var VehiclePhysics = class _VehiclePhysics {
         let cfk;
         if (tyre2.brush) {
           const bt = tyre2.brush;
-          tanPeak = brushPeakSlipTan(bt, fz, base, w.pressurePsi / td.pressureData.optimalPsi) * (1 + w.grainLevel);
+          tanPeak = brushPeakSlipTan(bt, fz, base3, w.pressurePsi / td.pressureData.optimalPsi) * (1 + w.grainLevel);
           const camberShift = Math.sin(w.camberLeftRad) * cam.camberGain * Math.min(1, absVx / CAMBER_THRUST_FULL_MS);
           const tanEff = Math.tan(Math.atan(w.tanSlipAngle) - camberShift);
           brushForces(bt, w.slipRatio, tanEff, tanPeak, _brush);
@@ -24783,11 +24785,11 @@ var VehiclePhysics = class _VehiclePhysics {
    * clamped to each element's torque capacity).
    */
   solveDrivetrain(h, inp, tyreTorque) {
-    const cfg = this.config;
-    const eng = cfg.engine;
-    const gb = cfg.gearbox;
-    const ers = cfg.ers;
-    const mode2 = cfg.performanceModes[this.performanceMode];
+    const cfg3 = this.config;
+    const eng = cfg3.engine;
+    const gb = cfg3.gearbox;
+    const ers = cfg3.ers;
+    const mode4 = cfg3.performanceModes[this.performanceMode];
     const W = this.wheels;
     const ratio = this.totalRatio();
     const rpm = this.rpm;
@@ -24822,9 +24824,9 @@ var VehiclePhysics = class _VehiclePhysics {
     const sparkShare = shiftCut ? 0 : inp.ignitionCut ?? 1;
     const turbo = eng.turbo;
     const boostShare = turbo && this.turbocharged ? Math.min(1, (1 + this.turboBoost) / (1 + turboSteadyBoost(turbo, rpm) * plate)) : 1;
-    const airShare = eng.airDensitySensitivity ? 1 + eng.airDensitySensitivity * (this.airDensity / cfg.aero.airDensity - 1) : 1;
+    const airShare = eng.airDensitySensitivity ? 1 + eng.airDensitySensitivity * (this.airDensity / cfg3.aero.airDensity - 1) : 1;
     const tCombustion = plate * sparkShare * this.luts.power.evaluate(rpm) * engineMapTorqueScale * airShare * 1e3 / omegaE;
-    let tIce = tCombustion * boostShare - (1 - plate) * this.luts.coast.evaluate(rpm) * mode2.coastTorqueScale * this.engineBrakingScale;
+    let tIce = tCombustion * boostShare - (1 - plate) * this.luts.coast.evaluate(rpm) * mode4.coastTorqueScale * this.engineBrakingScale;
     let turboDeficit = tCombustion * (1 - boostShare);
     if (this.shiftTimer > 0 && tIce > 0 && !downshifting) {
       tIce *= gb.shiftTorqueFraction;
@@ -24833,7 +24835,7 @@ var VehiclePhysics = class _VehiclePhysics {
     if (tIce > 0) tIce *= this.damagePowerMult;
     const axleOmega = this.drivenOmega();
     const wheelSideRpm = Math.abs(axleOmega * ratio) * RADS2RPM;
-    const cl = cfg.clutch;
+    const cl = cfg3.clutch;
     let engage = 0;
     if (this.gear !== 0) {
       let biteRpm = cl.biteRpm;
@@ -24874,21 +24876,21 @@ var VehiclePhysics = class _VehiclePhysics {
     const coupled = engage > 0.9 && this.gear > 0;
     if (coupled) {
       if (everyGear && inp.throttle < ers.liftThrottle) {
-        liftW = ers.topGearLiftHarvestW * mode2.liftHarvestScale * (1 - inp.throttle / ers.liftThrottle);
+        liftW = ers.topGearLiftHarvestW * mode4.liftHarvestScale * (1 - inp.throttle / ers.liftThrottle);
       }
       if (inp.brake > 0.05) {
-        pK = -ers.maxHarvestW * mode2.brakeHarvestScale * Math.min(1, inp.brake * 3);
+        pK = -ers.maxHarvestW * mode4.brakeHarvestScale * Math.min(1, inp.brake * 3);
       } else if (liftW > 0) {
         pK = -liftW;
       } else if (!everyGear && topGear && inp.throttle < ers.liftThrottle) {
-        pK = -ers.topGearLiftHarvestW * mode2.liftHarvestScale;
-      } else if (topGear && inp.throttle > 0.95 && mode2.topGearClipHarvestW > 0) {
-        pK = -mode2.topGearClipHarvestW;
-      } else if (inp.throttle > 0.05 && inp.throttle < 0.9 && mode2.partThrottleHarvestW > 0) {
-        pK = -mode2.partThrottleHarvestW;
-      } else if (inp.throttle > 0.05 && soc > mode2.socFloor && this.lapDeployJ < ers.deployPerLapJ + this.extraDeployJ) {
-        deployAllowed = mode2.deployFraction > 0;
-        pK = ers.ERS_MAX_DEPLOY * mode2.deployFraction * this.luts.deployVsSpeed[this.performanceMode].evaluate(speedKmh) * this.luts.deployVsGear.evaluate(this.gear) * inp.throttle;
+        pK = -ers.topGearLiftHarvestW * mode4.liftHarvestScale;
+      } else if (topGear && inp.throttle > 0.95 && mode4.topGearClipHarvestW > 0) {
+        pK = -mode4.topGearClipHarvestW;
+      } else if (inp.throttle > 0.05 && inp.throttle < 0.9 && mode4.partThrottleHarvestW > 0) {
+        pK = -mode4.partThrottleHarvestW;
+      } else if (inp.throttle > 0.05 && soc > mode4.socFloor && this.lapDeployJ < ers.deployPerLapJ + this.extraDeployJ) {
+        deployAllowed = mode4.deployFraction > 0;
+        pK = ers.ERS_MAX_DEPLOY * mode4.deployFraction * this.luts.deployVsSpeed[this.performanceMode].evaluate(speedKmh) * this.luts.deployVsGear.evaluate(this.gear) * inp.throttle;
       }
       if (pK < 0 && this.wetness > 0) {
         const wetClip = Math.max(
@@ -24900,7 +24902,7 @@ var VehiclePhysics = class _VehiclePhysics {
       }
       if (pK < 0 && (soc >= 1 || this.lapHarvestJ >= ers.harvestPerLapJ)) pK = liftW = 0;
     }
-    const br = cfg.brakes;
+    const br = cfg3.brakes;
     const mig = br.migration ?? { amount: 0.015, rampStart: 0 };
     const migAmount = this.liveBrakeMigrationAmount;
     this.dynamicBrakeBias = br.brakeByWire !== false || migAmount > 0 ? computeDynamicBrakeMigration(this.brakeBias, inp.brake, migAmount, mig.rampStart) : this.brakeBias;
@@ -24934,6 +24936,20 @@ var VehiclePhysics = class _VehiclePhysics {
       }
     }
     this.mgukTorque = tK;
+    const fm = cfg3.frontMotor;
+    this.frontMotorTorqueNm = 0;
+    if (fm) {
+      const wFront = Math.max(5, 0.5 * (Math.abs(this.wheels[0].omega) + Math.abs(this.wheels[1].omega)));
+      if (speedKmh >= fm.minDeploySpeedKmh && tIce + tK > 0 && omegaE > 1) {
+        const shaftW = (tIce + tK) * omegaE * gb.efficiency;
+        const fade = MathUtils.clamp((speedKmh - fm.minDeploySpeedKmh) / 10, 0, 1);
+        const motorW = Math.min(fm.maxDeployKw * 1e3, fm.deployShare * shaftW) * fade;
+        const tm = Math.min(fm.maxTorqueNm, motorW / wFront);
+        const given = tm * wFront;
+        tIce = Math.max(0, tIce - given / (omegaE * gb.efficiency));
+        this.frontMotorTorqueNm = tm;
+      }
+    }
     const crankBrake = Math.max(0, -tK) + Math.max(0, -tIce);
     const driveBrake = (inp.brake > 0.05 || liftW > 0) && br.brakeByWire !== false ? crankBrake * engage * Math.abs(ratio) * gb.efficiency / 2 : 0;
     const [dl, dr] = this.drivenWheels;
@@ -24950,7 +24966,7 @@ var VehiclePhysics = class _VehiclePhysics {
       const handbrake = !w.isFront && inp.handbrake ? inp.handbrake * (br.handbrakeTorqueNm ?? 0) : 0;
       w.brakeTorqueNm = friction + handbrake + w.fz * rollingResistance * w.rollingRadius;
     }
-    const brakeLock = cfg.differential.brakeLock;
+    const brakeLock = cfg3.differential.brakeLock;
     const cw = this.coupledWheels;
     if (brakeLock) {
       const map = tIce + tK > 0 ? brakeLock.power : brakeLock.coast;
@@ -24978,7 +24994,7 @@ var VehiclePhysics = class _VehiclePhysics {
     const half = 0.5 * ratio;
     let mC = ratio !== 0 ? 1 / (1 / Ie + half * half / Iw[dl] + half * half / Iw[dr]) : 0;
     let mD = 1 / (1 / Iw[dl] + 1 / Iw[dr]);
-    const shaft = cfg.differential.halfshaft;
+    const shaft = cfg3.differential.halfshaft;
     let gammaC = 0;
     let biasC = 0;
     let gammaD = 0;
@@ -24998,7 +25014,7 @@ var VehiclePhysics = class _VehiclePhysics {
       biasD = 0.5 * k * -2 * this.shaftTwistHalfDiffRad / denD;
       mD = 1 / (1 / mD + gammaD);
     }
-    const diffCfg = cfg.differential;
+    const diffCfg = cfg3.differential;
     const diff = diffCfg.settings;
     const cot = (deg) => 1 / Math.tan(Math.max(5, deg) * DEG2RAD4);
     const hiSpdKmh = diffCfg.hiSpdSwitchKmh ?? 250;
@@ -25027,7 +25043,7 @@ var VehiclePhysics = class _VehiclePhysics {
     const lockPower = powerCoeff * diff.friction_faces * cot(diff.power_ramp_deg);
     const lockCoast = coastCoeff * diff.friction_faces * cot(diff.coast_ramp_deg);
     let lockTorque = diff.preload;
-    const awd = cfg.awd;
+    const awd = cfg3.awd;
     let accX = 0;
     let accS = 0;
     let mX = 0;
@@ -25054,6 +25070,13 @@ var VehiclePhysics = class _VehiclePhysics {
       lockPowerS = sd.power * sd.friction_faces * cot(sd.power_ramp_deg);
       lockCoastS = sd.coast * sd.friction_faces * cot(sd.coast_ramp_deg);
       lockS = sd.preload;
+    }
+    const tFm = this.frontMotorTorqueNm;
+    if (tFm !== 0) {
+      for (const i of [0, 1]) {
+        const dir = tFm > 0 ? ratio < 0 ? -1 : 1 : -Math.sign(wW[i]);
+        wW[i] += dir * Math.abs(tFm) * 0.5 * h / Iw[i];
+      }
     }
     for (let it = 0; it < SOLVER_ITERATIONS; it++) {
       for (let i = 0; i < 4; i++) {
@@ -25123,6 +25146,10 @@ var VehiclePhysics = class _VehiclePhysics {
       W[i].driveTorqueNm = i === dl || i === dr ? -(accC / h) * half : 0;
       W[i].omega = wW[i];
     }
+    if (tFm !== 0) {
+      W[0].driveTorqueNm += 0.5 * tFm;
+      W[1].driveTorqueNm += 0.5 * tFm;
+    }
     if (awd && cw) {
       const tX = 0.5 * accX / h;
       W[dl].driveTorqueNm -= tX;
@@ -25173,7 +25200,7 @@ var VehiclePhysics = class _VehiclePhysics {
     const yawDeg = Math.abs(vF) > 1 ? Math.abs(Math.atan2(air.dot(_ex), Math.abs(vF))) * RAD2DEG4 : 0;
     this.aeroYawDeg = yawDeg;
     let down = 0;
-    let front = 0;
+    let front2 = 0;
     let drag = aero.drag * wake.dragMultiplier;
     const perElement = this.dragAtElements;
     const bodyY = aero.dragCentreY ?? 0;
@@ -25196,7 +25223,7 @@ var VehiclePhysics = class _VehiclePhysics {
       drag += dragArea;
       if (perElement) dragMoment += dragArea * (s.dragY ?? bodyY);
       down += fd;
-      front += fd * ((s.positionZ + b) / L);
+      front2 += fd * ((s.positionZ + b) / L);
       _f.copy(_ey).multiplyScalar(-fd);
       _p.set(0, this.floorOffsetY, s.positionZ).applyQuaternion(this.quaternion).add(this.position);
       this.addForceAt(_f, _p);
@@ -25207,7 +25234,7 @@ var VehiclePhysics = class _VehiclePhysics {
     ]) {
       const fd = q * cl;
       down += fd;
-      if (z > 0) front += fd;
+      if (z > 0) front2 += fd;
       _f.copy(_ey).multiplyScalar(-fd);
       _p.set(0, this.floorOffsetY, z).applyQuaternion(this.quaternion).add(this.position);
       this.addForceAt(_f, _p);
@@ -25219,7 +25246,7 @@ var VehiclePhysics = class _VehiclePhysics {
       else this.addDragAtCentre(air, dragN / speed);
     }
     this.aeroDownN = down;
-    this.aeroFrontN = front;
+    this.aeroFrontN = front2;
     this.aeroDragN = dragN;
   }
   /**
@@ -25262,7 +25289,7 @@ var VehiclePhysics = class _VehiclePhysics {
     const dFlaps = Math.abs(act.dClAFront) + Math.abs(act.dClARear);
     const dCdA = rearOnly && dFlaps > 0 ? act.dCdA * Math.abs(act.dClARear) / dFlaps : act.dCdA;
     const clA = map.clA * clMult;
-    let front = q * (clA * balance + dClAFront * open);
+    let front2 = q * (clA * balance + dClAFront * open);
     let rear = q * (clA * (1 - balance) + act.dClARear * open);
     let cdA = map.cdA * cdMult + dCdA * open;
     for (const wing2 of this.wings) {
@@ -25270,16 +25297,16 @@ var VehiclePhysics = class _VehiclePhysics {
       const aoa = s.angleDeg + pitchDelta;
       const fd = q * wing2.aoaCl.evaluate(aoa) * s.area;
       const share = MathUtils.clamp((s.positionZ + b) / L, 0, 1);
-      front += fd * share;
+      front2 += fd * share;
       rear += fd * (1 - share);
       cdA += wing2.aoaCd.evaluate(aoa) * s.area;
     }
-    front *= wake.frontDownforceMultiplier;
+    front2 *= wake.frontDownforceMultiplier;
     rear *= wake.rearDownforceMultiplier;
     const speed = air.length();
     const drag = 0.5 * this.airDensity * speed * speed * cdA * wake.dragMultiplier;
     const lag = (tau) => tau > 0 ? Math.min(1, h / tau) : 1;
-    this.mapAeroFrontN += (front - this.mapAeroFrontN) * lag(map.frontDelayS);
+    this.mapAeroFrontN += (front2 - this.mapAeroFrontN) * lag(map.frontDelayS);
     this.mapAeroRearN += (rear - this.mapAeroRearN) * lag(map.rearDelayS);
     this.mapAeroDragN += (drag - this.mapAeroDragN) * lag(map.dragDelayS);
     for (const [fd, z] of [
@@ -26429,10 +26456,10 @@ var F12026CarSim = class _F12026CarSim {
   }
   set aeroPreset(preset) {
     this.aero = preset;
-    const [front, rear] = this.profile.aeroPackagesDeg[preset];
+    const [front2, rear] = this.profile.aeroPackagesDeg[preset];
     const trim = this.wingTrimDeg;
     this.config.aero.wings.forEach((w, i) => {
-      w.angleDeg = this.baseWingDeg[i] + (w.name === "FRONT_WING" ? front + trim.front : w.name === "REAR_WING" ? rear + trim.rear : 0);
+      w.angleDeg = this.baseWingDeg[i] + (w.name === "FRONT_WING" ? front2 + trim.front : w.name === "REAR_WING" ? rear + trim.rear : 0);
     });
   }
   getChassisSetup() {
@@ -26467,7 +26494,7 @@ var F12026CarSim = class _F12026CarSim {
     const click = WING_CLICK_DEG[car];
     this.wingTrimDeg = { front: s.frontWingClicks * click.front, rear: s.rearWingClicks * click.rear };
     this.aeroPreset = this.aero;
-    const base = this.chassisBase;
+    const base3 = this.chassisBase;
     const susp = this.config.suspensions;
     const axle3 = (spec, b, springPct, arbPct, stopRatePct, stopRangeMm) => {
       spec.springs.wheel_rate = b.springRate * pctScale(springPct);
@@ -26475,28 +26502,28 @@ var F12026CarSim = class _F12026CarSim {
       spec.bumpStop.rate = b.bumpStopRate * pctScale(stopRatePct);
       spec.bumpStop.range = Math.max(2e-3, b.bumpStopRange + stopRangeMm / 1e3);
     };
-    axle3(susp.front, base.front, s.springFrontPct, s.arbFrontPct, s.bumpStopRateFrontPct, s.bumpStopRangeFrontMm);
-    axle3(susp.rear, base.rear, s.springRearPct, s.arbRearPct, s.bumpStopRateRearPct, s.bumpStopRangeRearMm);
-    const damp2 = (d, b, front) => {
-      d.slow_bump = b.slow_bump * pctScale(front ? s.bumpFrontPct : s.bumpRearPct);
-      d.fast_bump = b.fast_bump * pctScale(front ? s.fastBumpFrontPct : s.fastBumpRearPct);
-      d.slow_rebound = b.slow_rebound * pctScale(front ? s.reboundFrontPct : s.reboundRearPct);
-      d.fast_rebound = b.fast_rebound * pctScale(front ? s.fastReboundFrontPct : s.fastReboundRearPct);
+    axle3(susp.front, base3.front, s.springFrontPct, s.arbFrontPct, s.bumpStopRateFrontPct, s.bumpStopRangeFrontMm);
+    axle3(susp.rear, base3.rear, s.springRearPct, s.arbRearPct, s.bumpStopRateRearPct, s.bumpStopRangeRearMm);
+    const damp2 = (d, b, front2) => {
+      d.slow_bump = b.slow_bump * pctScale(front2 ? s.bumpFrontPct : s.bumpRearPct);
+      d.fast_bump = b.fast_bump * pctScale(front2 ? s.fastBumpFrontPct : s.fastBumpRearPct);
+      d.slow_rebound = b.slow_rebound * pctScale(front2 ? s.reboundFrontPct : s.reboundRearPct);
+      d.fast_rebound = b.fast_rebound * pctScale(front2 ? s.fastReboundFrontPct : s.fastReboundRearPct);
     };
-    damp2(susp.dampers_controller.front.base, base.frontDamper, true);
-    damp2(susp.dampers_controller.rear.base, base.rearDamper, false);
+    damp2(susp.dampers_controller.front.base, base3.frontDamper, true);
+    damp2(susp.dampers_controller.rear.base, base3.rearDamper, false);
     const v = this.vehicle;
     const DEG = Math.PI / 180;
     v.staticToeRad = { front: s.toeFrontDeg * DEG, rear: s.toeRearDeg * DEG };
     v.engineBrakingScale = pctScale(s.engineBrakingPct);
     v.brakeDuctScale = { front: Math.max(0.3, 1 + s.brakeDuctFront * BRAKE_DUCT_STEP), rear: Math.max(0.3, 1 + s.brakeDuctRear * BRAKE_DUCT_STEP) };
-    this.config.brakes.maxTorqueNm = base.brakeTorqueNm * pctScale(s.brakePowerPct);
-    this.config.differential.settings.preload = Math.max(0, base.diffPreloadNm + s.diffPreloadNm);
+    this.config.brakes.maxTorqueNm = base3.brakeTorqueNm * pctScale(s.brakePowerPct);
+    this.config.differential.settings.preload = Math.max(0, base3.diffPreloadNm + s.diffPreloadNm);
     const ratio = STEER_RATIO_BASE[car];
-    v.maxSteerRad = base.maxSteerRad * ratio / (ratio + s.steerRatioDelta);
+    v.maxSteerRad = base3.maxSteerRad * ratio / (ratio + s.steerRatioDelta);
     const aero = this.config.aero;
-    const fh = base.frontHeight + s.rideHeightFrontMm / 1e3;
-    const rh = base.rearHeight + s.rideHeightRearMm / 1e3;
+    const fh = base3.frontHeight + s.rideHeightFrontMm / 1e3;
+    const rh = base3.rearHeight + s.rideHeightRearMm / 1e3;
     aero.front_target_height = fh;
     aero.rear_target_height = rh;
     this.vehicle.rideHeightOffsetM = (s.rideHeightFrontMm + s.rideHeightRearMm) / 2e3;
@@ -26602,8 +26629,8 @@ var F12026CarSim = class _F12026CarSim {
   get activeAeroMode() {
     return this.vehicle.drsOpen ? "X_MODE" : "Z_MODE";
   }
-  set activeAeroMode(mode2) {
-    if (this.profile.hasDrs && mode2 !== this.activeAeroMode) this.drsPressPending = true;
+  set activeAeroMode(mode4) {
+    if (this.profile.hasDrs && mode4 !== this.activeAeroMode) this.drsPressPending = true;
   }
   /** The selected compound's data */
   get compoundData() {
@@ -27213,8 +27240,8 @@ var F12026CarSim = class _F12026CarSim {
       const tab = this.aiTargetSpeedMs;
       if (tab) {
         const k = Math.floor(wrap(s + d, L) / L * tab.length) % tab.length;
-        const base = prof[Math.floor(wrap(s + d, L) / L * prof.length) % prof.length];
-        if (base > 1) vv *= MathUtils.clamp(tab[k] / base, 0.8, 1.05);
+        const base3 = prof[Math.floor(wrap(s + d, L) / L * prof.length) % prof.length];
+        if (base3 > 1) vv *= MathUtils.clamp(tab[k] / base3, 0.8, 1.05);
       }
       return vv;
     };
@@ -27848,7 +27875,7 @@ var damper2 = (slow_bump, fast_bump, slow_rebound, fast_rebound) => ({
   fast_rebound
 });
 var NO_DAMPER2 = damper2(0, 0, 0, 0);
-function axle(a, tyreRadius, link) {
+function axle(a, tyreRadius3, link) {
   return {
     type: "SuspensionType_DoubleWishbone",
     actuation: "push_rod",
@@ -27858,7 +27885,7 @@ function axle(a, tyreRadius, link) {
     heave: { rate: a.heaveRate, gap: 0, packerGap: a.heavePackerTravel, packerRate: a.heavePackerRate, progressiveRate: a.heaveProgressiveRate },
     bumpStop: { range: a.bumpStopTravel, rate: a.bumpStopRate, progression: 0 },
     droopTravel: a.droopTravel,
-    rollCentreHeight: Number(computeRollCentreHeight(a, tyreRadius).toFixed(4)),
+    rollCentreHeight: Number(computeRollCentreHeight(a, tyreRadius3).toFixed(4)),
     arb: a.arbRate,
     hardpoints: [...a.hardpoints.map((p) => [p[0], p[1], p[2]]), ...link]
   };
@@ -28273,23 +28300,23 @@ var COLD_SIDE = [
   [80, 0.985]
 ];
 function tyre(spec, a) {
-  const front = a === "front";
+  const front2 = a === "front";
   return {
     ...spec,
     // 2026 tyres: 25 mm narrower at the front and 30 mm at the rear, on 705 and 710 mm [rules]
-    width: front ? 0.28 : 0.375,
-    radius: front ? 0.3525 : 0.355,
+    width: front2 ? 0.28 : 0.375,
+    radius: front2 ? 0.3525 : 0.355,
     // The carcass at running pressure, 290 and 315 kN/m, and its own damping [ref]
     rate: Math.round(spec.rate * 0.87),
-    damp: front ? 600 : 650,
-    angularInertia: front ? 1.35 : 1.55,
+    damp: front2 ? 600 : 650,
+    angularInertia: front2 ? 1.35 : 1.55,
     dyCurve: gripCurve(spec.dyCurve, spec.dyRef, spec.lsExpY, spec.fz0, 1),
     dxCurve: gripCurve(spec.dxCurve, spec.dxRef, spec.lsExpX, spec.fz0, LONGITUDINAL_SCALE),
     // No extra grip on the brakes: the pedal locks the wheel the load and the balance say it does [ref]
     brakeDxMod: 0,
     // The wide rear builds its force at a smaller angle than the front, which keeps the tail behind the nose [ref]
-    frictionLimitAngleDeg: front ? spec.frictionLimitAngleDeg : 5.9,
-    relaxationLength: front ? 0.1 : 0.12,
+    frictionLimitAngleDeg: front2 ? spec.frictionLimitAngleDeg : 5.9,
+    relaxationLength: front2 ? 0.1 : 0.12,
     // Past the peak the tyre keeps 86 % and gets there within twice the peak slip [ref]
     falloffLevel: 0.86,
     falloffSpeed: 4,
@@ -28401,9 +28428,1465 @@ function createLc26Sim(track2, root, profile = LC26_SIM_PROFILE) {
   return new F12026CarSim(track2, root, profile);
 }
 
+// src/lib/sim/gt3/AmgGt3Config.ts
+var DRIVELINE_EFFICIENCY = 0.92;
+var WHEEL_TORQUE = [
+  [0, 100],
+  [500, 250],
+  [1e3, 280],
+  [1500, 330],
+  [2e3, 350],
+  [2500, 410],
+  [3e3, 450],
+  [3500, 470],
+  [4e3, 506],
+  [4500, 517],
+  [5e3, 524],
+  [5500, 534],
+  [6e3, 544],
+  [6500, 520],
+  [7e3, 490],
+  [7500, 450],
+  [8e3, 400],
+  [8500, 350],
+  [9e3, 200],
+  [9500, 0]
+];
+var TORQUE_SCALE = 1.04;
+var POWER_CURVE2 = WHEEL_TORQUE.map(([rpm, nm]) => [rpm, nm * TORQUE_SCALE / DRIVELINE_EFFICIENCY * rpm * Math.PI / 30 / 1e3]);
+var ENGINE2 = {
+  powerCurve: POWER_CURVE2,
+  // Linear overrun torque, 100 Nm at 8000 rpm [spec COAST_REF]
+  coastCurve: [
+    [0, 0],
+    [8e3, 100],
+    [9500, 118.75]
+  ],
+  // Linear pedal [ref]: the earlier map gave 1.5× torque per pedal between 20 and 50 %, the range a driver feeds the power
+  // in on a corner exit, so the rears broke away on a small squeeze
+  throttleResponseCurve: [
+    [0, 0],
+    [1, 1]
+  ],
+  // Drive-by-wire actuator and intake filling ≈ 30 ms opening (90 % of a torque step in ≈ 85 ms at 6000 rpm with the
+  // crank revolution), 20 ms closing with the overrun fuel cut [est]
+  torqueResponseS: { rise: 0.03, fall: 0.02 },
+  idleRpm: 2100,
+  // Engine 0.130 + gearbox 0.018 [spec]
+  inertia: 0.148,
+  // 25 Hz limiter: the cut lasts one cycle [spec LIMITER_HZ]
+  limiterCutS: 0.04
+};
+var NONE = [
+  [0, 0],
+  [1e4, 0]
+];
+var ERS2 = {
+  torqueLut: NONE,
+  coastLut: NONE,
+  ERS_MAX_DEPLOY: 0,
+  maxHarvestW: 0,
+  ERS_MAX_CHARGE: 1,
+  deployPerLapJ: 0,
+  harvestPerLapJ: 0,
+  deployEfficiency: 1,
+  harvestEfficiency: 1,
+  liftThrottle: 0,
+  topGearLiftHarvestW: 0
+};
+var mode2 = (performance_mode_name) => ({
+  performance_mode_name,
+  deployFraction: 0,
+  deployVsSpeed: [
+    [0, 0],
+    [400, 0]
+  ],
+  socFloor: 0,
+  brakeHarvestScale: 0,
+  liftHarvestScale: 0,
+  topGearClipHarvestW: 0,
+  partThrottleHarvestW: 0,
+  coastTorqueScale: 1,
+  ebbOffset: 0
+});
+var GEARBOX = {
+  ratios: [2.5, 1.951, 1.521, 1.2414, 1.0847, 0.96],
+  reverse: 3.818,
+  finalDrive: 3.4285,
+  // Dog box: 50 ms between gears, the ignition cut for 70 ms [ref CHANGE_UP_TIME, AUTO_CUTOFF_TIME]. The first data set's
+  // 100 ms leaves the full-throttle g further from the logs across the changes [motec]
+  shiftTimeS: 0.07,
+  // [spec CHANGE_DN_TIME]
+  downshiftTimeS: 0.1,
+  shiftTorqueFraction: 0.1,
+  upshiftNeutralS: 0.05,
+  upshiftCutS: 0.07,
+  // Down: 100 ms between gears, the clutch home from 122 to 168 ms, a 73 % blip, and up to 500 rpm over the limiter
+  // [ref CHANGE_DN_TIME, DOWNSHIFT_PROFILE, AUTOBLIP, DOWNSHIFT_PROTECTION]
+  downshift: { neutralS: 0.1, clutchReleaseS: 0.122, clutchHomeS: 0.168, blip: { level: 0.73, riseS: 0.01 }, overRevRpm: 500 },
+  efficiency: DRIVELINE_EFFICIENCY,
+  gears: {
+    // Reference telemetry limiter: logs peak at 7899 rpm [motec]
+    redline_rpm: 7900,
+    // Up-shifts land at a median 7487 rpm [motec]
+    upshift_rpm: 7500,
+    downshift_rpm: 3800,
+    // Into a braking zone the auto box clicks down while the lower gear lands under 6300 rpm (the shift lights'
+    // second stage), so the engine stays in its power band on the brakes instead of lugging down to 3800 [est]
+    brake_downshift_rpm: 6300
+  }
+};
+var damper3 = (slow_bump, fast_bump, slow_rebound, fast_rebound) => ({
+  slow_bump,
+  fast_bump,
+  slow_rebound,
+  fast_rebound
+});
+var NO_DAMPER3 = damper3(0, 0, 0, 0);
+var SUSPENSIONS = {
+  front: {
+    type: "SuspensionType_DoubleWishbone",
+    actuation: "push_rod",
+    staticCamber: -3.5,
+    camberGainKinematic: -44,
+    // Front-stiff platform: ride 3.2 Hz, so the nose holds its height under braking instead of diving onto the stop [ref]
+    springs: { wheel_rate: 171e3, helper_rate: 0, helper_range: 0 },
+    heave: { rate: 0, gap: 1, packerGap: 1, packerRate: 0 },
+    // Long, soft, progressive rubber: the outside front no longer lands on a stiff stop mid-corner [ref]
+    bumpStop: { range: 0.0425, rate: 1e4, progression: 19e5 },
+    droopTravel: 0.06,
+    rollCentreHeight: 0.024,
+    arb: 68400,
+    // [ref] front roll share 60 %
+    // Inner pickup heights and pivot-axis tilts, rack height and steering-arm offset set so the solved geometry matches
+    // the reference car's: RC and camber gain above, ≈ 33 % anti-dive, near-parallel steering (−10 % Ackermann),
+    // ≈ 3 °/m toe-out in bump; the uprights are as before [derived, ref]
+    hardpoints: [
+      [0.44, 0.0804, 0.197],
+      [0.44, -62e-4, -0.145],
+      [0.487, -0.167, 0.215],
+      [0.487, -0.1906, -0.155],
+      [0.128, 0.135, -0.025],
+      [0.098, -0.128, 0.017],
+      [0.447, -0.1554, 0.16],
+      [0.097, -0.112, 0.14]
+    ]
+  },
+  rear: {
+    type: "SuspensionType_DoubleWishbone",
+    actuation: "push_rod",
+    staticCamber: -2.5,
+    camberGainKinematic: -25,
+    springs: { wheel_rate: 127e3, helper_rate: 0, helper_range: 0 },
+    // [ref]
+    heave: { rate: 0, gap: 1, packerGap: 1, packerRate: 0 },
+    bumpStop: { range: 0.056, rate: 9e3, progression: 17e5 },
+    // [ref]
+    droopTravel: 0.055,
+    rollCentreHeight: 0.06,
+    arb: 40200,
+    // [ref]
+    // As the front: RC and camber gain above, no anti-squat, ≈ 32 % anti-lift, ≈ 7 °/m toe-in in bump [derived, ref]
+    hardpoints: [
+      [0.44, 0.0838, 0.251],
+      [0.44, 0.1086, -0.123],
+      [0.52, -0.1092, 0.16],
+      [0.52, -0.1337, -0.221],
+      [0.128, 0.148, 0.052],
+      [0.11, -0.112, -0.055],
+      [0.505, -0.1117, -0.25],
+      [0.11, -0.1, -0.165]
+    ]
+  },
+  dampers_controller: {
+    front: {
+      // Matched to the stiffer front spring (bump ζ ≈ 0.86) [ref]
+      base: damper3(12080, 5e3, 15880, 10600),
+      heave: NO_DAMPER3,
+      roll: NO_DAMPER3,
+      pitch: NO_DAMPER3,
+      fastThresholdMs: 0.0575,
+      fastReboundThresholdMs: 0.04
+    },
+    rear: {
+      // Rear bump ζ 0.48 → 0.81: the rear settles instead of bobbing after a load change [ref]
+      base: damper3(9990, 4400, 11840, 8140),
+      heave: NO_DAMPER3,
+      roll: NO_DAMPER3,
+      pitch: NO_DAMPER3,
+      fastThresholdMs: 0.055,
+      fastReboundThresholdMs: 0.04
+    }
+  }
+};
+var WING_AREA = 2.1221;
+var FRONT_TARGET_HEIGHT = 0.055;
+var REAR_TARGET_HEIGHT = 0.07;
+var WHEELBASE = 2.65;
+var STATIC_RAKE_DEG = Math.asin((REAR_TARGET_HEIGHT - FRONT_TARGET_HEIGHT) / WHEELBASE) * 180 / Math.PI;
+var DIFFUSER_ANGLE_DEG = 2;
+var toRake = (lut) => lut.map(([aoa, v]) => [aoa - DIFFUSER_ANGLE_DEG + STATIC_RAKE_DEG, v]);
+var YAW_CL_SPLITTER = [[0, 1], [2, 0.998], [5, 0.99], [10, 0.965], [20, 0.88], [30, 0.78]];
+var YAW_CL_FLOOR = [[0, 1], [2, 0.997], [5, 0.985], [10, 0.95], [20, 0.84], [30, 0.72]];
+var YAW_CL_REAR_WING = [[0, 1], [2, 0.995], [5, 0.975], [10, 0.91], [20, 0.76], [30, 0.62]];
+var AERO = {
+  front_lift: 0,
+  rear_lift: 0,
+  drag: 0.35 * WING_AREA,
+  // A closed car's drag acts near the centroid of its frontal area (≈ 0.55 m up a 1.2 m tall body), raised a little by
+  // the rear wing at ≈ 1.15 m: ≈ 0.6 m off the ground, 0.2 m above the 0.40 m CG [est]
+  dragCentreY: 0.2,
+  wings: [
+    {
+      name: "FRONT_WING",
+      area: WING_AREA,
+      positionZ: 2,
+      angleDeg: 2,
+      heightRef: "front",
+      lutAOA_CL: [
+        [-10, -0.05],
+        [-2, 0.34125],
+        [0, 0.4095],
+        [2, 0.42],
+        [4, 0.4095],
+        [6, 0.357],
+        [8, 0.315],
+        [10, 0.2625]
+      ],
+      lutAOA_CD: [
+        [-10, 0],
+        [-2, 0],
+        [0, 0],
+        [2, 25e-4],
+        [4, 5e-3],
+        [6, 75e-4],
+        [8, 0.01],
+        [10, 0.0125],
+        [12, 0.015]
+      ],
+      // Stall flank 20 mm below where it was: it used to start 7–10 mm under the 55 mm static ride, so the splitter lost
+      // most of its load at speed and under braking (front aero share 0.48 → 0.12 braking from 250 km/h) [ref]
+      lutGH_CL_mult: [
+        [0, 0],
+        [0.018, 0.2],
+        [0.025, 1.07],
+        [0.05, 1.06],
+        [0.06, 1.04],
+        [0.065, 1.02],
+        [0.0754, 0.95],
+        [0.08, 0.92],
+        [0.085, 0.8],
+        [0.09, 0.6],
+        [0.11, 0.5],
+        [0.135, 0.3],
+        [0.155, 0.2]
+      ],
+      lutGH_CD_mult: [
+        [0, 0.99],
+        [0.01, 0.996],
+        [0.052, 0.998],
+        [0.065, 0.999],
+        [0.0764, 1],
+        [0.0884, 1.002],
+        [0.09, 1.004]
+      ],
+      lutYaw_CL_mult: YAW_CL_SPLITTER
+    },
+    {
+      name: "VENTURI_FLOOR",
+      area: WING_AREA,
+      positionZ: -0.2,
+      angleDeg: 0,
+      heightRef: "mean",
+      lutAOA_CL: toRake([
+        [-10, 0],
+        [-1, 0.275],
+        [0, 0.34125],
+        [1, 0.35],
+        [2, 0.34375],
+        [5, 0.325],
+        [8, 0.225],
+        [10, 0.025],
+        [12, 0]
+      ]),
+      lutAOA_CD: toRake([
+        [-10, 0],
+        [30, 0]
+      ]),
+      // Stall flank moved 20 mm lower with the splitter's [ref]
+      lutGH_CL_mult: [
+        [0, 0],
+        [0.019, 0.02],
+        [0.025, 0.3],
+        [0.028, 1],
+        [0.055, 1.02],
+        [0.0664, 1.01],
+        [0.0754, 0.97],
+        [0.08, 0.95],
+        [0.085, 0.92],
+        [0.095, 0.7],
+        [0.11, 0.3],
+        [0.135, 0.2],
+        [0.155, 0]
+      ],
+      lutGH_CD_mult: [
+        [0, 1],
+        [0.2, 1]
+      ],
+      lutYaw_CL_mult: YAW_CL_FLOOR
+    },
+    {
+      name: "REAR_WING",
+      area: WING_AREA,
+      positionZ: -2.1,
+      angleDeg: 6,
+      heightRef: "rear",
+      lutAOA_CL: [
+        [-10, -0.2],
+        [-2, 0.22],
+        [0, 0.275],
+        [2, 0.34],
+        [4, 0.358],
+        [6, 0.385],
+        [8, 0.425],
+        [10, 0.44],
+        [12, 0.48],
+        [14, 0.505],
+        [16, 0.505]
+      ],
+      lutAOA_CD: [
+        [-10, 0],
+        [-2, 0.02],
+        [0, 0],
+        [2, 5e-3],
+        [4, 0.03],
+        [6, 0.055],
+        [8, 0.075],
+        [10, 0.115],
+        [12, 0.18],
+        [14, 0.215],
+        [16, 0.27]
+      ],
+      lutGH_CL_mult: [
+        [0, 1],
+        [0.3, 1]
+      ],
+      lutGH_CD_mult: [
+        [0, 1],
+        [0.3, 1]
+      ],
+      lutYaw_CL_mult: YAW_CL_REAR_WING
+    }
+  ],
+  // Ground-height maps peak at 45–66 mm; 55 mm is minimum ride height [spec], rake [est]
+  front_target_height: FRONT_TARGET_HEIGHT,
+  rear_target_height: REAR_TARGET_HEIGHT,
+  // Floor plane at the mean target height below the 0.40 m CG [derived]
+  floorOffsetY: -(0.4 - 0.5 * (FRONT_TARGET_HEIGHT + REAR_TARGET_HEIGHT)),
+  drsTransitionS: 0.25,
+  drsCloseThrottle: 0.5,
+  airDensity: 1.225
+};
+var GT3_FRONT = { width: 0.315, radius: 0.34, rimRadius: 0.2413, verticalRateScale: 1 };
+var GT3_REAR = { width: 0.325, radius: 0.3525, rimRadius: 0.2413, verticalRateScale: 282710 / 280470 };
+function buildGt3LoadCurve(dRef, fz0, lsExp) {
+  const loads = [0, 500, 1e3, 1500, 2e3, 2500, 3e3, 3500, 4e3, 4500, 5e3, 6e3, 7500, 9e3, 11e3, 14e3];
+  return loads.map((fz) => {
+    const ratio = Math.max(0.18, fz / fz0);
+    const baseMu = dRef * Math.pow(ratio, lsExp - 1);
+    const highLoadSaturation = fz > 6500 ? 1 - 0.012 * Math.pow((fz - 6500) / 4e3, 1.35) : 1;
+    return [fz, Number((baseMu * highLoadSaturation).toFixed(4))];
+  });
+}
+var GT3_LATERAL_GRIP = 1.033;
+var GT3_WEAR_CURVE = [
+  [0, 100],
+  [3.69, 99.62],
+  [7.37, 98.93],
+  [11.06, 97.96],
+  [14.75, 96.87],
+  [18.43, 95.82],
+  [22.12, 94.78],
+  [25.8, 93.47],
+  [29.49, 91.58],
+  [33.18, 88.81],
+  [36.86, 84.87],
+  [40.55, 80]
+];
+function gt3Compound(tyre_compound, name, shortName, gripScale, thermalCurve, window2, wearLife) {
+  const rearGripScale = Number((gripScale * 1.012).toFixed(4));
+  return {
+    name,
+    shortName,
+    tyre_compound,
+    // Grip against the distance the tread has slid, in proportion to the load over the data's 2.5 kN [ref]: little lost
+    // over the first 25 km, then the cliff. The medium and the hard stretch it [est]
+    wear: { curve: GT3_WEAR_CURVE.map(([km, pct2]) => [Number((km * wearLife).toFixed(2)), pct2]), loadScaled: true, loadRefN: 2500 },
+    front: GT3_FRONT,
+    rear: GT3_REAR,
+    modelData: {
+      // D_REF of the load-sensitivity law μ = D_REF·(Fz/FZ0)^(LS_EXP−1), plus 16-point tabulated DY_CURVE / DX_CURVE
+      Dy0: Number((gripScale * GT3_LATERAL_GRIP).toFixed(4)),
+      Dx0: gripScale,
+      lsExpY: 0.7917,
+      lsExpX: 0.8017,
+      Fz0: 3787,
+      dyCurve: buildGt3LoadCurve(gripScale * GT3_LATERAL_GRIP, 3787, 0.7917),
+      dxCurve: buildGt3LoadCurve(gripScale, 3787, 0.8017),
+      // A brush tyre: the brush curve to the peak slip angle [motec, with the steering compliance: understeer gradient
+      // 1.43 °/g against the logs' 1.44], and the second reference set's shape data, the peak angle growing 4.3 % per
+      // Fz0 of load (3.5 % at the rear) and with a softer tyre, the friction circle, the longitudinal stiffness × 1.05
+      // and the grip lost to sliding speed [ref]
+      curve: "brush",
+      friction_limit_angle: 6.12,
+      peakSlipLoadGain: 0.043,
+      peakSlipPressureGain: 0.05,
+      combinedExponent: 2,
+      longStiffnessMult: 1.05,
+      speedSensitivity: 353e-6,
+      // Unused by a brush tyre (the magic-formula family's stiffness law)
+      pKy2: 3.65,
+      // Default TC (0.10) and ABS (0.09) limits sit around it [est]
+      slip_ratio_limit: 0.1,
+      new_combined: false,
+      fx_shift_SA: 0,
+      fx_scale_SA: 0,
+      fy_shift_SR: 0,
+      fy_scale_SR: 0,
+      // [spec FALLOFF_LEVEL / FALLOFF_SPEED]
+      use_slip_falloff: true,
+      falloff_level: 0.85,
+      falloff_slope: 5,
+      // [ref]
+      relaxationLengthX: 0.09883,
+      relaxationLengthY: 0.09883,
+      rollingResistance: 0.012,
+      // Speed term in the proportion of a radial tyre's (Wong, Theory of Ground Vehicles: 0.0136 + 0.40e-7·V², V km/h):
+      // +26 % at 300 km/h [derived]
+      rollingResistanceSpeedSq: 46e-8,
+      verticalDamping: 500,
+      // No extra longitudinal grip under braking [ref]. It was +9 %, then +3 %: the first stood in for the front downforce
+      // the splitter stall used to lose under braking, the second for a braking measure that read the dive, not the
+      // grip. Measured over a settled stop the logs fit best with none (3.9 % RMS over 99-243 km/h) [motec]
+      brakeDxMod: 0
+    },
+    thermalData: {
+      thermalPerformanceCurve: thermalCurve,
+      optimalTempC: window2,
+      // Thermal model estimates
+      surfaceHeatCapacity: 1800,
+      coreHeatCapacity: 11e3,
+      slipHeatShare: 0.35,
+      hysteresis: 44e-4,
+      surfaceToCore: 40,
+      surfaceCooling: [5, 0.6],
+      coreCooling: [8, 0.2],
+      thermalVerticalK: -1e-3,
+      thermalVerticalRefC: 90,
+      // Slow graining / blistering gains and exponents [ref]; the graining wears off as the tread slides
+      tread: { grainGain: 0.5, grainGamma: 1, blisterGain: 0.5, blisterGamma: 1, wearOffWithSlip: true }
+    },
+    pressureData: {
+      optimalPsi: 26,
+      // RATE 280 470 N/m at 16 psi + 13 154 N/m per psi [spec]
+      pressureSpringCurve: [
+        [16, 280470],
+        [20, 333086],
+        [26, 412010],
+        [30, 464626],
+        [34, 517242]
+      ],
+      // ≈ 0.5 % grip per psi off the ideal over the usual ±2–4 psi
+      pressureGripSensitivity: 1,
+      // 0.25 % of grip per psi off the ideal [ref]
+      pressureGripLossPerPsi: 25e-4,
+      coldRefC: 60
+    },
+    camberData: {
+      camberGain: 0.134,
+      contact_camber_c1: 1,
+      contact_camber_c2: 40,
+      // Flatter camber curve (peak near 5°, ~3× less curvature): grip changes less with roll and over kerbs [ref]
+      dcamber0: 0.802,
+      dcamber1: -4.595,
+      dcamber0_x: 0,
+      dcamber1_x: -6
+    },
+    // The 325/705-18 rear [spec REAR / REAR_1 / REAR_2, flatter load-sensitivity curve + 16-pt DY/DX tables + rear spring gain]
+    rearOverride: {
+      modelData: {
+        Dy0: Number((rearGripScale * GT3_LATERAL_GRIP).toFixed(4)),
+        Dx0: rearGripScale,
+        Fz0: 3910,
+        lsExpY: 0.8044,
+        lsExpX: 0.8144,
+        dyCurve: buildGt3LoadCurve(rearGripScale * GT3_LATERAL_GRIP, 3910, 0.8044),
+        dxCurve: buildGt3LoadCurve(rearGripScale, 3910, 0.8144),
+        friction_limit_angle: 6.06,
+        peakSlipLoadGain: 0.035,
+        speedSensitivity: 351e-6,
+        pKy2: 3.75,
+        relaxationLengthX: 0.10173,
+        relaxationLengthY: 0.10173
+      },
+      pressureData: {
+        optimalPsi: 26,
+        // Rear RATE 282 710 N/m at 16 psi + 11 304 N/m per psi [spec REAR PRESSURE_SPRING_GAIN]
+        pressureSpringCurve: [
+          [16, 282710],
+          [20, 327926],
+          [26, 395750],
+          [30, 440966],
+          [34, 486182]
+        ],
+        pressureGripSensitivity: 1,
+        pressureGripLossPerPsi: 25e-4,
+        coldRefC: 60
+      },
+      camberData: {
+        camberGain: 0.149,
+        dcamber0: 0.688,
+        // [ref]
+        dcamber1: -3.942
+      }
+    }
+  };
+}
+var TYRES = {
+  PhysicsTyreCompound_GT3_Soft: gt3Compound(
+    "PhysicsTyreCompound_GT3_Soft",
+    "GT3 Soft",
+    "S",
+    1.84,
+    [
+      [0, 0.7],
+      [20, 0.8],
+      [45, 0.9],
+      [60, 0.98],
+      [70, 1],
+      [80, 1],
+      [85, 1],
+      [100, 0.97],
+      [140, 0.95],
+      [180, 0.95],
+      [240, 0.8],
+      [300, 0.6]
+    ],
+    [70, 85],
+    1
+  ),
+  PhysicsTyreCompound_GT3_Medium: gt3Compound(
+    "PhysicsTyreCompound_GT3_Medium",
+    "GT3 Medium",
+    "M",
+    1.817,
+    [
+      [0, 0.7],
+      [20, 0.8],
+      [45, 0.9],
+      [60, 0.95],
+      [70, 0.98],
+      [80, 1],
+      [90, 1],
+      [95, 1],
+      [105, 0.97],
+      [140, 0.95],
+      [180, 0.95],
+      [240, 0.8],
+      [300, 0.6]
+    ],
+    [80, 95],
+    1.6
+  ),
+  PhysicsTyreCompound_GT3_Hard: gt3Compound(
+    "PhysicsTyreCompound_GT3_Hard",
+    "GT3 Hard",
+    "H",
+    1.794,
+    [
+      [0, 0.7],
+      [20, 0.8],
+      [45, 0.9],
+      [60, 0.95],
+      [70, 0.97],
+      [80, 1],
+      [90, 1],
+      [105, 1],
+      [115, 0.97],
+      [160, 0.95],
+      [180, 0.95],
+      [240, 0.8],
+      [300, 0.6]
+    ],
+    [80, 105],
+    2.4
+  )
+};
+var TYRES_WITH_RAIN = {
+  ...TYRES,
+  PhysicsTyreCompound_GT3_Intermediate: deriveRainCompound(
+    TYRES.PhysicsTyreCompound_GT3_Medium,
+    "intermediate",
+    "PhysicsTyreCompound_GT3_Intermediate",
+    "GT3 Intermediate"
+  ),
+  PhysicsTyreCompound_GT3_Wet: deriveRainCompound(TYRES.PhysicsTyreCompound_GT3_Medium, "wet", "PhysicsTyreCompound_GT3_Wet", "GT3 Wet")
+};
+var MASS2 = 1360;
+var box2 = (a, b) => MASS2 / 12 * (a * a + b * b);
+var AMG_GT3_CONFIG = {
+  screenName: "Mercedes-AMG GT3",
+  chassis: {
+    // With driver, no fuel [spec TOTALMASS]
+    totalMassKg: MASS2,
+    frontWeightFraction: 0.48,
+    wheelbase: WHEELBASE,
+    trackWidthFront: 1.75,
+    trackWidthRear: 1.72,
+    // Hub heights 55 / 60 mm below the CG on the 0.340 / 0.3525 m tyres [spec BASEY, derived]
+    cgHeight: 0.4,
+    inertia: { pitch: box2(0.99, 3.85), roll: box2(1.78, 0.99), yaw: box2(1.78, 3.85) },
+    // An 18 in wheel and tyre (25 kg), the brake, the upright and half the links [ref]
+    unsprungMassFront: 45,
+    unsprungMassRear: 49,
+    // No tank position: the car's balance is fitted to telemetry at the CG it has, and the fuel load of those laps is
+    // not known, so the fuel rides at the CG
+    // Wheel, tyre and disc about the axle (kg·m²) [ref]
+    wheelInertiaFront: 1.6,
+    wheelInertiaRear: 1.8,
+    // 320° lock [spec] on ~12.6 ratio: steering-wheel angle per path
+    // curvature is 1900 deg·m over the 2.65 m wheelbase [motec]
+    maxRoadWheelDeg: 320 / 12.6,
+    // Reference telemetry needs ~1.4° of road-wheel angle per g beyond the geometric (Ackermann) angle, ours ~0.3° rigid: this
+    // much rack / bush flex makes up the difference without moving the grip limit [motec]
+    steerComplianceDegPerKN: 0.28,
+    // ~7° caster on a road-car-derived upright: more caster trail than the F1's 12 mm, so a heavier rim
+    ffbMechanicalTrailM: 0.025,
+    // Electro-hydraulic power steering: an electrically driven pump, so its flow (and the assist) follows road speed, as
+    // the AMG road car's speed-sensitive steering does. A rotary valve's ≈ 2 Nm on-centre lap, full assist (1.4 Nm per
+    // Nm of the driver's, ≈ 60 % of the rack load) 15 Nm later, fading out between 20 and 80 km/h so the corners at
+    // speed keep their unassisted weight [est]
+    powerSteering: { steeringRatio: 12.6, deadbandNm: 2, rampNm: 15, maxRatio: 1.4, speedFadeMs: [20 / 3.6, 80 / 3.6] },
+    // The body's plan at barrier height, measured from amg-gt3-evo.glb (`scripts/measure-car-plans.ts`)
+    bodyPlan: [[0, 2.22], [0.39, 2.21], [0.99, 2.01], [1.02, -1.61], [0.97, -1.99], [0.78, -2.14], [0.46, -2.34], [0, -2.34]]
+  },
+  engine: ENGINE2,
+  ers: ERS2,
+  performanceModes: { PSH: mode2("PSH"), RAC: mode2("RAC"), BAL: mode2("BAL"), LIC: mode2("LIC"), CHR: mode2("CHR") },
+  gearbox: GEARBOX,
+  // Auto-clutch 2300–3200 rpm [spec]
+  clutch: { maxTorqueNm: 820, biteRpm: 2300, lockRpm: 3200 },
+  // Locking torque = preload + POWER / COAST × input torque [spec]: 0.30 power and 0.67 coast lock with the dials where
+  // the car has them. The coast lock and the light preload keep the rear calm on lift-off and trail braking (lift-off
+  // yaw kick 24 % → 4 %) [ref]
+  differential: {
+    type: "LSD_Ramp",
+    settings: { power: 0.3, coast: 0.67, preload: 50, friction_faces: 1, power_ramp_deg: 45, coast_ramp_deg: 45 },
+    // Solid steel Ø 32 mm × 0.55 m from the rear transaxle (G 80 GPa): GJ/L ≈ 15 kNm/rad, ≈ 11 kNm/rad with the CV joints;
+    // shuffle 7.2 Hz in 1st, 19 Hz in 6th. Damping 10 % of critical for a wheel on its own shaft [est]
+    halfshaft: { stiffnessNmPerRad: 11e3, dampingNmsPerRad: 29 }
+  },
+  // Iron discs: steel pad μ(T) curve and heat capacities
+  // MAX_TORQUE 4750 / FRONT_SHARE 0.71, ADJUST_STEP 0.5 %
+  // No brake-by-wire: the bias is the balance bar's, so it does not migrate with pedal travel [spec]
+  brakes: { maxTorqueNm: 4750, front_bias: 0.71, ebbStep: 5e-3, brakeByWire: false, discMaterial: "endurance-steel", migration: { amount: 0, rampStart: 0 } },
+  suspensions: SUSPENSIONS,
+  aero: AERO,
+  tyreCompounds: TYRES_WITH_RAIN,
+  compoundSlots: {
+    soft: "PhysicsTyreCompound_GT3_Soft",
+    medium: "PhysicsTyreCompound_GT3_Medium",
+    hard: "PhysicsTyreCompound_GT3_Hard",
+    intermediate: "PhysicsTyreCompound_GT3_Intermediate",
+    wet: "PhysicsTyreCompound_GT3_Wet"
+  }
+};
+var AMG_GT3_ELECTRONICS = {
+  absLevels: [0.06, 0.07, 0.08, 0.09, 0.1, 0.11, 0.12, 0.13, 0.14, 0.15, 0.16, 0.17],
+  absDefault: 0.09,
+  absRateHz: 240,
+  tcLevels: [0.08, 0.09, 0.1, 0.11, 0.12, 0.13, 0.14, 0.15, 0.16, 0.17, 0.18, 0.19],
+  tcDefault: 0.1,
+  tcRateHz: 130,
+  tcMinSpeedKmh: 40,
+  // The TC lets the rears run p50 0.091 slip while it works [motec]; with the default 0.10 target that is a light
+  // tightening at the ≈1.5 g of a typical corner (0.10 × (1 − 0.055·1.5^1.3) ≈ 0.091), not the F1 sim's 0.074 at 1.6 g
+  tcLateralTightening: { gain: 0.055, exponent: 1.3, floor: 0.5 },
+  // Cornering-aware like a GT3 TC: once the rears slide past 65 % of their peak slip angle the wheelspin allowed
+  // shrinks, so a squeeze of throttle out of a slow corner drives the car instead of stepping the rear out (≈ 3° of slide
+  // at the default TC against 13°, and 9 km/h quicker 2 s after the apex), while a flat-out exit still moves the rear a
+  // few degrees before the cut catches it. Steady cornering and the [motec] slip are unchanged
+  tcDryRearSlide: { gain: 1, from: 0.65 }
+};
+
+// src/lib/sim/gt3/AmgGt3Sim.ts
+var AMG_GT3_SOUND = {
+  id: "amg-gt3",
+  assetDir: "/gt3/audio/",
+  limiterRpm: AMG_GT3_CONFIG.gearbox.gears.redline_rpm
+};
+var C = AMG_GT3_CONFIG;
+var tyreRadius = (axle3) => C.tyreCompounds[C.compoundSlots.soft][axle3].radius;
+var AMG_GT3_PROFILE_CAR = {
+  massKg: C.chassis.totalMassKg,
+  downforceCoef: 1.17,
+  dragCoef: 0.46,
+  rearDownforceShare: 0.55,
+  rearWeightFraction: 1 - C.chassis.frontWeightFraction,
+  muLat: 1.6,
+  muLong: 1.42,
+  maxBrakeForceN: 2 * C.brakes.maxTorqueNm * (C.brakes.front_bias / tyreRadius("front") + (1 - C.brakes.front_bias) / tyreRadius("rear")),
+  // Peak crank power (the curve is kW) through the driveline: ≈359 kW at the wheels
+  maxDrivePowerW: Math.max(...C.engine.powerCurve.map(([, kw]) => kw)) * 1e3 * C.gearbox.efficiency,
+  // Above the ≈88 m/s drag-limited top speed, so power and drag set the straight-line speed, not this cap
+  vMaxMs: 90
+};
+var AMG_GT3_SIM_PROFILE = {
+  id: "amg-gt3",
+  config: AMG_GT3_CONFIG,
+  hasErs: false,
+  hasDrs: false,
+  turbo: false,
+  // GT3 setup ranges (cold psi, camber)
+  coldPsiRange: [15, 30],
+  frontCamberRange: [-4, 0],
+  rearCamberRange: [-3, 0.5],
+  tcMinSpeedMs: AMG_GT3_ELECTRONICS.tcMinSpeedKmh / 3.6,
+  electronics: AMG_GT3_ELECTRONICS,
+  // Splitter goes 0–2° (default 2), rear wing 0–14° (default 6)
+  aeroPackagesDeg: { low_downforce: [-2, -3], balanced: [0, 0], high_downforce: [0, 3] },
+  padLateralMu: 1.5,
+  // The autopilot plans on 85 % of this: ≈1.5 g on the brakes at 100 km/h to ≈1.9 g past 250 km/h, and corners on
+  // 1.1 × that (≈1.6 g slow, ≈2.1 g fast, the car's own grip): it laps the circuits' GT3 speed profiles to within
+  // ≈1–5 % at the AI's 0.975 pace (scripts/race-headless.ts --car amg-gt3)
+  braking: { lowG: 1.7, aeroG: 0.55, refMs: 70 },
+  // ≈0.2° more front road-wheel angle per m/s² than the kinematic angle: the car's understeer, which the autopilot's
+  // yaw loop otherwise only caught up with by mid-corner at speed
+  understeerRadPerMs2: 35e-4,
+  speedProfile: AMG_GT3_PROFILE_CAR,
+  // its own lap-time line: lower grip and downforce than an F1 car move the apexes and braking points
+  racingLine: "gt3",
+  // Flat-out fuel flow, ≈ 0.049 l/s
+  fuelFlowKgS: 0.036,
+  // Default switch positions in semi-pro, the most intrusive TC and a tighter ABS in assisted, TC and ABS off in pro
+  assistDials: {
+    pro: { tcLevel: 0, tc2Level: 5, absLevel: 0 },
+    semi_pro: { tcLevel: 10, tc2Level: 6, absLevel: 9 },
+    assisted: { tcLevel: 12, tc2Level: 9, absLevel: 11 }
+  },
+  // A heavy car on a slow rack: quicker keys in slow and medium corners (half the grip limit ≈210 ms after the key at
+  // 70–120 km/h instead of ≈300, the yaw ≈130 ms sooner at 70) and at speed as the base, where the car is calm; a
+  // touch quicker back to centre
+  keyboardSteer: { lowSpeedRate: 1.6, highSpeedRate: 1.05, returnRate: 1.1 }
+};
+
+// src/monzaire/cars/gt3-296.ts
+var base = AMG_GT3_SIM_PROFILE;
+var cfg = base.config;
+var TORQUE = [
+  [0, 120],
+  [1e3, 300],
+  [2e3, 470],
+  [3e3, 640],
+  [3500, 705],
+  [4500, 710],
+  [5500, 710],
+  [6500, 690],
+  [7250, 581],
+  [7800, 520],
+  [8200, 400],
+  [8600, 0]
+];
+var BOP_SCALE = 0.95;
+var POWER = TORQUE.map(([rpm, nm]) => [rpm, nm * BOP_SCALE * rpm * Math.PI / 30 / 1e3]);
+var MASS3 = 1330;
+var box3 = (a, b) => MASS3 / 12 * (a * a + b * b);
+var GT3_296 = {
+  ...base,
+  id: "gt3-296",
+  config: {
+    ...cfg,
+    screenName: "GT3 296",
+    chassis: {
+      ...cfg.chassis,
+      totalMassKg: MASS3,
+      // Mid engine behind the driver [est, typical mid-engined GT3]
+      frontWeightFraction: 0.445,
+      wheelbase: 2.66,
+      // Low, central mass: the V6 sits low between the axles [est]
+      // A mid-engined car's mass sits nearer its centre: ~10 % less yaw and pitch inertia than a front-engined GT3 [est]
+      inertia: { pitch: box3(0.95, 3.6), roll: box3(1.75, 0.95), yaw: box3(1.75, 3.6) }
+    },
+    engine: {
+      ...cfg.engine,
+      powerCurve: POWER,
+      idleRpm: 1800,
+      // Boost builds in ~0.25 s on a squeeze of throttle, falls quicker on a lift [est]
+      torqueResponseS: { rise: 0.18, fall: 0.06 },
+      turbo: { maxBoost: 1, referenceRpm: 3e3, gamma: 1.4, spoolUpS: 0.3, spoolRefRpm: 4500, spoolDownS: 0.45, displayMaxBoostBar: 1.6 }
+    },
+    gearbox: {
+      ...cfg.gearbox,
+      gears: { ...cfg.gearbox.gears, redline_rpm: 8e3 }
+    }
+  }
+};
+
+// src/lib/sim/proto/LcLmdhConfig.ts
+var LC_LMDH_HARDPOINTS = {
+  trackWidthFront: 1.69096,
+  trackWidthRear: 1.62913,
+  wheelRadiusFront: 0.35056,
+  wheelRadiusRear: 0.3594,
+  tyreWidthFront: 0.295,
+  tyreWidthRear: 0.358
+};
+var DRIVELINE_EFFICIENCY2 = 0.94;
+var N_MAX = 8158;
+var POWER_CURVE_500 = [
+  [0.55, 246],
+  [0.575, 269],
+  [0.6, 289],
+  [0.625, 309],
+  [0.65, 330],
+  [0.675, 351],
+  [0.7, 372],
+  [0.725, 393],
+  [0.75, 413],
+  [0.775, 432],
+  [0.8, 449],
+  [0.825, 464],
+  [0.85, 475],
+  [0.875, 485],
+  [0.9, 492],
+  [0.925, 497],
+  [0.95, 500],
+  [0.975, 498],
+  [1, 495],
+  [1.025, 427]
+];
+var P_MAX_KW = 507;
+var POWER_SCALE_VS_KMH = [
+  [0, P_MAX_KW / 500],
+  [230, P_MAX_KW / 500],
+  [240, 506 / 500],
+  [400, 506 / 500]
+];
+var SHAFT_POWER_CAP = [[0, POWER_CURVE_500[0][1]], ...POWER_CURVE_500.map(([n, kw]) => [Math.round(n * N_MAX), kw])];
+var LIMITER_RPM = Math.round(1.025 * N_MAX);
+var ENGINE_MARGIN = 1.05;
+var POWER_CURVE3 = [
+  [0, 0],
+  [1e3, 21],
+  [2e3, 80],
+  [3e3, 157],
+  [4e3, 243],
+  ...POWER_CURVE_500.map(
+    ([n, kw]) => [Math.round(n * N_MAX), Number((kw * (P_MAX_KW / 500) * ENGINE_MARGIN / DRIVELINE_EFFICIENCY2).toFixed(1))]
+  ),
+  [LIMITER_RPM + 250, 380],
+  [LIMITER_RPM + 600, 0]
+];
+var ENGINE3 = {
+  powerCurve: POWER_CURVE3,
+  outputPowerCap: { curve: SHAFT_POWER_CAP, vsSpeedKmh: POWER_SCALE_VS_KMH },
+  // Linear overrun torque: 50 kW of engine braking at Nmax [claim], 58.5 Nm there [derived]
+  coastCurve: [
+    [0, 0],
+    [2e3, 0],
+    [N_MAX, 58.5],
+    [LIMITER_RPM + 600, 63]
+  ],
+  // A linear pedal: the engine control is torque-based (Art. 5.2.3) [spec]
+  throttleResponseCurve: [
+    [0, 0],
+    [1, 1]
+  ],
+  // Drive-by-wire actuator and intake filling [est]; the turbos' lag is its own (below)
+  torqueResponseS: { rise: 0.03, fall: 0.02 },
+  // Two turbos on a 4.6 L V8 [est]: 1 bar of boost made from 3500 rpm, spooling in ≈ 0.25 s at 5000 rpm and running
+  // down in 0.5 s off the pedal. The hybrid motor fills what the lag costs while it may deploy
+  turbo: { maxBoost: 1, referenceRpm: 3500, gamma: 1.5, spoolUpS: 0.25, spoolRefRpm: 5e3, spoolDownS: 0.5, displayMaxBoostBar: 1 },
+  idleRpm: 2e3,
+  // Crank, flywheel, clutch and the motor's rotor through its gear [est]
+  inertia: 0.165,
+  // 25 Hz limiter: the cut lasts one cycle [est]
+  limiterCutS: 0.04
+};
+var ERS3 = {
+  // The motor's torque at the crank [est]; the power limits bind above ≈ 3400 rpm (deploy) and 6000 rpm (harvest)
+  torqueLut: [
+    [0, 140],
+    [1e4, 140]
+  ],
+  coastLut: [
+    [0, 320],
+    [1e4, 320]
+  ],
+  ERS_MAX_DEPLOY: 5e4,
+  maxHarvestW: 2e5,
+  ERS_MAX_CHARGE: 36e5,
+  deployPerLapJ: Number.POSITIVE_INFINITY,
+  harvestPerLapJ: Number.POSITIVE_INFINITY,
+  // Motor, inverter and cells [est]
+  deployEfficiency: 0.95,
+  harvestEfficiency: 0.9,
+  liftThrottle: 0,
+  topGearLiftHarvestW: 0
+};
+var FLAT = [
+  [0, 1],
+  [400, 1]
+];
+var mode3 = (performance_mode_name, deployFraction, socFloor, brakeHarvestScale) => ({
+  performance_mode_name,
+  deployFraction,
+  deployVsSpeed: FLAT,
+  socFloor,
+  brakeHarvestScale,
+  liftHarvestScale: 0,
+  topGearClipHarvestW: 0,
+  partThrottleHarvestW: 0,
+  coastTorqueScale: 1,
+  ebbOffset: 0
+});
+var PERFORMANCE_MODES2 = {
+  PSH: mode3("PSH", 1, 0, 1),
+  RAC: mode3("RAC", 1, 0.15, 1),
+  BAL: mode3("BAL", 0.6, 0.3, 1),
+  LIC: mode3("LIC", 0.25, 0.5, 1),
+  CHR: mode3("CHR", 0, 1, 1)
+};
+var GEAR_RATIOS = [2.917, 2.267, 1.833, 1.524, 1.304, 1.148, 1.036];
+var FINAL_DRIVE_SPRINT = 3.29;
+var FINAL_DRIVE_LONG = 3.047;
+var gearbox = (finalDrive) => ({
+  ratios: GEAR_RATIOS,
+  reverse: 2.8,
+  finalDrive,
+  shiftTimeS: 0.038,
+  downshiftTimeS: 0.08,
+  shiftTorqueFraction: 0.1,
+  // A pneumatic dog box: 30 ms between gears inside the 38 ms cut [est]
+  upshiftNeutralS: 0.03,
+  upshiftCutS: 0.038,
+  // Down: 80 ms between gears, the clutch home by 120 ms, a 60 % blip [est]; a shift that would land within 200 rpm
+  // of the limiter is refused (no `overRevRpm`)
+  downshift: { neutralS: 0.08, clutchReleaseS: 0.05, clutchHomeS: 0.12, blip: { level: 0.6, riseS: 0.01 } },
+  efficiency: DRIVELINE_EFFICIENCY2,
+  gears: {
+    redline_rpm: LIMITER_RPM,
+    // The auto box changes up just past Nmax, where the regulated curve starts to fall [derived]
+    upshift_rpm: N_MAX,
+    downshift_rpm: 5200,
+    // Into a braking zone it clicks down while the lower gear lands under 7600 rpm, short of the refusal [est]
+    brake_downshift_rpm: 7600
+  }
+});
+var damper4 = (slow_bump, fast_bump, slow_rebound, fast_rebound) => ({
+  slow_bump,
+  fast_bump,
+  slow_rebound,
+  fast_rebound
+});
+var NO_DAMPER4 = damper4(0, 0, 0, 0);
+var DRY_MASS = 1059;
+var MASS4 = DRY_MASS + 80;
+var WHEELBASE2 = 3.148;
+var FRONT_WEIGHT = 0.46;
+var CG_HEIGHT = 0.275;
+var FRONT_TARGET_HEIGHT2 = 0.048;
+var REAR_TARGET_HEIGHT2 = 0.068;
+var SUSPENSIONS2 = {
+  front: {
+    type: "SuspensionType_DoubleWishbone",
+    actuation: "push_rod",
+    staticCamber: -2.9,
+    camberGainKinematic: -44,
+    springs: { wheel_rate: 6e4, helper_rate: 0, helper_range: 0 },
+    heave: { rate: 48e4, gap: 0, packerGap: 0.02, packerRate: 9e5 },
+    bumpStop: { range: 0.032, rate: 15e4, progression: 4e6 },
+    droopTravel: 0.035,
+    rollCentreHeight: 0.0297,
+    arb: 85e3,
+    hardpoints: [
+      [0.44, 0.0804, 0.197],
+      [0.44, -62e-4, -0.145],
+      [0.487, -0.167, 0.215],
+      [0.487, -0.1906, -0.155],
+      [0.128, 0.135, -0.025],
+      [0.098, -0.128, 0.017],
+      [0.447, -0.1554, 0.16],
+      [0.097, -0.112, 0.14]
+    ]
+  },
+  rear: {
+    type: "SuspensionType_DoubleWishbone",
+    actuation: "push_rod",
+    staticCamber: -2.1,
+    camberGainKinematic: -25,
+    springs: { wheel_rate: 165e3, helper_rate: 0, helper_range: 0 },
+    heave: { rate: 2e5, gap: 0, packerGap: 0.026, packerRate: 7e5 },
+    bumpStop: { range: 0.04, rate: 15e4, progression: 4e6 },
+    droopTravel: 0.045,
+    rollCentreHeight: 0.0594,
+    arb: 2e4,
+    hardpoints: [
+      [0.44, 0.0838, 0.251],
+      [0.44, 0.1086, -0.123],
+      [0.52, -0.1092, 0.16],
+      [0.52, -0.1337, -0.221],
+      [0.128, 0.148, 0.052],
+      [0.11, -0.112, -0.055],
+      [0.505, -0.1117, -0.25],
+      [0.11, -0.1, -0.165]
+    ]
+  },
+  dampers_controller: {
+    front: {
+      base: damper4(5200, 2300, 7e3, 3e3),
+      heave: damper4(9600, 4200, 12400, 5200),
+      roll: NO_DAMPER4,
+      pitch: NO_DAMPER4,
+      fastThresholdMs: 0.065
+    },
+    rear: {
+      base: damper4(6e3, 2600, 8200, 3400),
+      heave: damper4(8e3, 3600, 10400, 4400),
+      roll: NO_DAMPER4,
+      pitch: NO_DAMPER4,
+      fastThresholdMs: 0.065
+    }
+  }
+};
+var REF_AREA = 1.92;
+var perArea = (lut) => lut.map(([x, v]) => [x, Number((v / REF_AREA).toFixed(4))]);
+var AERO2 = {
+  front_lift: 0,
+  rear_lift: 0,
+  drag: 0.62,
+  dragCentreY: 0.08,
+  wings: [
+    {
+      name: "FRONT_WING",
+      area: REF_AREA,
+      // 0.3 m ahead of the front axle
+      positionZ: 2,
+      angleDeg: 0,
+      heightRef: "front",
+      // Against the body's pitch from its static rake (deg, + nose down)
+      lutAOA_CL: perArea([
+        [-3, 0.99],
+        [-1, 1.125],
+        [0, 1.185],
+        [1, 1.235],
+        [2, 1.275],
+        [4, 1.315]
+      ]),
+      lutAOA_CD: perArea([
+        [-3, 0.045],
+        [0, 0.05],
+        [4, 0.06]
+      ]),
+      lutGH_CL_mult: [
+        [0, 0.3],
+        [8e-3, 0.58],
+        [0.015, 0.86],
+        [0.022, 0.93],
+        [0.03, 0.915],
+        [0.045, 0.9],
+        [0.06, 0.82],
+        [0.08, 0.72],
+        [0.12, 0.6]
+      ],
+      lutGH_CD_mult: [
+        [0, 1.05],
+        [0.03, 1],
+        [0.12, 0.97]
+      ],
+      lutYaw_CL_mult: [[0, 1], [5, 0.99], [10, 0.96], [20, 0.86], [30, 0.75]],
+      dragY: -0.2
+    },
+    {
+      name: "VENTURI_FLOOR",
+      area: REF_AREA,
+      positionZ: -0.1,
+      angleDeg: 0,
+      heightRef: "mean",
+      // Against the rake (deg): 0.22° at speed, 0.36° at rest
+      lutAOA_CL: perArea([
+        [-1, 1.69],
+        [-0.3, 1.965],
+        [0.2, 2.115],
+        [0.6, 2.185],
+        [1, 2.16],
+        [1.6, 2.01],
+        [2.5, 1.69]
+      ]),
+      lutAOA_CD: perArea([
+        [-1, 0.11],
+        [0.2, 0.12],
+        [2.5, 0.14]
+      ]),
+      lutGH_CL_mult: [
+        [0, 0.2],
+        [0.01, 0.56],
+        [0.02, 1.04],
+        [0.028, 1.11],
+        [0.036, 1.06],
+        [0.05, 0.925],
+        [0.065, 0.78],
+        [0.085, 0.62],
+        [0.11, 0.48],
+        [0.15, 0.35]
+      ],
+      lutGH_CD_mult: [
+        [0, 1.04],
+        [0.036, 1],
+        [0.15, 0.95]
+      ],
+      lutYaw_CL_mult: [[0, 1], [5, 0.98], [10, 0.93], [20, 0.8], [30, 0.65]],
+      dragY: -0.22
+    },
+    {
+      name: "REAR_WING",
+      area: REF_AREA,
+      positionZ: -2.25,
+      // The middle of its 1–9° range
+      angleDeg: 5.5,
+      heightRef: "rear",
+      lutAOA_CL: perArea([
+        [-6, 0.2],
+        [0, 0.5925],
+        [9, 1.1775],
+        [12, 1.3],
+        [15, 1.32]
+      ]),
+      lutAOA_CD: perArea([
+        [-6, 0.03],
+        [0, 0.079],
+        [9, 0.277],
+        [12, 0.36],
+        [15, 0.47]
+      ]),
+      lutGH_CL_mult: [
+        [0, 1],
+        [0.3, 1]
+      ],
+      lutGH_CD_mult: [
+        [0, 1],
+        [0.3, 1]
+      ],
+      lutYaw_CL_mult: [[0, 1], [5, 0.975], [10, 0.92], [20, 0.78], [30, 0.62]],
+      dragY: 0.5
+    }
+  ],
+  front_target_height: FRONT_TARGET_HEIGHT2,
+  rear_target_height: REAR_TARGET_HEIGHT2,
+  // Floor plane level with the ride heights' mean [derived]
+  floorOffsetY: -(CG_HEIGHT - 0.5 * (FRONT_TARGET_HEIGHT2 + REAR_TARGET_HEIGHT2)),
+  drsTransitionS: 0.25,
+  drsCloseThrottle: 0.5,
+  airDensity: 1.225
+};
+var RIM_RADIUS = 0.2286;
+var LMDH_FRONT = { width: LC_LMDH_HARDPOINTS.tyreWidthFront, radius: LC_LMDH_HARDPOINTS.wheelRadiusFront, rimRadius: RIM_RADIUS, verticalRateScale: 1 };
+var LMDH_REAR = { width: LC_LMDH_HARDPOINTS.tyreWidthRear, radius: LC_LMDH_HARDPOINTS.wheelRadiusRear, rimRadius: RIM_RADIUS, verticalRateScale: 1 };
+var FZ0 = 3500;
+var LATERAL_GRIP = 1.05;
+function loadCurve(mu0, lsExp) {
+  const loads = [0, 700, 1500, 2500, 3500, 4500, 5500, 6500, 8e3, 9500, 11e3, 13e3, 16e3];
+  return loads.map((fz) => {
+    const mu = mu0 * Math.max(0.2, fz / FZ0) ** (lsExp - 1);
+    const saturation = fz > 8e3 ? 1 - 0.02 * ((fz - 8e3) / 4e3) ** 1.3 : 1;
+    return [fz, Number((mu * saturation).toFixed(4))];
+  });
+}
+var pressureSpring2 = (rate) => [18, 22, 26, 30, 34].map((p) => [p, rate + 9e3 * (p - 26)]);
+function lmdhCompound(tyre_compound, name, shortName, grip, thermalCurve, window2) {
+  const front2 = Number((1.68 * grip).toFixed(4));
+  const rear = Number((1.72 * grip).toFixed(4));
+  const frontLat = Number((front2 * LATERAL_GRIP).toFixed(4));
+  const rearLat = Number((rear * LATERAL_GRIP).toFixed(4));
+  return {
+    name,
+    shortName,
+    tyre_compound,
+    front: LMDH_FRONT,
+    rear: LMDH_REAR,
+    modelData: {
+      Dy0: frontLat,
+      Dx0: front2,
+      lsExpY: 0.8,
+      lsExpX: 0.82,
+      Fz0: FZ0,
+      dyCurve: loadCurve(frontLat, 0.8),
+      dxCurve: loadCurve(front2, 0.82),
+      curve: "brush",
+      friction_limit_angle: 6.5,
+      peakSlipLoadGain: 0.05,
+      peakSlipPressureGain: 0.05,
+      combinedExponent: 2,
+      longStiffnessMult: 1.1,
+      speedSensitivity: 5e-4,
+      // Unused by a brush tyre (the magic-formula family's stiffness law)
+      pKy2: 4,
+      slip_ratio_limit: 0.1,
+      new_combined: false,
+      fx_shift_SA: 0,
+      fx_scale_SA: 0,
+      fy_shift_SR: 0,
+      fy_scale_SR: 0,
+      use_slip_falloff: true,
+      falloff_level: 0.86,
+      falloff_slope: 4,
+      relaxationLengthX: 0.1,
+      relaxationLengthY: 0.1,
+      rollingResistance: 0.01,
+      rollingResistanceSpeedSq: 4e-7,
+      verticalDamping: 520,
+      brakeDxMod: 0
+    },
+    thermalData: {
+      thermalPerformanceCurve: thermalCurve,
+      optimalTempC: window2,
+      surfaceHeatCapacity: 1800,
+      coreHeatCapacity: 11e3,
+      slipHeatShare: 0.35,
+      hysteresis: 44e-4,
+      surfaceToCore: 40,
+      surfaceCooling: [5, 0.6],
+      coreCooling: [8, 0.2],
+      thermalVerticalK: -1e-3,
+      thermalVerticalRefC: 90
+    },
+    pressureData: {
+      optimalPsi: 26,
+      pressureSpringCurve: pressureSpring2(29e4),
+      pressureGripSensitivity: 1,
+      pressureGripLossPerPsi: 25e-4,
+      // Starts warm, as the simulator's other slicks do [est]
+      coldRefC: 60
+    },
+    camberData: {
+      camberGain: 0.14,
+      contact_camber_c1: 1,
+      contact_camber_c2: 40,
+      dcamber0: 0.8,
+      dcamber1: -4.6,
+      dcamber0_x: 0,
+      dcamber1_x: -6
+    },
+    // The 34 cm rear: its own grip at the same reference load, and a stiffer carcass
+    rearOverride: {
+      modelData: { Dy0: rearLat, Dx0: rear, Fz0: FZ0, dyCurve: loadCurve(rearLat, 0.8), dxCurve: loadCurve(rear, 0.82), friction_limit_angle: 6.3 },
+      pressureData: { pressureSpringCurve: pressureSpring2(32e4) }
+    }
+  };
+}
+var TYRES2 = {
+  PhysicsTyreCompound_Proto_Soft: lmdhCompound(
+    "PhysicsTyreCompound_Proto_Soft",
+    "Slick Soft",
+    "S",
+    1,
+    [[0, 0.72], [20, 0.76], [45, 0.88], [60, 0.96], [70, 1], [90, 1], [105, 0.96], [125, 0.88], [150, 0.8], [300, 0.6]],
+    [70, 90]
+  ),
+  PhysicsTyreCompound_Proto_Medium: lmdhCompound(
+    "PhysicsTyreCompound_Proto_Medium",
+    "Slick Medium",
+    "M",
+    0.985,
+    [[0, 0.7], [20, 0.74], [45, 0.85], [60, 0.93], [75, 0.98], [80, 1], [98, 1], [112, 0.96], [130, 0.88], [150, 0.8], [300, 0.6]],
+    [80, 98]
+  ),
+  PhysicsTyreCompound_Proto_Hard: lmdhCompound(
+    "PhysicsTyreCompound_Proto_Hard",
+    "Slick Hard",
+    "H",
+    0.97,
+    [[0, 0.68], [20, 0.72], [45, 0.82], [60, 0.9], [75, 0.96], [88, 1], [105, 1], [120, 0.96], [140, 0.86], [160, 0.8], [300, 0.6]],
+    [88, 105]
+  )
+};
+var TYRES_WITH_RAIN2 = {
+  ...TYRES2,
+  PhysicsTyreCompound_Proto_Intermediate: deriveRainCompound(
+    TYRES2.PhysicsTyreCompound_Proto_Medium,
+    "intermediate",
+    "PhysicsTyreCompound_Proto_Intermediate",
+    "Intermediate"
+  ),
+  PhysicsTyreCompound_Proto_Wet: deriveRainCompound(TYRES2.PhysicsTyreCompound_Proto_Medium, "wet", "PhysicsTyreCompound_Proto_Wet", "Wet")
+};
+var config = (finalDrive, rearWingDeg) => ({
+  screenName: "LC-LMDH",
+  chassis: {
+    // With driver, no fuel
+    totalMassKg: MASS4,
+    frontWeightFraction: FRONT_WEIGHT,
+    wheelbase: WHEELBASE2,
+    trackWidthFront: LC_LMDH_HARDPOINTS.trackWidthFront,
+    trackWidthRear: LC_LMDH_HARDPOINTS.trackWidthRear,
+    // [est]
+    cgHeight: CG_HEIGHT,
+    // [est]: a radius of gyration of 1.25 m in yaw, the engine and the gearbox close behind the cockpit
+    inertia: { pitch: 1650, roll: 420, yaw: 1780 },
+    // Wheel, tyre, brake, upright and half the links [est]; a rim alone is at least 8.75 / 9.25 kg (Art. 12.5.3)
+    unsprungMassFront: 24.5,
+    unsprungMassRear: 27.5,
+    // The cell sits behind the driver, a little ahead of the CG [est]
+    fuelTank: { y: -0.03, z: 0.1 },
+    // [est]
+    wheelInertiaFront: 1.35,
+    wheelInertiaRear: 1.65,
+    // 225° of rim lock each way on a 12.5 : 1 rack [est]
+    maxRoadWheelDeg: 225 / 12.5,
+    ffbMechanicalTrailM: 0.02,
+    // Power steering, engine-driven: the same assist at any speed [est]
+    powerSteering: { steeringRatio: 12.5, deadbandNm: 2, rampNm: 15, maxRatio: 1.2 },
+    // The body's plan at barrier height, measured from lc-lmdh.glb (`scripts/measure-car-plans.ts`)
+    bodyPlan: [[0, 2.69], [0.55, 2.61], [0.92, 2.45], [1, 2], [1, 0.72], [0.96, -2.4], [0, -2.41]]
+  },
+  engine: ENGINE3,
+  ers: ERS3,
+  performanceModes: PERFORMANCE_MODES2,
+  gearbox: gearbox(finalDrive),
+  // [est]: the launch slips the clutch at 4500 rpm
+  clutch: { maxTorqueNm: 1300, biteRpm: 1800, lockRpm: 1900, launchRpm: 4500 },
+  // The spec mechanical plate differential (Art. 9.9) [spec]: 45° drive and 65° coast ramps on six friction faces with
+  // 65 Nm of preload [est]. Each face's friction 0.07 [est]: it locks 42 % of the drive torque and 20 % on the overrun
+  differential: {
+    type: "LSD_Ramp",
+    settings: { power: 0.07, coast: 0.07, preload: 65, friction_faces: 6, power_ramp_deg: 45, coast_ramp_deg: 65 }
+  },
+  // Carbon discs of up to 381 mm (Art. 11.3.2) [spec]. 6800 Nm an axle pair at full pedal, 56 % front, moving 1 %
+  // forward over the pedal's travel [est]. The rear circuit is brake-by-wire (Art. 5.3.9, 11.7) [spec]: the rear
+  // calipers give way to the motor's regeneration and the engine's overrun, so the axle brakes what the pedal asks
+  brakes: { maxTorqueNm: 6800, front_bias: 0.56, ebbStep: 5e-3, brakeByWire: true, migration: { amount: 0.01, rampStart: 0 } },
+  suspensions: SUSPENSIONS2,
+  aero: { ...AERO2, wings: AERO2.wings.map((w) => w.name === "REAR_WING" ? { ...w, angleDeg: rearWingDeg } : w) },
+  tyreCompounds: TYRES_WITH_RAIN2,
+  compoundSlots: {
+    soft: "PhysicsTyreCompound_Proto_Soft",
+    medium: "PhysicsTyreCompound_Proto_Medium",
+    hard: "PhysicsTyreCompound_Proto_Hard",
+    intermediate: "PhysicsTyreCompound_Proto_Intermediate",
+    wet: "PhysicsTyreCompound_Proto_Wet"
+  }
+});
+var LC_LMDH_CONFIG = config(FINAL_DRIVE_SPRINT, 5.5);
+var LC_LMDH_LONG_CONFIG = config(FINAL_DRIVE_LONG, 1);
+var LC_LMDH_ELECTRONICS = {
+  absLevels: [0.06, 0.07, 0.08, 0.09, 0.1, 0.11, 0.12, 0.13, 0.14, 0.15, 0.16, 0.17],
+  absDefault: 0.09,
+  absRateHz: 240,
+  tcLevels: [0.05, 0.055, 0.06, 0.065, 0.07, 0.075, 0.08, 0.085, 0.09, 0.1, 0.11, 0.12],
+  tcDefault: 0.08,
+  tcRateHz: 250,
+  tcMinSpeedKmh: 40,
+  tcLateralTightening: { gain: 0.055, exponent: 1.3, floor: 0.25 },
+  tcDryRearSlide: { gain: 2, from: 0.45 }
+};
+
+// src/lib/sim/proto/LcLmdhSim.ts
+var LC_LMDH_SOUND = {
+  id: "lc-lmdh",
+  assetDir: "/cars/lc-lmdh/audio/",
+  limiterRpm: LC_LMDH_CONFIG.gearbox.gears.redline_rpm
+};
+var C2 = LC_LMDH_CONFIG;
+var tyreRadius2 = (axle3) => C2.tyreCompounds[C2.compoundSlots.soft][axle3].radius;
+var LC_LMDH_PROFILE_CAR = {
+  massKg: C2.chassis.totalMassKg,
+  downforceCoef: 2.2,
+  dragCoef: 0.53,
+  rearDownforceShare: 0.555,
+  rearWeightFraction: 1 - C2.chassis.frontWeightFraction,
+  muLat: 1.365,
+  muLong: 1.3,
+  maxBrakeForceN: 2 * C2.brakes.maxTorqueNm * (C2.brakes.front_bias / tyreRadius2("front") + (1 - C2.brakes.front_bias) / tyreRadius2("rear")),
+  // The regulated power at the driveshafts: 507 kW
+  maxDrivePowerW: 507e3,
+  // Above the top speed the gearing and the drag give, so those set it, not this cap
+  vMaxMs: 97
+};
+var LC_LMDH_SIM_PROFILE = {
+  id: "lc-lmdh",
+  config: LC_LMDH_CONFIG,
+  hasErs: true,
+  hasDrs: false,
+  turbo: true,
+  // [est]
+  coldPsiRange: [18, 34],
+  frontCamberRange: [-4, 0],
+  rearCamberRange: [-3, 0],
+  tcMinSpeedMs: LC_LMDH_ELECTRONICS.tcMinSpeedKmh / 3.6,
+  electronics: LC_LMDH_ELECTRONICS,
+  // The rear wing goes 1–9° (set 5.5); the splitter is fixed
+  aeroPackagesDeg: { low_downforce: [0, -4.5], balanced: [0, 0], high_downforce: [0, 3.5] },
+  padLateralMu: 1.4,
+  // 225° of rim lock each way on a 12.5 : 1 rack [est]
+  steerRatio: 12.5,
+  // The autopilot brakes on 85 % of this and corners on 1.1 × that: 1.45 g at low speed and 3.2 g at 306 km/h, inside
+  // the measured 1.52 and 3.32 g
+  braking: { lowG: 1.55, aeroG: 1.9, refMs: 85 },
+  understeerRadPerMs2: 3e-3,
+  speedProfile: LC_LMDH_PROFILE_CAR,
+  // The closed-wheel line
+  racingLine: "gt3",
+  // ≈ 0.033 kg/s at 8000 rpm flat out [est]: 540 kW at the crank at 38 % efficiency. The flow follows the pedal and the
+  // revs, not the torque: the fuel the hybrid's deployment saves on the real car is not counted
+  fuelLPerS1000Rpm: 55e-4,
+  // Levels index the electronics tables from the most intrusive (12): 4 is 9 % of wheelspin, 6 the default 8 %
+  assistDials: {
+    pro: { tcLevel: 4, tc2Level: 4, absLevel: 0 },
+    semi_pro: { tcLevel: 6, tc2Level: 6, absLevel: 6 },
+    assisted: { tcLevel: 9, tc2Level: 9, absLevel: 9 }
+  },
+  keyboardSteer: { lowSpeedRate: 1.25, highSpeedRate: 0.85, returnRate: 1 },
+  // The spec hybrid's motor is on the gearbox's clutch shaft (Art. 5.3.2) [spec]
+  motorOnGearbox: true
+};
+var LC_LMDH_LONG_SIM_PROFILE = { ...LC_LMDH_SIM_PROFILE, config: LC_LMDH_LONG_CONFIG };
+
+// src/monzaire/cars/lmh-499.ts
+var base2 = LC_LMDH_SIM_PROFILE;
+var cfg2 = base2.config;
+var front = cfg2.tyreCompounds;
+var sameSize = Object.fromEntries(
+  Object.entries(front).map(([k, c]) => [k, c ? { ...c, rear: { ...c.rear, width: c.front.width, radius: c.front.radius } } : c])
+);
+var LMH_499 = {
+  ...base2,
+  id: "lmh-499",
+  hasErs: false,
+  motorOnGearbox: false,
+  config: {
+    ...cfg2,
+    screenName: "LMH 499",
+    chassis: {
+      ...cfg2.chassis,
+      // 1030 kg minimum + 80 kg driver [Ferrari, rules]
+      totalMassKg: 1110,
+      // The motor and battery up front move the weight forward of an LMDh's [est]
+      frontWeightFraction: 0.47,
+      wheelbase: 3.148
+    },
+    ers: { ...cfg2.ers, ERS_MAX_DEPLOY: 0, maxHarvestW: 0, torqueLut: [[0, 0], [2e4, 0]], coastLut: [[0, 0], [2e4, 0]] },
+    frontMotor: { maxDeployKw: 200, maxHarvestKw: 200, minDeploySpeedKmh: 190, deployShare: 0.4, maxTorqueNm: 1400 },
+    tyreCompounds: sameSize
+  }
+};
+
 // src/monzaire/cars/index.ts
 var CAR_PROFILES = {
-  lc26: LC26_SIM_PROFILE
+  lc26: LC26_SIM_PROFILE,
+  "gt3-296": GT3_296,
+  "lmh-499": LMH_499,
+  "amg-gt3": AMG_GT3_SIM_PROFILE,
+  "lc-lmdh": LC_LMDH_SIM_PROFILE
 };
 function carProfile(id) {
   return id && CAR_PROFILES[id] || LC26_SIM_PROFILE;
@@ -29158,7 +30641,7 @@ var NodeDualSense = class {
 };
 
 // entry.ts
-var LIMITER_RPM = LC26_ENGINE.limiterRpm;
+var LIMITER_RPM2 = LC26_ENGINE.limiterRpm;
 var trackDir = process.env.MONZAIRE_TRACK;
 var trackRoot = null;
 if (trackDir) {
@@ -29250,7 +30733,7 @@ function step(dt, throttle, brake, stick2, kb, up, down, xMode, boost) {
     t.throttle,
     t.brake,
     t.activeAeroMode === "X_MODE" ? 1 : 0,
-    LIMITER_RPM
+    LIMITER_RPM2
   ];
   for (let i = 0; i < 4; i++) {
     const w = sim.wheels[i];

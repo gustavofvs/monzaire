@@ -927,6 +927,8 @@ export class VehiclePhysics {
   private readonly drivenPairs: ReadonlyArray<readonly [number, number]>;
   /** Torque the centre coupling hands the coupled axle (Nm at the axle, + forward: backwards in reverse); 0 without AWD */
   public centreCouplingTorqueNm = 0;
+  /** The electric front axle's torque this step (Nm, + drive, − harvest; `CarPhysicsConfig.frontMotor`) */
+  public frontMotorTorqueNm = 0;
   /** Locking torque of the coupled axle's differential (Nm); 0 without AWD */
   public coupledLockTorqueNm = 0;
   /** Road-wheel angle at full lock (rad); the garage's steering ratio changes it */
@@ -3180,6 +3182,24 @@ export class VehiclePhysics {
       }
     }
     this.mgukTorque = tK;
+    // The electric front axle (`FrontMotorData`): past its speed it takes its share of the power, which the engine
+    // gives up (the limit is on the whole car)
+    const fm = cfg.frontMotor;
+    this.frontMotorTorqueNm = 0;
+    if (fm) {
+      const wFront = Math.max(5, 0.5 * (Math.abs(this.wheels[0].omega) + Math.abs(this.wheels[1].omega)));
+      if (speedKmh >= fm.minDeploySpeedKmh && tIce + tK > 0 && omegaE > 1) {
+        const shaftW = (tIce + tK) * omegaE * gb.efficiency;
+        const fade = THREE.MathUtils.clamp((speedKmh - fm.minDeploySpeedKmh) / 10, 0, 1);
+        const motorW = Math.min(fm.maxDeployKw * 1000, fm.deployShare * shaftW) * fade;
+        const tm = Math.min(fm.maxTorqueNm, motorW / wFront);
+        const given = tm * wFront;
+        tIce = Math.max(0, tIce - given / (omegaE * gb.efficiency));
+        this.frontMotorTorqueNm = tm;
+      }
+      // Harvesting under braking takes the place of front friction braking (brake-by-wire), so it brakes no harder:
+      // with no energy store modelled it has no effect on the car and is left out
+    }
 
     // ---- brakes (physical brake pad μ(T))
     const crankBrake = Math.max(0, -tK) + Math.max(0, -tIce);
@@ -3336,6 +3356,15 @@ export class VehiclePhysics {
       lockCoastS = sd.coast * sd.friction_faces * cot(sd.coast_ramp_deg);
       lockS = sd.preload;
     }
+    // The electric front axle: an open diff, half its torque on each front wheel, against the wheel's direction
+    // when harvesting
+    const tFm = this.frontMotorTorqueNm;
+    if (tFm !== 0) {
+      for (const i of [0, 1]) {
+        const dir = tFm > 0 ? (ratio < 0 ? -1 : 1) : -Math.sign(wW[i]);
+        wW[i] += (dir * Math.abs(tFm) * 0.5 * h) / Iw[i];
+      }
+    }
     for (let it = 0; it < SOLVER_ITERATIONS; it++) {
       for (let i = 0; i < 4; i++) {
         const max = W[i].brakeTorqueNm * h;
@@ -3407,6 +3436,10 @@ export class VehiclePhysics {
     for (let i = 0; i < 4; i++) {
       W[i].driveTorqueNm = i === dl || i === dr ? -(accC / h) * half : 0;
       W[i].omega = wW[i];
+    }
+    if (tFm !== 0) {
+      W[0].driveTorqueNm += 0.5 * tFm;
+      W[1].driveTorqueNm += 0.5 * tFm;
     }
     // The coupling's torque leaves the driven axle for the coupled one, half to each of its wheels
     if (awd && cw) {

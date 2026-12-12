@@ -1,0 +1,11 @@
+{
+  "car": "Ferrari 499P (real, approx.)",
+  "note": "WEC Hypercar figures: ~340 km/h at Le Mans, 500 kW limit, ~0-100 2.8 s (RWD below 190 km/h), ~3 g braking, ~2.0 g at 90 km/h and ~3.0 g at 250 km/h steady (onboard telemetry, team statements). Approximate.",
+  "t100": 2.8,
+  "t200": 6.4,
+  "vmaxKmh": 340,
+  "brake200m": 75,
+  "brake300m": 160,
+  "peakBrakeG": 3.0,
+  "latG": { "90": 2.0, "180": 2.6, "250": 3.0 }
+}

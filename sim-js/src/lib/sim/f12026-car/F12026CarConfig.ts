@@ -394,6 +394,25 @@ export interface AwdData {
   secondaryDiff: DifferentialSettingsUnits;
 }
 
+/**
+ * An electric motor on the front axle (Le Mans Hypercar: Monzaire's addition, not in LibreCorsa), feeding both front
+ * wheels through an open differential. It drives only above a road speed set by the regulations and shares the car's
+ * power limit with the engine: what it gives, the engine gives up, so the total at the wheels is unchanged and only the
+ * split moves forward (traction out of fast corners, stability). It harvests on the brakes at any speed.
+ */
+export interface FrontMotorData {
+  /** Most it may deploy (kW at the wheels) */
+  maxDeployKw: number;
+  /** Most it may harvest under braking (kW) */
+  maxHarvestKw: number;
+  /** Deploys only above this road speed (km/h) */
+  minDeploySpeedKmh: number;
+  /** Share of the car's power the motor takes once it may deploy (0..1), up to `maxDeployKw` */
+  deployShare: number;
+  /** Most torque at the front axle (Nm), at low wheel speed */
+  maxTorqueNm: number;
+}
+
 export interface BrakesData {
   /** Brake torque at full pedal before the bias split (Nm per wheel pair-equivalent) */
   maxTorqueNm: number;
@@ -916,6 +935,8 @@ export interface CarPhysicsConfig {
   drivenAxle?: 'front' | 'rear';
   /** Four-wheel drive: the other axle is driven through a centre coupling (`AwdData`); absent: two-wheel drive */
   awd?: AwdData;
+  /** Electric front axle (LMH hybrid) */
+  frontMotor?: FrontMotorData;
   chassis: ChassisData;
   engine: EngineData;
   ers: ERSData;
