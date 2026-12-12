@@ -5,12 +5,13 @@
 //! four 2 kHz sub-steps. Each corner hangs on a 3D double wishbone with a tie rod, solved every sub-step for its camber,
 //! road-wheel angle (Ackermann, bump steer), roll centre and the jacking, anti-dive and anti-squat of its forces.
 //! Translated from LibreCorsa's `VehiclePhysics.ts` (MIT, commit 70b4bf7fb); the wet road and force feedback are not
-//! ported yet.
+//! ported yet. The road can be wet: water costs grip by compound, aquaplanes slicks, drags, and cools the tyres.
 //!
 //! Axes: X left, Y up, Z forward (right-handed). Steering input: +1 = full right.
 
 use crate::brush::BrushTyre;
-use crate::config::{Axle, CarConfig};
+use crate::config::{Axle, CarConfig, Compound};
+use crate::wet;
 use crate::drivetrain::{self, DrivelineState, DrivelineStep};
 use crate::kinematics::AxleKinematics;
 use crate::thermal::{self, BrakeDisc, TyreState, TyreThermalSpec, TyreWork};
@@ -41,6 +42,8 @@ pub struct GroundHit {
     pub grip: f64,
     /// Ploughing drag of loose ground (grass, gravel) as a share of the load
     pub drag: f64,
+    /// The surface's grip in the wet against its dry grip (asphalt 1, kerbs and grass less)
+    pub wet_friction: f64,
 }
 
 pub trait Ground {
@@ -52,7 +55,7 @@ pub struct FlatGround;
 
 impl Ground for FlatGround {
     fn query(&self, _x: f64, _z: f64) -> GroundHit {
-        GroundHit { height: 0.0, normal: DVec3::Y, grip: 1.0, drag: 0.0 }
+        GroundHit { height: 0.0, normal: DVec3::Y, grip: 1.0, drag: 0.0, wet_friction: 1.0 }
     }
 }
 
@@ -140,6 +143,8 @@ pub struct Vehicle {
     brush: [BrushTyre; 2],
     heat: [TyreThermalSpec; 2],
     line: DrivelineState,
+    /// Standing water on the road (mm)
+    pub water_mm: f64,
     /// Solved suspension geometry of each axle (front, rear)
     pub kinematics: [AxleKinematics; 2],
     clutch_engagement: f64,
@@ -181,19 +186,25 @@ pub struct Vehicle {
     torque: DVec3,
 }
 
+/// The force, brush and heat models of the car's fitted tyres (front, rear)
+fn build_tyres(cfg: &CarConfig) -> ([TyreRuntime; 2], [BrushTyre; 2], [TyreThermalSpec; 2]) {
+    let tyres = [TyreRuntime::new(cfg.front_tyre.clone()), TyreRuntime::new(cfg.rear_tyre.clone())];
+    let brush = [&cfg.front_tyre, &cfg.rear_tyre].map(|t| {
+        BrushTyre::new(t.friction_limit_angle_deg.to_radians().tan(), t.fz0, t.peak_slip_ratio, t.falloff_level, t.falloff_slope, t.speed_sensitivity, t.relaxation_length)
+    });
+    // The rear's heat capacities and conductances scale with its size against the front's
+    let rear_size = cfg.rear_tyre.width / cfg.front_tyre.width;
+    let heat = [TyreThermalSpec::lc26(cfg.compound, cfg.front_tyre.optimal_psi, 1.0), TyreThermalSpec::lc26(cfg.compound, cfg.rear_tyre.optimal_psi, rear_size)];
+    (tyres, brush, heat)
+}
+
 fn axle_of(cfg: &CarConfig, front: bool) -> &Axle {
     if front { &cfg.front } else { &cfg.rear }
 }
 
 impl Vehicle {
     pub fn new(cfg: CarConfig) -> Self {
-        let tyres = [TyreRuntime::new(cfg.front_tyre.clone()), TyreRuntime::new(cfg.rear_tyre.clone())];
-        let brush = [&cfg.front_tyre, &cfg.rear_tyre].map(|t| {
-            BrushTyre::new(t.friction_limit_angle_deg.to_radians().tan(), t.fz0, t.peak_slip_ratio, t.falloff_level, t.falloff_slope, t.speed_sensitivity, t.relaxation_length)
-        });
-        // The rear's heat capacities and conductances scale with its size against the front's
-        let rear_size = cfg.rear_tyre.width / cfg.front_tyre.width;
-        let heat = [TyreThermalSpec::lc26_soft(cfg.front_tyre.optimal_psi, 1.0), TyreThermalSpec::lc26_soft(cfg.rear_tyre.optimal_psi, rear_size)];
+        let (tyres, brush, heat) = build_tyres(&cfg);
         let disc0 = BrakeDisc::at(cfg.brakes.disc_start_c);
         let total_mass = cfg.mass_kg + cfg.fuel_kg;
         let sprung_mass = total_mass - 2.0 * (cfg.front.unsprung_mass + cfg.rear.unsprung_mass);
@@ -247,6 +258,7 @@ impl Vehicle {
             brush,
             heat,
             line: DrivelineState::default(),
+            water_mm: 0.0,
             kinematics: [AxleKinematics::default(); 2],
             clutch_engagement: 0.0,
             position: DVec3::ZERO,
@@ -359,6 +371,22 @@ impl Vehicle {
         speed / r.max(0.2) * self.total_ratio(gear) * RPM_PER_RADS
     }
 
+    /// Fit a new set of `compound` tyres, fresh and out of their blankets (a pit stop)
+    pub fn fit_tyres(&mut self, compound: Compound) {
+        let pair = (self.cfg.tyres_for)(compound);
+        self.cfg.compound = compound;
+        self.cfg.front_tyre = pair.front;
+        self.cfg.rear_tyre = pair.rear;
+        (self.tyres, self.brush, self.heat) = build_tyres(&self.cfg);
+        for w in self.wheels.iter_mut() {
+            w.tyre = TyreState::blanket(&self.heat[if w.is_front { 0 } else { 1 }]);
+        }
+    }
+
+    pub fn compound(&self) -> Compound {
+        self.cfg.compound
+    }
+
     pub fn rpm(&self) -> f64 {
         self.line.engine_omega * RPM_PER_RADS
     }
@@ -432,7 +460,12 @@ impl Vehicle {
         // From the road speed, not the engine's or a wheel's: a slipping clutch or a spinning tyre does not change gear
         let road = self.road_rpm(self.gear);
         let d = &self.cfg.drivetrain;
-        if road > d.auto_upshift_rpm - 250.0 && (self.gear as usize) < d.gear_ratios.len() {
+        // Also up near the limiter when the wheels spin (a wet road): if the next gear still turns the engine above
+        // the down-shift point at the road's speed
+        let top = (self.gear as usize) >= d.gear_ratios.len();
+        let next_road = if top { 0.0 } else { self.road_rpm(self.gear + 1) };
+        let spinning_up = self.rpm() > self.cfg.engine.limiter_rpm - 300.0 && next_road > d.auto_downshift_rpm + 500.0;
+        if (road > d.auto_upshift_rpm - 250.0 || spinning_up) && !top {
             self.request_shift(self.gear + 1);
         } else if self.gear > 1 && road < d.auto_downshift_rpm {
             self.request_shift(self.gear - 1);
@@ -529,6 +562,7 @@ impl Vehicle {
         // ---- tyres
         let mut tyre_torque = [0.0f64; 4];
         let road_steer = -inp.steer * self.max_steer_rad;
+        let wetness = wet::wetness(self.water_mm);
         // 3D double-wishbone and tie-rod geometry of both axles at their travel and the rack's position
         let ws = &self.wheels;
         self.kinematics = [
@@ -589,7 +623,15 @@ impl Vehicle {
             if fz > 0.0 {
                 let bt = &self.brush[if is_front { 0 } else { 1 }];
                 // Grip: the tyre's state (temperature per band, pressure, wear, tread) and the road's
-                let base = w.tyre.grip * g.grip;
+                let traits = &self.heat[if is_front { 0 } else { 1 }].wet;
+                let wet_grip = if self.water_mm > 0.0 {
+                    wet::grip(traits, self.water_mm, abs_vx, w.tyre.wear)
+                        * wet::surface(g.wet_friction, wetness)
+                        * wet::viscoelastic(traits, w.tyre.surface_c, slide, fz, wetness)
+                } else {
+                    1.0
+                };
+                let base = w.tyre.grip * g.grip * wet_grip;
                 let force_sign = if w.tan_slip_angle > 0.0 { -1.0 } else { 1.0 };
                 let g_into = w.camber_rad * force_sign;
                 let camber_grip = (1.0 + spec.dcamber0 * g_into + spec.dcamber1 * g_into * g_into).clamp(0.7, 1.1);
@@ -636,6 +678,7 @@ impl Vehicle {
                 rotation: w.rotation,
                 rim_speed: w.omega * w.rolling_radius,
                 combined_slip: w.combined_slip,
+                wetness,
             };
             thermal::step_tyre(&mut w.tyre, &self.heat[if is_front { 0 } else { 1 }], &work, AMBIENT_C, TRACK_C, h);
             tyre_torque[i] = -fx * w.rolling_radius;
@@ -643,7 +686,7 @@ impl Vehicle {
             w.fy = fy;
 
             // Rolling resistance and loose-ground drag act on the body, outside the tyre's friction circle
-            let roll = (spec.rolling_resistance + g.drag) * fz;
+            let roll = (spec.rolling_resistance + g.drag) * fz + wet::hydro_drag(self.water_mm, abs_vx, spec.width, fz);
             let patch_speed = vx.hypot(vy);
             let (dx, dy) = if patch_speed > 1e-3 {
                 let k = roll * (patch_speed / 0.5).min(1.0) / patch_speed;

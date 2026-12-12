@@ -4,6 +4,70 @@
 use crate::kinematics::{self, Hardpoints};
 use crate::lut::Lut;
 use crate::tyre::TyreSpec;
+use crate::wet::{self, WetTraits};
+
+/// Tyre compounds: three slicks and the two rain tyres
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Compound {
+    Soft,
+    Medium,
+    Hard,
+    Intermediate,
+    Wet,
+}
+
+impl Compound {
+    pub const ALL: [Compound; 5] = [Compound::Soft, Compound::Medium, Compound::Hard, Compound::Intermediate, Compound::Wet];
+
+    pub fn letter(self) -> &'static str {
+        match self {
+            Compound::Soft => "S",
+            Compound::Medium => "M",
+            Compound::Hard => "H",
+            Compound::Intermediate => "I",
+            Compound::Wet => "W",
+        }
+    }
+
+    pub fn wet_traits(self) -> WetTraits {
+        match self {
+            Compound::Intermediate => wet::INTERMEDIATE,
+            Compound::Wet => wet::FULL_WET,
+            _ => wet::SLICK,
+        }
+    }
+
+    /// Grip against rubber temperature (°C → share), `lc26-data.ts` and the F1 rain pack
+    pub fn grip_curve(self) -> &'static [(f64, f64)] {
+        match self {
+            Compound::Soft => &[(0.0, 0.75), (20.0, 0.8), (40.0, 0.85), (60.0, 0.9), (90.0, 0.995), (95.0, 1.0), (110.0, 1.0), (115.0, 0.995), (140.0, 0.96), (180.0, 0.94), (240.0, 0.88), (300.0, 0.6)],
+            Compound::Medium => &[(0.0, 0.75), (20.0, 0.8), (40.0, 0.85), (60.0, 0.93), (95.0, 0.99), (100.0, 1.0), (125.0, 1.0), (140.0, 0.98), (180.0, 0.95), (240.0, 0.88), (300.0, 0.7)],
+            Compound::Hard => &[(0.0, 0.75), (20.0, 0.8), (40.0, 0.85), (60.0, 0.95), (100.0, 0.99), (105.0, 1.0), (140.0, 1.0), (150.0, 0.99), (180.0, 0.97), (240.0, 0.9), (300.0, 0.75)],
+            Compound::Intermediate => &[(0.0, 0.9423), (20.0, 0.9645), (40.0, 0.9854), (60.0, 0.9983), (70.0, 0.9996), (75.0, 1.0), (80.0, 0.9996), (90.0, 0.985), (100.0, 0.97), (110.0, 0.95), (120.0, 0.92)],
+            Compound::Wet => &[(0.0, 0.9423), (20.0, 0.9645), (40.0, 0.9854), (50.0, 0.9932), (60.0, 0.9983), (65.0, 0.9996), (70.0, 1.0), (75.0, 0.9996), (80.0, 0.9983), (90.0, 0.9932), (100.0, 0.9854), (120.0, 0.9645)],
+        }
+    }
+
+    /// Tread worn per joule of sliding, against the soft's
+    pub fn wear_share(self) -> f64 {
+        match self {
+            Compound::Soft => 1.0,
+            Compound::Hard => 0.45,
+            _ => 0.65,
+        }
+    }
+
+    /// The compound to fit on this much water (mm)
+    pub fn recommended(water_mm: f64, dry: Compound) -> Compound {
+        if water_mm > 1.1 {
+            Compound::Wet
+        } else if water_mm > 0.14 {
+            Compound::Intermediate
+        } else {
+            dry
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Damper {
@@ -145,6 +209,9 @@ pub struct CarConfig {
     pub max_road_wheel_deg: f64,
     pub front: Axle,
     pub rear: Axle,
+    pub compound: Compound,
+    /// The car's tyres in each compound
+    pub tyres_for: fn(Compound) -> TyrePair,
     pub front_tyre: TyreSpec,
     pub rear_tyre: TyreSpec,
     pub aero: Aero,
@@ -163,6 +230,54 @@ pub struct TyrePair {
 }
 
 impl Lc26 {
+    /// The LC26's tyres in `c`: medium and hard from their data, the rain tyres from the medium (`deriveLc26RainTyre`)
+    pub fn tyres(c: Compound) -> TyrePair {
+        let soft = Self::soft();
+        let slick = |t: &TyreSpec, dy: f64, dx: f64, falloff: f64, rate: f64, damp: f64| TyreSpec {
+            dy_ref: dy,
+            dx_ref: dx,
+            falloff_level: falloff,
+            vertical_rate: rate,
+            vertical_damping: damp,
+            camber_gain: t.camber_gain * dy / t.dy_ref,
+            ..t.clone()
+        };
+        let medium = || TyrePair {
+            front: slick(&soft.front, 1.8115, 1.91707, 0.8, 345507.0, 1421.76),
+            rear: slick(&soft.rear, 1.88516, 1.99395, 0.8, 364491.0, 1499.88),
+        };
+        let rain = |t: &TyreSpec, wet: bool| {
+            let k = if wet { wet::FULL_WET.dry_grip } else { wet::INTERMEDIATE.dry_grip };
+            let soften = if wet { 1.12 } else { 1.06 };
+            TyreSpec {
+                name: if wet { "Full Wet (W)" } else { "Intermediate (I)" },
+                dy_ref: t.dy_ref * k,
+                dx_ref: t.dx_ref * k,
+                friction_limit_angle_deg: t.friction_limit_angle_deg * soften,
+                peak_slip_ratio: t.peak_slip_ratio * soften,
+                relaxation_length: t.relaxation_length * if wet { 1.10 } else { 1.05 },
+                falloff_level: (t.falloff_level + if wet { 0.06 } else { 0.04 }).min(0.92),
+                ..t.clone()
+            }
+        };
+        match c {
+            Compound::Soft => soft,
+            Compound::Medium => {
+                let m = medium();
+                TyrePair { front: TyreSpec { name: "Slick Medium (M)", ..m.front }, rear: TyreSpec { name: "Slick Medium (M)", ..m.rear } }
+            }
+            Compound::Hard => TyrePair {
+                front: TyreSpec { name: "Slick Hard (H)", ..slick(&soft.front, 1.76732, 1.87087, 0.79, 345507.0, 1421.76) },
+                rear: TyreSpec { name: "Slick Hard (H)", ..slick(&soft.rear, 1.83918, 1.9459, 0.79, 364491.0, 1499.88) },
+            },
+            Compound::Intermediate | Compound::Wet => {
+                let m = medium();
+                let w = c == Compound::Wet;
+                TyrePair { front: rain(&m.front, w), rear: rain(&m.rear, w) }
+            }
+        }
+    }
+
     pub fn soft() -> TyrePair {
         TyrePair {
             front: TyreSpec {
@@ -266,6 +381,8 @@ impl Lc26 {
                 track: 1.476,
                 base_y: -0.074,
             },
+            compound: Compound::Soft,
+            tyres_for: Lc26::tyres,
             front_tyre: tyres.front,
             rear_tyre: tyres.rear,
             aero: Aero {

@@ -3,7 +3,7 @@
 //! Keys: W/↑ throttle, S/↓ brake, A/D or ←/→ steer, E/Q gear up/down, T auto/manual gearbox, X straight mode (hold),
 //! C camera, R back on track, P autopilot, Esc quit. A gamepad works too: left stick, triggers, bumpers.
 //!
-//! `MONZAIRE_SHOTS=<folder>` drives a lap on the autopilot, saves screenshots along it from every camera and quits:
+//! `MONZAIRE_WATER=<mm>` starts on a wet road. `MONZAIRE_SHOTS=<folder>` drives a lap on the autopilot, saves screenshots along it from every camera and quits:
 //! a visual check without a driver.
 
 mod car_visual;
@@ -19,6 +19,7 @@ use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use bevy::window::{PresentMode, WindowResolution};
 use car_visual::{CarBody, CarWheel, Livery};
 use glam::DVec3;
+use monzaire_physics::Compound;
 use monzaire_physics::{Inputs, Lc26, Vehicle};
 use track::{Track, WALL_OFFSET};
 
@@ -88,7 +89,7 @@ fn main() {
             ..default()
         }))
         .add_systems(Startup, setup)
-        .add_systems(Update, (read_input, autopilot, step_physics, sync_car, follow_camera, update_hud, shot_run).chain())
+        .add_systems(Update, (read_input, autopilot, step_physics, sync_car, follow_camera, update_hud, weather_look, shot_run).chain())
         .run();
 }
 
@@ -130,6 +131,12 @@ fn setup(
     ));
 
     spawn_hud(&mut commands);
+    // `MONZAIRE_WATER=<mm>` starts on a wet road, on the tyres for it
+    let mut car = car;
+    if let Some(w) = std::env::var("MONZAIRE_WATER").ok().and_then(|v| v.parse::<f64>().ok()) {
+        car.water_mm = w.max(0.0);
+        car.fit_tyres(Compound::recommended(car.water_mm, Compound::Soft));
+    }
     commands.insert_resource(Sim {
         car,
         track,
@@ -178,7 +185,9 @@ fn autopilot(mut sim: ResMut<Sim>, shots: Option<Res<ShotRun>>, time: Res<Time>,
     let steer_rad = (2.0 * wheelbase * alpha.sin() / look).atan();
     let steer = (-steer_rad / car.cfg.max_road_wheel_deg.to_radians()).clamp(-1.0, 1.0);
     // Slowest corner in the braking distance ahead
-    let grip = 0.5 * (car.wheels[0].tyre.grip + car.wheels[1].tyre.grip);
+    // The tyres' grip now (temperature, wear) and on this water
+    let water = monzaire_physics::wet::grip(&car.compound().wet_traits(), car.water_mm, car.telemetry.speed_ms.max(20.0), 0.0);
+    let grip = 0.5 * (car.wheels[0].tyre.grip + car.wheels[1].tyre.grip) * water;
     let mut v_allow = f64::INFINITY;
     let sp = sim.track.spacing();
     let m = sim.track.points.len();
@@ -191,7 +200,7 @@ fn autopilot(mut sim: ResMut<Sim>, shots: Option<Res<ShotRun>>, time: Res<Time>,
         let (mu, c) = (1.45 * grip, 2.7 / 808.0);
         let v_corner = if k > mu * c + 1e-4 { (mu * 9.81 / (k - mu * c)).sqrt() } else { 120.0 };
         // Braking from v to v_c over d, at a deceleration that grows with the downforce
-        let a = 12.0 + 0.0028 * v_corner * v_corner;
+        let a = (12.0 + 0.0028 * v_corner * v_corner) * grip.min(1.0);
         v_allow = v_allow.min((v_corner * v_corner + 2.0 * a * d).sqrt());
         d += sp;
     }
@@ -255,7 +264,7 @@ fn spawn_hud(commands: &mut Commands) {
                 });
         });
     commands.spawn((
-        Text::new("W/S acelerar/frear | A/D virar | E/Q marchas | T auto/manual | X modo reta | C camera | R volta a pista | P piloto automatico"),
+        Text::new("W/S acelerar/frear | A/D virar | E/Q marchas | T auto/manual | X modo reta | K chuva | Y pneus | C camera | R volta a pista | P piloto automatico"),
         TextFont { font_size: FontSize::Px(14.0), ..default() },
         TextColor(Color::srgba(1.0, 1.0, 1.0, 0.75)),
         Node { position_type: PositionType::Absolute, top: Val::Px(12.0), left: Val::Px(14.0), ..default() },
@@ -287,6 +296,17 @@ fn read_input(
         brake = brake.max(pad.get(GamepadButton::LeftTrigger2).unwrap_or(0.0) as f64);
         shift_up |= pad.pressed(GamepadButton::RightTrigger);
         shift_down |= pad.pressed(GamepadButton::LeftTrigger);
+    }
+    // Weather: dry, damp, wet, standing water; and the tyres for it (fitted fresh, as at a pit stop)
+    if keys.just_pressed(KeyCode::KeyK) {
+        let levels = [0.0, 0.3, 1.0, 2.5];
+        let i = levels.iter().position(|&w| (w - sim.car.water_mm).abs() < 1e-6).unwrap_or(0);
+        sim.car.water_mm = levels[(i + 1) % levels.len()];
+    }
+    if keys.just_pressed(KeyCode::KeyY) {
+        let all = Compound::ALL;
+        let i = all.iter().position(|&c| c == sim.car.compound()).unwrap_or(0);
+        sim.car.fit_tyres(all[(i + 1) % all.len()]);
     }
     let speed = sim.car.telemetry.speed_ms;
     let steer = if let Some(s) = pad_steer {
@@ -415,6 +435,21 @@ fn follow_camera(time: Res<Time>, sim: Res<Sim>, mode: Res<CameraMode>, mut cam:
     }
 }
 
+/// The sky, sun, ambient and haze follow the water on the road: overcast and grey in the rain
+fn weather_look(sim: Res<Sim>, mut clear: ResMut<ClearColor>, mut ambient: ResMut<GlobalAmbientLight>, mut sun: Query<&mut DirectionalLight>, mut fog: Query<&mut DistanceFog>) {
+    let w = monzaire_physics::wet::wetness(sim.car.water_mm) as f32;
+    let mix = |a: [f32; 3], b: [f32; 3]| Color::srgb(a[0] + (b[0] - a[0]) * w, a[1] + (b[1] - a[1]) * w, a[2] + (b[2] - a[2]) * w);
+    clear.0 = mix([0.52, 0.7, 0.92], [0.42, 0.45, 0.5]);
+    ambient.brightness = 900.0 - 250.0 * w;
+    for mut l in &mut sun {
+        l.illuminance = 11_000.0 * (1.0 - 0.75 * w);
+    }
+    for mut f in &mut fog {
+        f.color = mix([0.62, 0.74, 0.9], [0.5, 0.53, 0.57]);
+        f.falloff = FogFalloff::from_visibility_colors(1800.0 - 1350.0 * w, mix([0.4, 0.5, 0.65], [0.38, 0.4, 0.43]), mix([0.8, 0.85, 0.95], [0.6, 0.62, 0.65]));
+    }
+}
+
 fn fmt_time(t: Option<f64>) -> String {
     match t {
         Some(t) => format!("{}:{:06.3}", (t / 60.0) as u32, t % 60.0),
@@ -431,11 +466,13 @@ fn update_hud(sim: Res<Sim>, mut text: Query<&mut Text, With<Hud>>, mut rpm: Que
     };
     if let Ok(mut txt) = text.single_mut() {
         txt.0 = format!(
-            "{gear}  {:>3} km/h  {:>5.0} rpm  {}{}\nVolta {}  Melhor {}  Ultima {}\nPneus C  {:>3.0} {:>3.0} / {:>3.0} {:>3.0}   psi {:>4.1} {:>4.1} / {:>4.1} {:>4.1}\nFreios C {:>4.0} {:>4.0} / {:>4.0} {:>4.0}   Balanco {:>2.0}%  Embr {:>3.0}%",
+            "{gear}  {:>3} km/h  {:>5.0} rpm  {}{}   Pneu {}  {}\nVolta {}  Melhor {}  Ultima {}\nPneus C  {:>3.0} {:>3.0} / {:>3.0} {:>3.0}   psi {:>4.1} {:>4.1} / {:>4.1} {:>4.1}\nFreios C {:>4.0} {:>4.0} / {:>4.0} {:>4.0}   Balanco {:>2.0}%  Embr {:>3.0}%",
             (t.speed_ms * 3.6).round(),
             t.rpm,
             if sim.car.auto_shift { "AUTO" } else { "MANUAL" },
             if t.straight_mode { "  RETA" } else { "" },
+            sim.car.compound().letter(),
+            match sim.car.water_mm { w if w <= 0.0 => "Seco".to_string(), w if w < 0.5 => format!("Umido {w:.1}mm"), w if w < 1.5 => format!("Molhado {w:.1}mm"), w => format!("Agua {w:.1}mm") },
             fmt_time(Some(sim.elapsed - sim.lap_start)),
             fmt_time(sim.best_lap),
             fmt_time(sim.last_lap),

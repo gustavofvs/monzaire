@@ -4,7 +4,9 @@
 //! function of the disc temperature. Translated from LibreCorsa `VehiclePhysics.ts` (`updateThermal`) and
 //! `brake-physics.ts` (MIT, commit 70b4bf7fb).
 
+use crate::config::Compound;
 use crate::lut::Lut;
+use crate::wet::{self, WetTraits};
 
 const ROAD_CONDUCTANCE: f64 = 30.0;
 const BAND_TREAD_CONDUCTANCE: f64 = 2.0;
@@ -41,16 +43,19 @@ pub struct TyreThermalSpec {
     pub wear_per_j: f64,
     /// Temperature window of the grip curve's peak, for graining and blistering
     pub peak_window_c: (f64, f64),
+    /// How the compound behaves on water
+    pub wet: WetTraits,
+    /// Size against the front tyre (scales its road conductance)
+    pub size: f64,
 }
 
 impl TyreThermalSpec {
-    pub fn lc26_soft(optimal_psi: f64, size: f64) -> Self {
-        let curve = [
-            (0.0, 0.75), (20.0, 0.8), (40.0, 0.85), (60.0, 0.9), (90.0, 0.995), (95.0, 1.0), (110.0, 1.0),
-            (115.0, 0.995), (140.0, 0.96), (180.0, 0.94), (240.0, 0.88), (300.0, 0.6),
-        ];
+    pub fn lc26(compound: Compound, optimal_psi: f64, size: f64) -> Self {
+        let curve = compound.grip_curve();
+        let peak = curve.iter().map(|p| p.1).fold(0.0, f64::max);
+        let top: Vec<f64> = curve.iter().filter(|p| p.1 >= peak - 1e-6).map(|p| p.0).collect();
         Self {
-            grip_curve: Lut::new(&curve),
+            grip_curve: Lut::new(curve),
             surface_heat_capacity: 1500.0 * size,
             core_heat_capacity: 9500.0 * size,
             slip_heat_share: 0.35,
@@ -65,8 +70,10 @@ impl TyreThermalSpec {
             cold_psi: optimal_psi - 1.5,
             cold_ref_c: 80.0,
             pressure_grip_sensitivity: 1.0,
-            wear_per_j: 4.1e-8 * 0.35,
-            peak_window_c: (95.0, 110.0),
+            wear_per_j: 4.1e-8 * 0.35 * compound.wear_share(),
+            peak_window_c: (top[0], top[top.len() - 1]),
+            wet: compound.wet_traits(),
+            size,
         }
     }
 }
@@ -143,11 +150,18 @@ pub struct TyreWork {
     pub rotation: f64,
     pub rim_speed: f64,
     pub combined_slip: f64,
+    /// How wet the road is (0…1)
+    pub wetness: f64,
 }
 
 pub fn step_tyre(s: &mut TyreState, spec: &TyreThermalSpec, work: &TyreWork, ambient_c: f64, track_c: f64, dt: f64) {
     let v = work.rolling_speed.abs();
-    let hyst = spec.hysteresis * work.fz * v;
+    // A rain tyre on a dry road squirms and runs hot; water on the road cools every tread
+    let heat_scale = wet::heat_scale(&spec.wet, work.wetness);
+    let slip_power = work.slip_power * heat_scale;
+    let hyst = spec.hysteresis * work.fz * v * heat_scale;
+    let road_g = (ROAD_CONDUCTANCE + wet::road_cooling(work.wetness, v)) * spec.size;
+    let spray = wet::spray_cooling(work.wetness, v) * spec.size;
     let inward = if work.is_left { -1.0 } else { 1.0 };
     let fy_in = inward * work.fy / work.fz.max(500.0);
     let bias = (-work.camber_in * spec.band_spread_camber + fy_in * spec.band_spread_lateral).clamp(-0.75, 0.75);
@@ -161,9 +175,9 @@ pub fn step_tyre(s: &mut TyreState, spec: &TyreThermalSpec, work: &TyreWork, amb
         let share = s.band_load[b] * 3.0;
         let to_core = spec.surface_to_core * (s.band_surface_c[b] - s.band_core_c[b]);
         let surf_cool = (spec.surface_cooling[0] + spec.surface_cooling[1] * v) * (s.band_surface_c[b] - ambient_c);
-        let road = if work.fz > 0.0 { ROAD_CONDUCTANCE * share * (s.band_surface_c[b] - track_c) } else { 0.0 };
-        let core_cool = (spec.core_cooling[0] + spec.core_cooling[1] * v) * (s.band_core_c[b] - ambient_c);
-        s.band_surface_c[b] += (spec.slip_heat_share * work.slip_power * share - to_core - surf_cool - road) / spec.surface_heat_capacity * dt;
+        let road = if work.fz > 0.0 { road_g * share * (s.band_surface_c[b] - track_c) } else { 0.0 };
+        let core_cool = (spec.core_cooling[0] + spec.core_cooling[1] * v + spray) * (s.band_core_c[b] - ambient_c);
+        s.band_surface_c[b] += (spec.slip_heat_share * slip_power * share - to_core - surf_cool - road) / spec.surface_heat_capacity * dt;
         s.band_core_c[b] += (hyst * share + to_core - core_cool) / spec.core_heat_capacity * dt;
     }
     let ks = 3.0 * BAND_TREAD_CONDUCTANCE / spec.surface_heat_capacity * dt;
@@ -174,7 +188,7 @@ pub fn step_tyre(s: &mut TyreState, spec: &TyreThermalSpec, work: &TyreWork, amb
     s.core_c = s.band_core_c.iter().sum::<f64>() / 3.0;
 
     // Wear by the sliding energy, and flat spots where a locked wheel's patch slides on one sector
-    let wear = (work.slip_power * spec.wear_per_j + work.fz * v * 2.5e-10) * dt;
+    let wear = (slip_power * spec.wear_per_j + work.fz * v * 2.5e-10) * dt * wet::wear_scale(&spec.wet, work.wetness);
     s.wear = (s.wear + wear).min(1.0);
     let n = FLAT_SPOT_SECTORS;
     let sec = (((work.rotation / std::f64::consts::TAU) * n as f64).floor() as i64).rem_euclid(n as i64) as usize;
@@ -294,10 +308,10 @@ mod tests {
 
     #[test]
     fn sliding_heats_the_tread_and_raises_the_pressure() {
-        let spec = TyreThermalSpec::lc26_soft(23.5, 1.0);
+        let spec = TyreThermalSpec::lc26(Compound::Soft, 23.5, 1.0);
         let mut s = TyreState::blanket(&spec);
         let p0 = s.pressure_psi;
-        let w = TyreWork { slip_power: 40_000.0, fz: 5000.0, rolling_speed: 50.0, fy: 8000.0, camber_in: 0.045, is_left: true, sliding_speed: 3.0, rotation: 0.0, rim_speed: 50.0, combined_slip: 0.8 };
+        let w = TyreWork { slip_power: 40_000.0, fz: 5000.0, rolling_speed: 50.0, fy: 8000.0, camber_in: 0.045, is_left: true, sliding_speed: 3.0, rotation: 0.0, rim_speed: 50.0, combined_slip: 0.8, wetness: 0.0 };
         for _ in 0..10_000 {
             step_tyre(&mut s, &spec, &w, 27.0, 41.0, 0.002);
         }

@@ -10,6 +10,7 @@ pub mod lut;
 pub mod thermal;
 pub mod tyre;
 pub mod vehicle;
+pub mod wet;
 
-pub use config::{CarConfig, Lc26};
+pub use config::{CarConfig, Compound, Lc26};
 pub use vehicle::{FlatGround, Ground, GroundHit, Inputs, Telemetry, Vehicle, FIXED_DT};

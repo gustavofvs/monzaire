@@ -162,13 +162,14 @@ impl Track {
 impl Ground for Track {
     fn query(&self, x: f64, z: f64) -> GroundHit {
         let d = self.locate(x, z).lateral.abs();
-        let (grip, drag) = if d <= HALF_WIDTH {
-            (1.0, 0.0)
+        // Asphalt, painted kerb, grass (LibreCorsa's surface table: kerbs go slick in the wet)
+        let (grip, drag, wet_friction) = if d <= HALF_WIDTH {
+            (1.0, 0.0, 1.0)
         } else if d <= HALF_WIDTH + KERB_WIDTH {
-            (0.95, 0.0)
+            (0.96, 0.0, 0.72)
         } else {
-            (0.6, 0.05)
+            (0.6, 0.04, 0.55)
         };
-        GroundHit { height: 0.0, normal: DVec3::Y, grip, drag }
+        GroundHit { height: 0.0, normal: DVec3::Y, grip, drag, wet_friction }
     }
 }
