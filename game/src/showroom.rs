@@ -8,6 +8,7 @@ use bevy::light::CascadeShadowConfigBuilder;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::asset::RenderAssetUsages;
 use bevy::pbr::{DistanceFog, FogFalloff};
+use bevy::light::{FogVolume, VolumetricFog, VolumetricLight};
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::gltf::GltfMaterialName;
@@ -33,6 +34,37 @@ struct MapRibbon;
 #[derive(Component)]
 struct EmptyPlinth;
 
+/// A light that sweeps the studio, like a stage show
+#[derive(Component)]
+struct Sweep {
+    base: Vec3,
+    phase: f32,
+}
+
+/// A speck of dust drifting through the light beams
+#[derive(Component)]
+struct Mote {
+    speed: f32,
+    phase: f32,
+}
+
+/// The ring that pulses out from the turntable
+#[derive(Component)]
+struct Pulse(Handle<StandardMaterial>);
+
+/// A wall light bar, its brightness waving along the row
+#[derive(Component)]
+struct Bar(usize, Handle<StandardMaterial>, LinearRgba);
+
+/// A cheap repeatable "random" number in 0..1
+fn hash(n: u32) -> f32 {
+    let mut x = n.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x2C1B_3C6D);
+    x ^= x >> 12;
+    (x & 0xFFFF) as f32 / 65535.0
+}
+
 /// What is on show and where the camera is going
 #[derive(Resource, Default)]
 struct Stage {
@@ -48,7 +80,7 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<Stage>()
         .add_systems(OnEnter(AppState::Menu), spawn)
         .add_systems(OnExit(AppState::Menu), despawn)
-        .add_systems(Update, (show_car, show_map, paint, turn, glide).run_if(in_state(AppState::Menu)));
+        .add_systems(Update, (show_car, show_map, paint, turn, glide, sweep, motes, pulse, bars).run_if(in_state(AppState::Menu)));
 }
 
 fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, mut stage: ResMut<Stage>) {
@@ -62,6 +94,8 @@ fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         Tonemapping::AgX,
         Bloom { intensity: 0.22, ..Bloom::NATURAL },
         DistanceFog { color: Color::srgb(0.004, 0.004, 0.006), falloff: FogFalloff::Linear { start: 30.0, end: 140.0 }, ..default() },
+        // Haze in the air, so the lights cut beams through it
+        VolumetricFog { ambient_intensity: 0.0, jitter: 0.5, ..default() },
         Transform::from_xyz(5.5, 1.4, 5.5).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y),
     ));
     // A black, glossy studio floor that mirrors the lights
@@ -88,16 +122,52 @@ fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     // Light bars on the far walls, the studio's only décor
     let bar = materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(2.2, 2.2, 2.4), ..default() });
     let red = materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(5.0, 0.3, 0.2), ..default() });
-    for k in 0..9 {
-        let a = -1.3 + k as f32 * 0.32;
+    let _ = &red;
+    for k in 0..15 {
+        let a = -1.6 + k as f32 * 0.23;
         let p = Vec3::new(a.sin() * 26.0, 3.2, -a.cos() * 26.0);
+        let colour = if k % 7 == 3 { LinearRgba::rgb(5.0, 0.3, 0.2) } else { LinearRgba::rgb(2.2, 2.2, 2.4) };
+        let m = materials.add(StandardMaterial { base_color: Color::BLACK, emissive: colour, ..default() });
         commands.spawn((
             Showroom,
+            Bar(k, m.clone(), colour),
             Mesh3d(meshes.add(Cuboid::new(0.12, 5.5, 0.12))),
-            MeshMaterial3d(if k == 4 { red.clone() } else { bar.clone() }),
+            MeshMaterial3d(m),
             Transform::from_translation(p),
         ));
     }
+    // The haze: a box of fog over the studio
+    commands.spawn((Showroom, FogVolume { density_factor: 0.012, scattering: 0.6, absorption: 0.05, ..default() }, Transform::from_xyz(0.0, 6.0, 0.0).with_scale(Vec3::new(56.0, 14.0, 56.0))));
+    // Beams straight down onto the car
+    for (x, z) in [(0.0, 0.0), (-3.2, 1.0)] {
+        commands.spawn((
+            Showroom,
+            VolumetricLight,
+            SpotLight { intensity: 5_000_000.0, range: 30.0, outer_angle: 0.22, inner_angle: 0.1, shadow_maps_enabled: true, color: Color::srgb(1.0, 0.98, 0.95), ..default() },
+            Transform::from_xyz(x, 13.0, z).looking_at(Vec3::new(x * 0.4, 0.0, 0.0), Vec3::Z),
+        ));
+    }
+    // Two red lights sweeping the room from behind
+    for (k, x) in [-9.0f32, 9.0].into_iter().enumerate() {
+        let base = Vec3::new(x, 11.0, -12.0);
+        commands.spawn((
+            Showroom,
+            VolumetricLight,
+            Sweep { base, phase: k as f32 * 2.1 },
+            SpotLight { intensity: 6_000_000.0, range: 45.0, outer_angle: 0.16, inner_angle: 0.06, shadow_maps_enabled: true, color: Color::srgb(1.0, 0.16, 0.1), ..default() },
+            Transform::from_translation(base).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+    }
+    // Dust in the light
+    let speck = meshes.add(Sphere::new(0.014).mesh().ico(1).unwrap());
+    let speck_mat = materials.add(StandardMaterial { base_color: Color::srgba(1.0, 1.0, 1.0, 0.6), emissive: LinearRgba::rgb(1.6, 1.5, 1.4), unlit: true, alpha_mode: AlphaMode::Add, ..default() });
+    for n in 0..260u32 {
+        let p = Vec3::new(hash(n * 3) * 14.0 - 7.0, hash(n * 3 + 1) * 8.0, hash(n * 3 + 2) * 14.0 - 7.0);
+        commands.spawn((Showroom, Mote { speed: 0.05 + hash(n + 999) * 0.12, phase: hash(n + 4242) * 6.28 }, Mesh3d(speck.clone()), MeshMaterial3d(speck_mat.clone()), Transform::from_translation(p)));
+    }
+    // The pulse ring
+    let ring = materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(4.0, 0.25, 0.15), alpha_mode: AlphaMode::Add, unlit: true, ..default() });
+    commands.spawn((Showroom, Pulse(ring.clone()), Mesh3d(meshes.add(Torus::new(3.45, 3.5))), MeshMaterial3d(ring), Transform::from_xyz(0.0, 0.02, 0.0)));
     commands.spawn((
         Showroom,
         Mesh3d(meshes.add(Cuboid::new(16.0, 0.05, 0.6))),
@@ -297,7 +367,7 @@ fn glide(time: Res<Time>, menu: Res<Menu>, mut stage: ResMut<Stage>, mut cam: Qu
         // Low and wide, the car to the left of the menu
         Screen::Main => (Vec3::new(-0.4, 1.9, 9.6), Vec3::new(-1.7, -0.25, 0.0)),
         // Close on the car, room on the right for its sheet
-        Screen::Car => (Vec3::new(2.2, 1.1, 7.4), Vec3::new(2.4, 0.5, 0.0)),
+        Screen::Car => (Vec3::new(-0.6, 2.6, 10.5), Vec3::new(-1.2, -0.9, 0.0)),
         // Above the map
         Screen::Track => (MAP_AT + Vec3::new(-8.0, 46.0, 40.0), MAP_AT + Vec3::new(-9.0, 0.0, 11.0)),
         // Behind the car, high, out of the way of the panel
@@ -315,5 +385,48 @@ fn glide(time: Res<Time>, menu: Res<Menu>, mut stage: ResMut<Stage>, mut cam: Qu
     stage.look = stage.look.lerp(look, k);
     for mut tr in &mut cam {
         *tr = Transform::from_translation(stage.eye).looking_at(stage.look, Vec3::Y);
+    }
+}
+
+fn sweep(time: Res<Time>, mut lights: Query<(&Sweep, &mut Transform)>) {
+    let t = time.elapsed_secs();
+    for (s, mut tr) in &mut lights {
+        let target = Vec3::new((t * 0.35 + s.phase).sin() * 9.0, 0.0, (t * 0.23 + s.phase).cos() * 5.0);
+        *tr = Transform::from_translation(s.base).looking_at(target, Vec3::Y);
+    }
+}
+
+fn motes(time: Res<Time>, mut motes: Query<(&Mote, &mut Transform)>) {
+    let (t, dt) = (time.elapsed_secs(), time.delta_secs());
+    for (m, mut tr) in &mut motes {
+        tr.translation.y += m.speed * dt;
+        tr.translation.x += (t * 0.3 + m.phase).sin() * 0.04 * dt;
+        tr.translation.z += (t * 0.25 + m.phase * 1.7).cos() * 0.04 * dt;
+        if tr.translation.y > 8.0 {
+            tr.translation.y = 0.0;
+        }
+    }
+}
+
+fn pulse(time: Res<Time>, mut rings: Query<(&Pulse, &mut Transform)>, mut materials: ResMut<Assets<StandardMaterial>>) {
+    let k = (time.elapsed_secs() / 3.2).fract();
+    for (p, mut tr) in &mut rings {
+        let s = 1.0 + k * 2.6;
+        tr.scale = Vec3::new(s, 1.0, s);
+        if let Some(mut m) = materials.get_mut(&p.0) {
+            let a = (1.0 - k).powi(2);
+            m.emissive = LinearRgba::rgb(4.0 * a, 0.25 * a, 0.15 * a);
+        }
+    }
+}
+
+fn bars(time: Res<Time>, bars: Query<&Bar>, mut materials: ResMut<Assets<StandardMaterial>>) {
+    let t = time.elapsed_secs();
+    for b in &bars {
+        // A wave running along the wall
+        let w = 0.35 + 0.65 * (((t * 1.4 - b.0 as f32 * 0.45).sin() + 1.0) * 0.5).powi(3);
+        if let Some(mut m) = materials.get_mut(&b.1) {
+            m.emissive = b.2 * w;
+        }
     }
 }

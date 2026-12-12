@@ -516,6 +516,10 @@ struct Enter(f32);
 #[derive(Component)]
 struct Backdrop(f32);
 
+/// A streak's progress across the screen (starts below 0: a delay)
+#[derive(Component)]
+struct Streak(f32);
+
 // The palette: Apple's dark system colours
 const ACCENT: Color = Color::srgb(0.93, 0.13, 0.1); // the one accent: racing red
 const GREEN: Color = ACCENT;
@@ -756,10 +760,23 @@ fn wallpaper() -> BackgroundGradient {
     ])
 }
 
+/// Liquid glass: a dark tint, a sheen of light across it that drifts as you look, a bright rim
+#[derive(Component)]
+struct LiquidGlass(f32);
+
+fn glass_fill(tint: f32, angle: f32) -> BackgroundGradient {
+    let w = |a: f32| Color::srgba(1.0, 1.0, 1.0, a);
+    BackgroundGradient(vec![
+        Gradient::Linear(LinearGradient::new(angle, vec![ColorStop::auto(w(0.15)), ColorStop::new(w(0.035), Val::Percent(30.0)), ColorStop::new(w(0.0), Val::Percent(55.0)), ColorStop::new(w(0.02), Val::Percent(80.0)), ColorStop::auto(w(0.08))])),
+        Gradient::Linear(LinearGradient::to_bottom(vec![ColorStop::auto(Color::srgba(0.09, 0.09, 0.11, tint)), ColorStop::auto(Color::srgba(0.03, 0.03, 0.04, tint + 0.1))])),
+    ])
+}
+
 fn glass(px: f32) -> impl Bundle {
     (
-        BackgroundColor(CARD),
-        BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.09)),
+        LiquidGlass(0.6),
+        glass_fill(0.5, 0.6),
+        BorderColor { top: Color::srgba(1.0, 1.0, 1.0, 0.28), left: Color::srgba(1.0, 1.0, 1.0, 0.16), right: Color::srgba(1.0, 1.0, 1.0, 0.08), bottom: Color::srgba(1.0, 1.0, 1.0, 0.05) },
         BoxShadow::new(Color::srgba(0.0, 0.0, 0.0, 0.55), Val::Px(0.0), Val::Px(24.0), Val::Px(0.0), Val::Px(64.0)),
         Node { padding: UiRect::all(Val::Px(px)), border: UiRect::all(Val::Px(1.0)), border_radius: radius(28.0), flex_direction: FlexDirection::Column, ..default() },
     )
@@ -774,8 +791,10 @@ fn item_bundle(index: usize, style: RowStyle, node: Node, bg: Color) -> impl Bun
 fn group(parent: &mut ChildSpawnerCommands, rows: &[(usize, Item)], s: &Settings, width: Val) {
     parent
         .spawn((
-            Node { flex_direction: FlexDirection::Column, width, border_radius: radius(14.0), overflow: Overflow::clip(), ..default() },
-            BackgroundColor(GROUP),
+            Node { flex_direction: FlexDirection::Column, width, border_radius: radius(16.0), border: UiRect::all(Val::Px(1.0)), overflow: Overflow::clip(), ..default() },
+            LiquidGlass(2.2),
+            glass_fill(0.55, 2.2),
+            BorderColor { top: Color::srgba(1.0, 1.0, 1.0, 0.22), left: Color::srgba(1.0, 1.0, 1.0, 0.12), right: Color::srgba(1.0, 1.0, 1.0, 0.06), bottom: Color::srgba(1.0, 1.0, 1.0, 0.04) },
         ))
         .with_children(|g| {
             let n = rows.len();
@@ -961,7 +980,7 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
                     .insert(Node { position_type: PositionType::Absolute, right: Val::Px(70.0), bottom: Val::Px(90.0), width: Val::Px(500.0), padding: UiRect::all(Val::Px(28.0)), border: UiRect::all(Val::Px(1.0)), border_radius: radius(22.0), flex_direction: FlexDirection::Column, ..default() })
                     .with_children(|d| detail(d, false));
                 // Where you will race
-                root.spawn((Node { position_type: PositionType::Absolute, right: Val::Px(70.0), top: Val::Px(78.0), flex_direction: FlexDirection::Row, column_gap: Val::Px(10.0), align_items: AlignItems::Center, padding: UiRect::axes(Val::Px(18.0), Val::Px(10.0)), border_radius: radius(22.0), ..default() }, BackgroundColor(CARD), Enter(0.0), UiTransform::IDENTITY))
+                root.spawn((Node { position_type: PositionType::Absolute, right: Val::Px(70.0), top: Val::Px(78.0), flex_direction: FlexDirection::Row, column_gap: Val::Px(10.0), align_items: AlignItems::Center, padding: UiRect::axes(Val::Px(18.0), Val::Px(10.0)), border_radius: radius(22.0), border: UiRect::all(Val::Px(1.0)), ..default() }, LiquidGlass(1.0), glass_fill(0.45, 1.0), BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.16)), Enter(0.0), UiTransform::IDENTITY))
                     .with_children(|t| {
                         t.spawn((Node { width: Val::Px(8.0), height: Val::Px(8.0), border_radius: radius(4.0), ..default() }, BackgroundColor(ACCENT)));
                         let info = track_info(&s.track);
@@ -979,14 +998,16 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
                 });
             }
             Screen::Car => {
-                root.spawn((content, enter)).with_children(|c| {
+                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(60.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(14.0), ..default() }, enter)).with_children(|c| {
                     back_link(c, 0);
-                    header(c, "Carro", "Cada um com a física do carro de verdade.");
-                    c.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(28.0), align_items: AlignItems::FlexStart, margin: UiRect::top(Val::Px(8.0)), ..default() }).with_children(|r| {
-                        group(r, &pick(&|i| matches!(i, Item::PickCar(_))), s, Val::Px(420.0));
-                        r.spawn(glass(36.0)).insert(Node { width: Val::Px(640.0), padding: UiRect::all(Val::Px(36.0)), border: UiRect::all(Val::Px(1.0)), border_radius: radius(28.0), flex_direction: FlexDirection::Column, ..default() }).with_children(|d| detail(d, true));
-                    });
+                    c.spawn(display("Carro", 60.0, LABEL));
+                    c.spawn(text("Cada um com a física do carro de verdade.", 17.0, FontWeight::NORMAL, SECONDARY));
+                    c.spawn(Node { height: Val::Px(6.0), ..default() });
+                    group(c, &pick(&|i| matches!(i, Item::PickCar(_))), s, Val::Px(440.0));
                 });
+                root.spawn((glass(30.0), Enter(0.0), UiTransform::IDENTITY))
+                    .insert(Node { position_type: PositionType::Absolute, right: Val::Px(70.0), bottom: Val::Px(80.0), width: Val::Px(620.0), padding: UiRect::all(Val::Px(30.0)), border: UiRect::all(Val::Px(1.0)), border_radius: radius(26.0), flex_direction: FlexDirection::Column, ..default() })
+                    .with_children(|d| detail(d, true));
             }
             Screen::Track => {
                 root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(60.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(14.0), ..default() }, enter)).with_children(|c| {
@@ -1014,7 +1035,7 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
             Screen::Settings(t) | Screen::PauseSettings(t) => {
                 let mut panel = root.spawn((content, enter));
                 if in_session {
-                    panel.insert((BackgroundColor(CARD), Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(18.0), padding: UiRect::all(Val::Px(36.0)), border_radius: radius(28.0), ..default() }));
+                    panel.insert((LiquidGlass(0.4), glass_fill(0.6, 0.4), Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(18.0), padding: UiRect::all(Val::Px(36.0)), border_radius: radius(28.0), ..default() }));
                 }
                 panel.with_children(|c| {
                     back_link(c, 0);
@@ -1047,6 +1068,15 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
         }
         if !in_session {
             hints(root);
+        }
+        // Light streaks across the screen on every change, like a car flashing past
+        for (k, (y, w, delay)) in [(22.0, 46.0, 0.0), (61.0, 30.0, 0.06), (83.0, 38.0, 0.11)].into_iter().enumerate() {
+            root.spawn((
+                Streak(-delay - k as f32 * 0.0),
+                Node { position_type: PositionType::Absolute, top: Val::Percent(y), left: Val::Percent(0.0), width: Val::Percent(w), height: Val::Px(if k == 0 { 3.0 } else { 2.0 }), ..default() },
+                BackgroundGradient(vec![Gradient::Linear(LinearGradient::new(LinearGradient::TO_RIGHT, vec![ColorStop::auto(ACCENT.with_alpha(0.0)), ColorStop::new(ACCENT.with_alpha(0.9), Val::Percent(80.0)), ColorStop::auto(Color::srgba(1.0, 0.85, 0.8, 1.0))]))]),
+                UiTransform::from_translation(Val2::percent(-120.0, 0.0)),
+            ));
         }
     });
 }
@@ -1086,7 +1116,7 @@ pub fn plugin(app: &mut App) {
         .init_resource::<Paused>()
         .add_systems(PreStartup, load_font)
         .add_systems(OnEnter(AppState::Menu), enter_menu)
-        .add_systems(Update, (rebuild, navigate, refresh, animate, menu_shots).chain());
+        .add_systems(Update, (rebuild, navigate, refresh, animate, shimmer, menu_shots).chain());
 }
 
 fn enter_menu(mut commands: Commands, mut menu: ResMut<Menu>) {
@@ -1509,5 +1539,24 @@ fn menu_shots(mut commands: Commands, time: Res<Time>, mut menu: ResMut<Menu>, m
 pub fn leave_menu(mut commands: Commands, cams: Query<Entity, With<MenuCamera>>) {
     for e in &cams {
         commands.entity(e).despawn();
+    }
+}
+
+/// The glass sheen drifts; the streaks fly across and go
+fn shimmer(mut commands: Commands, time: Res<Time>, mut glass: Query<(&LiquidGlass, &mut BackgroundGradient), Without<Streak>>, mut streaks: Query<(Entity, &mut Streak, &mut UiTransform)>) {
+    let t = time.elapsed_secs();
+    for (g, mut bg) in &mut glass {
+        if let Some(Gradient::Linear(l)) = bg.0.first_mut() {
+            l.angle = g.0 + (t * 0.35 + g.0).sin() * 0.35;
+        }
+    }
+    for (e, mut s, mut tr) in &mut streaks {
+        s.0 += time.delta_secs() / 0.55;
+        let k = s.0.clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - k).powi(3);
+        tr.translation = Val2::percent(-120.0 + eased * 420.0, 0.0);
+        if s.0 >= 1.0 {
+            commands.entity(e).despawn();
+        }
     }
 }
