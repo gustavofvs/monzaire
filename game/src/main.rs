@@ -18,6 +18,7 @@ mod haptics;
 mod lc_sim;
 mod lc_track;
 mod menu;
+mod modes;
 mod scenery;
 mod showroom;
 #[allow(dead_code)]
@@ -170,6 +171,8 @@ fn main() {
         .insert_resource(ClearColor(Color::srgb(0.52, 0.7, 0.92)))
         .insert_resource(GlobalAmbientLight { color: Color::srgb(0.75, 0.82, 1.0), brightness: 900.0, ..default() })
         .init_resource::<CameraMode>()
+        .insert_resource(modes::Records::load())
+        .init_resource::<modes::Timing>()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Monzaire".into(),
@@ -184,13 +187,13 @@ fn main() {
         .add_plugins((menu::plugin, showroom::plugin))
         .add_systems(OnEnter(AppState::Driving), (menu::leave_menu, start_session, setup).chain())
         .add_systems(Update, (read_input, step_physics).chain().run_if(driving.clone()).run_if(running))
-        .add_systems(Update, (sync_car, follow_camera, update_hud, shot_run, apply_settings, session_command).chain().after(step_physics).run_if(driving.clone()))
+        .add_systems(Update, (sync_car, suspension_arms, follow_camera, update_hud, modes::track_lap, modes::update_hud, modes::late_font, shot_run, apply_settings, session_command).chain().after(step_physics).run_if(driving.clone()))
         .add_systems(Update, (track_model::prepare, car_model::rig, car_model::animate, update_tyres, tyre_visual::fly_marbles, engine_audio::update).chain().after(sync_car).run_if(driving))
         .run();
 }
 
 /// Start the physics process with the chosen car and circuit
-fn start_session(mut commands: Commands, settings: Res<Settings>, pad: NonSend<haptics::Pad>, mut mode: ResMut<CameraMode>) {
+fn start_session(mut commands: Commands, settings: Res<Settings>, menu: Res<menu::Menu>, records: Res<modes::Records>, pad: NonSend<haptics::Pad>, mut mode: ResMut<CameraMode>) {
     let track_dir = track_model::dir_for(&settings.track);
     let mut sim = match LcProcess::start(track_dir.as_deref(), &settings.car) {
         Ok(s) => s,
@@ -200,6 +203,7 @@ fn start_session(mut commands: Commands, settings: Res<Settings>, pad: NonSend<h
         }
     };
     sim.set_hd_haptics(pad.haptics.is_some());
+    commands.insert_resource(modes::Timing::new(menu.mode, &settings.car, &settings.track, &records));
     commands.insert_resource(Circuit::new(sim.track()));
     if let Some(dir) = &track_dir {
         commands.insert_resource(track_model::TrackModel { id: dir.file_name().unwrap().to_string_lossy().into_owned() });
@@ -376,6 +380,7 @@ fn setup(
     ));
 
     spawn_hud(&mut commands);
+    modes::spawn_hud(&mut commands);
     if let Ok(dir) = std::env::var("MONZAIRE_SHOTS") {
         let dir = std::path::PathBuf::from(dir);
         let _ = std::fs::create_dir_all(&dir);
@@ -746,5 +751,68 @@ fn update_hud(drive: Res<Drive>, settings: Res<Settings>, mut text: Query<&mut T
     }
     if let Ok(mut n) = ers.single_mut() {
         n.width = Val::Percent(f.ers_pct.clamp(0.0, 100.0));
+    }
+}
+
+/// A suspension link: from its pickup on the chassis (body space) to its joint on the upright (carrier space)
+#[derive(Component)]
+struct Link {
+    wheel: usize,
+    inner: Vec3,
+    outer: Vec3,
+}
+
+/// An open-wheeler's wishbones, track rods and pushrods, drawn as rods that follow the wheels as they steer and move
+#[allow(clippy::too_many_arguments)]
+fn suspension_arms(
+    mut commands: Commands,
+    mut made: Local<bool>,
+    settings: Res<Settings>,
+    car: Res<CarState>,
+    centres: Res<DrawnCentres>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut links: Query<(&Link, &mut Transform)>,
+) {
+    if !*made {
+        *made = true;
+        if settings.car != "lc26" {
+            return;
+        }
+        let rod = meshes.add(Cylinder::new(1.0, 1.0));
+        let carbon = materials.add(StandardMaterial { base_color: Color::srgb(0.04, 0.04, 0.045), perceptual_roughness: 0.35, metallic: 0.2, ..default() });
+        for i in 0..4 {
+            let c = centres.0[i];
+            let side = c.x.signum();
+            let front = i < 2;
+            let inner_x = side * if front { 0.2 } else { 0.32 };
+            let inward = -side * 0.13;
+            let (lo, hi) = (c.y - 0.06, c.y + if front { 0.14 } else { 0.1 });
+            // (inner in body space, outer on the upright, thickness)
+            let mut parts = vec![
+                (Vec3::new(inner_x, lo, c.z + 0.32), Vec3::new(inward, -0.13, 0.0), 0.017),
+                (Vec3::new(inner_x, lo, c.z - 0.32), Vec3::new(inward, -0.13, 0.0), 0.017),
+                (Vec3::new(inner_x, hi, c.z + 0.28), Vec3::new(inward, 0.15, 0.0), 0.015),
+                (Vec3::new(inner_x, hi, c.z - 0.28), Vec3::new(inward, 0.15, 0.0), 0.015),
+                // The pushrod, from low on the upright up to the rocker inside the body
+                (Vec3::new(side * 0.24, c.y + 0.26, c.z), Vec3::new(inward * 0.8, -0.1, 0.0), 0.013),
+            ];
+            // Track rod (front) or toe link (rear)
+            let tz = if front { 0.12 } else { -0.14 };
+            parts.push((Vec3::new(inner_x, c.y + 0.02, c.z + tz), Vec3::new(inward, 0.0, tz), 0.012));
+            for (inner, outer, r) in parts {
+                commands.spawn((Link { wheel: i, inner, outer }, Mesh3d(rod.clone()), MeshMaterial3d(carbon.clone()), Transform::from_scale(Vec3::new(r, 1.0, r))));
+            }
+        }
+        return;
+    }
+    for (l, mut t) in &mut links {
+        let w = &car.wheels[l.wheel];
+        let a = car.position + car.rotation * l.inner;
+        let b = w.hub + w.carrier * l.outer;
+        let d = b - a;
+        let len = d.length().max(0.01);
+        let r = t.scale.x;
+        *t = Transform { translation: (a + b) * 0.5, rotation: Quat::from_rotation_arc(Vec3::Y, d / len), scale: Vec3::new(r, len, r) };
     }
 }

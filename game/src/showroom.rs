@@ -303,9 +303,12 @@ fn glide(time: Res<Time>, menu: Res<Menu>, mut stage: ResMut<Stage>, mut cam: Qu
     let (eye, look) = match (menu.screen, menu.focus_index()) {
         // Each place on the title screen is its own shot: the car low in front, its side, the map, a close rear view, far away
         (Screen::Main, 0) => (Vec3::new(4.8, 1.0, 8.2), Vec3::new(-1.6, 0.9, 0.0)),
-        (Screen::Main, 1) => (Vec3::new(-1.0, 1.6, 11.0), Vec3::new(-2.6, 0.6, 0.0)),
-        (Screen::Main, 2) => map,
-        (Screen::Main, 3) => (Vec3::new(-6.4, 2.4, -5.2), Vec3::new(-0.8, 0.6, 1.4)),
+        (Screen::Main, 1) => (Vec3::new(-5.5, 1.3, 8.5), Vec3::new(-0.6, 0.7, 0.0)),
+        (Screen::Main, 2 | 3) => (Vec3::new(0.5, 0.6, 7.0), Vec3::new(-2.2, 0.6, 0.0)),
+        (Screen::Main, 4) => (Vec3::new(-1.0, 1.6, 11.0), Vec3::new(-2.6, 0.6, 0.0)),
+        (Screen::Main, 5) => map,
+        (Screen::Main, 6) => (Vec3::new(-6.4, 2.4, -5.2), Vec3::new(-0.8, 0.6, 1.4)),
+        (Screen::Career, _) => (Vec3::new(-2.0, 1.4, 10.0), Vec3::new(-2.4, 0.7, 0.0)),
         (Screen::Main, _) => (Vec3::new(16.0, 7.0, 20.0), Vec3::new(-3.0, 1.5, 0.0)),
         (Screen::Car, _) => (Vec3::new(1.5, 1.7, 10.5), Vec3::new(-1.4, 0.8, 0.0)),
         (Screen::Track, _) => map,

@@ -318,7 +318,7 @@ pub fn tracks() -> Vec<(String, String)> {
     track_list().iter().map(|t| (t.id.clone(), t.name.clone())).collect()
 }
 
-fn track_info(id: &str) -> &'static TrackInfo {
+pub fn track_info(id: &str) -> &'static TrackInfo {
     let l = track_list();
     l.iter().find(|t| t.id == id).unwrap_or(&l[l.len() - 1])
 }
@@ -334,6 +334,7 @@ fn track_name(id: &str) -> String {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Screen {
     Main,
+    Career,
     Car,
     Track,
     Settings(Tab),
@@ -401,6 +402,8 @@ enum Key {
 enum Item {
     Go(Screen),
     Drive,
+    Event(usize),
+    Soon(&'static str),
     Quit,
     Resume,
     Restart,
@@ -435,11 +438,13 @@ pub struct Menu {
     items: Vec<Item>,
     pub live_changed: bool,
     stick_wait: f32,
+    /// The mode the next session runs in
+    pub mode: crate::modes::Mode,
 }
 
 impl Default for Menu {
     fn default() -> Self {
-        Self { screen: Screen::Main, focus: 0, built: None, items: Vec::new(), live_changed: false, stick_wait: 0.0 }
+        Self { screen: Screen::Main, focus: 0, built: None, items: Vec::new(), live_changed: false, stick_wait: 0.0, mode: crate::modes::Mode::TimeAttack }
     }
 }
 
@@ -451,6 +456,7 @@ impl Menu {
     pub fn previewed_car(&self) -> Option<String> {
         match (self.screen, self.items.get(self.focus)) {
             (Screen::Car, Some(Item::PickCar(i))) => Some(CARS[*i].id.to_string()),
+            (Screen::Career, Some(Item::Event(k))) => Some(crate::modes::EVENTS[*k].car.to_string()),
             _ => None,
         }
     }
@@ -521,6 +527,11 @@ pub struct MenuCamera;
 #[derive(Component)]
 enum Detail {
     Headline,
+    EventName,
+    EventPlace,
+    EventBlurb,
+    EventTarget(usize),
+    EventMine,
     Subhead,
     TrackName,
     TrackPlace,
@@ -574,7 +585,7 @@ fn load_font(mut fonts: ResMut<Assets<Font>>) {
     }
 }
 
-fn font(size: f32, weight: FontWeight) -> TextFont {
+pub fn font(size: f32, weight: FontWeight) -> TextFont {
     TextFont {
         font: FontSource::Handle(UI_FONT.get().cloned().unwrap_or_default()),
         font_size: FontSize::Px(size),
@@ -606,7 +617,21 @@ fn items_for(screen: Screen) -> Vec<Item> {
         v
     };
     match screen {
-        Screen::Main => vec![Item::Drive, Item::Go(Screen::Car), Item::Go(Screen::Track), Item::Go(Screen::Settings(Tab::Driving)), Item::Quit],
+        Screen::Main => vec![
+            Item::Drive,
+            Item::Go(Screen::Career),
+            Item::Soon("Corrida"),
+            Item::Soon("Campeonato"),
+            Item::Go(Screen::Car),
+            Item::Go(Screen::Track),
+            Item::Go(Screen::Settings(Tab::Driving)),
+            Item::Quit,
+        ],
+        Screen::Career => {
+            let mut v = vec![Item::Back];
+            v.extend((0..crate::modes::EVENTS.len()).map(Item::Event));
+            v
+        }
         Screen::Car => {
             let mut v = vec![Item::Back];
             v.extend((0..CARS.len()).map(Item::PickCar));
@@ -651,7 +676,10 @@ fn camera_name(c: &str) -> &'static str {
 fn row(item: &Item, s: &Settings) -> (String, Control) {
     use Control::*;
     match item {
-        Item::Drive => ("Correr".into(), None),
+        Item::Drive => ("Time Attack".into(), None),
+        Item::Go(Screen::Career) => ("Carreira".into(), Chevron(String::new())),
+        Item::Event(k) => (crate::modes::EVENTS[*k].name.to_string(), None),
+        Item::Soon(name) => (name.to_string(), Choice("em breve".into())),
         Item::Go(Screen::Car) => ("Carro".into(), Chevron(car_info(&s.car).name.into())),
         Item::Go(Screen::Track) => ("Pista".into(), Chevron(track_name(&s.track))),
         Item::Go(_) => ("Ajustes".into(), Chevron(String::new())),
@@ -971,6 +999,7 @@ fn hints(parent: &mut ChildSpawnerCommands, screen: Screen) {
     let t = match screen {
         Screen::Main => "◀ ▶  navegar     Enter / X  abrir",
         Screen::Car | Screen::Track => "◀ ▶  trocar     Enter / X  escolher     Esc / O  voltar",
+        Screen::Career => "◀ ▶  trocar de evento     Enter / X  correr     Esc / O  voltar",
         _ => "↑ ↓  navegar     ◀ ▶  ajustar     Enter / X  escolher     Esc / O  voltar     L1 R1  abas",
     };
     parent.spawn((
@@ -1038,6 +1067,29 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
                     group(c, &pick(&|i| matches!(i, Item::Restart | Item::Go(_) | Item::BackToMenu)), s, Val::Percent(100.0));
                     group(c, &pick(&|i| matches!(i, Item::Quit)), s, Val::Percent(100.0));
                 });
+            }
+            Screen::Career => {
+                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(46.0), flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(18.0), ..default() }, enter)).with_children(|c| {
+                    back_link(c, 0);
+                    c.spawn(text("Carreira", 19.0, FontWeight::BOLD, LABEL));
+                });
+                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(86.0), bottom: Val::Px(150.0), flex_direction: FlexDirection::Column, ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|d| {
+                    d.spawn((Detail::EventPlace, text("", 15.0, FontWeight::SEMIBOLD, ACCENT), Node { margin: UiRect::left(Val::Px(4.0)), ..default() }));
+                    d.spawn((Detail::EventName, text("", 96.0, FontWeight::BOLD, LABEL)));
+                    d.spawn((Detail::EventMine, text("", 20.0, FontWeight::MEDIUM, SECONDARY), Node { margin: UiRect::left(Val::Px(6.0)), ..default() }));
+                });
+                root.spawn((Node { position_type: PositionType::Absolute, right: Val::Px(90.0), top: Val::Px(110.0), width: Val::Px(380.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(12.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|d| {
+                    d.spawn((Detail::EventBlurb, text("", 15.0, FontWeight::NORMAL, SECONDARY)));
+                    d.spawn(Node { height: Val::Px(6.0), ..default() });
+                    for m in 0..3 {
+                        d.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(12.0), ..default() }).with_children(|r| {
+                            r.spawn((Node { width: Val::Px(14.0), height: Val::Px(14.0), border_radius: radius(7.0), ..default() }, BackgroundColor(crate::modes::MEDAL_COLOURS[m])));
+                            r.spawn((Detail::EventTarget(m), text("", 16.0, FontWeight::SEMIBOLD, LABEL)));
+                        });
+                    }
+                });
+                edges(root);
+                strip(root, &pick(&|i| matches!(i, Item::Event(_))), false);
             }
             Screen::Car | Screen::Track => {
                 let car = screen == Screen::Car;
@@ -1185,8 +1237,21 @@ fn activate(item: &Item, menu: &mut Menu, settings: &mut Settings, next: &mut Ne
     match item {
         Item::Go(s) => menu.screen = *s,
         Item::Drive => {
+            menu.mode = crate::modes::Mode::TimeAttack;
             settings.save();
             next.set(AppState::Driving);
+        }
+        Item::Soon(_) => {}
+        Item::Event(k) => {
+            let records = crate::modes::Records::load();
+            if crate::modes::unlocked(&records, *k) {
+                let e = &crate::modes::EVENTS[*k];
+                menu.mode = crate::modes::Mode::Career(*k);
+                settings.car = e.car.into();
+                settings.track = e.track.into();
+                settings.save();
+                next.set(AppState::Driving);
+            }
         }
         Item::Quit => {
             settings.save();
@@ -1315,7 +1380,7 @@ fn navigate(
     }
     let skip = |i: usize, m: &Menu| matches!(m.items[i], Item::Tab(_));
     // The title, car and circuit screens step sideways through what the bar shows
-    let carousel = matches!(menu.screen, Screen::Main | Screen::Car | Screen::Track);
+    let carousel = matches!(menu.screen, Screen::Main | Screen::Career | Screen::Car | Screen::Track);
     let mut step = 0;
     for (inter, e) in &sides {
         if *inter == Interaction::Pressed {
@@ -1397,6 +1462,7 @@ fn navigate(
 fn refresh(
     menu: Res<Menu>,
     settings: Res<Settings>,
+    records: Res<crate::modes::Records>,
     mut labels: Query<(&ItemLabel, &mut Text), (Without<ValueText>, Without<Detail>)>,
     mut values: Query<(&ValueText, &mut Text), (Without<ItemLabel>, Without<Detail>)>,
     mut details: Query<(&Detail, &mut Text), (Without<ItemLabel>, Without<ValueText>)>,
@@ -1437,19 +1503,49 @@ fn refresh(
     for (d, mut t) in &mut details {
         let s = match d {
             Detail::Headline => match menu.items.get(menu.focus) {
-                Some(Item::Drive) => "Correr".into(),
+                Some(Item::Drive) => "Time Attack".into(),
+                Some(Item::Go(Screen::Career)) => "Carreira".into(),
+                Some(Item::Soon(n)) => n.to_string(),
                 Some(Item::Go(Screen::Car)) => "Carro".into(),
                 Some(Item::Go(Screen::Track)) => "Pista".into(),
                 Some(Item::Go(_)) => "Ajustes".into(),
                 _ => "Sair".into(),
             },
             Detail::Subhead => match menu.items.get(menu.focus) {
-                Some(Item::Drive) => format!("{} em {}", car_info(&settings.car).name, track_name(&settings.track)),
+                Some(Item::Drive) => {
+                    let rec = records.best(&settings.car, &settings.track).map(|l| format!("   ·   recorde {}", crate::fmt_time(Some(l.time)))).unwrap_or_default();
+                    format!("{} em {}{}", car_info(&settings.car).name, track_name(&settings.track), rec)
+                }
+                Some(Item::Go(Screen::Career)) => {
+                    let medals = (0..crate::modes::EVENTS.len()).filter(|k| crate::modes::medal(*k, records.career(*k)).is_some()).count();
+                    format!("{} eventos   ·   {} medalhas", crate::modes::EVENTS.len(), medals)
+                }
+                Some(Item::Soon(_)) => "Em breve, numa próxima versão".into(),
                 Some(Item::Go(Screen::Car)) => format!("{}  ·  {}", car_info(&settings.car).name, car_info(&settings.car).class),
                 Some(Item::Go(Screen::Track)) => track_name(&settings.track),
                 Some(Item::Go(_)) => "Pilotagem, DualSense, áudio, vídeo e câmera".into(),
                 _ => "Fechar o jogo".into(),
             },
+            Detail::EventName | Detail::EventPlace | Detail::EventBlurb | Detail::EventTarget(_) | Detail::EventMine => {
+                let k = match menu.items.get(menu.focus) {
+                    Some(Item::Event(k)) => *k,
+                    _ => 0,
+                };
+                let e = &crate::modes::EVENTS[k];
+                let mine = records.career(k);
+                let open = crate::modes::unlocked(&records, k);
+                match d {
+                    Detail::EventName => e.name.into(),
+                    Detail::EventPlace => format!("EVENTO {}   ·   {}   ·   {}", k + 1, car_info(e.car).name.to_uppercase(), track_name(e.track).to_uppercase()),
+                    Detail::EventBlurb => if open { e.blurb.into() } else { format!("Bloqueado: ganhe uma medalha em “{}” para abrir.", crate::modes::EVENTS[k - 1].name) },
+                    Detail::EventTarget(m) => format!("{}   {}", crate::modes::MEDALS[*m], crate::fmt_time(Some(e.targets[*m]))),
+                    _ => match (mine, crate::modes::medal(k, mine)) {
+                        (Some(t), Some(m)) => format!("Seu melhor  {}   ·   {}", crate::fmt_time(Some(t)), crate::modes::MEDALS[m]),
+                        (Some(t), None) => format!("Seu melhor  {}   ·   sem medalha", crate::fmt_time(Some(t))),
+                        _ => if open { "Ainda não corrido".into() } else { "Bloqueado".into() },
+                    },
+                }
+            }
             Detail::Class => car.class.to_uppercase(),
             Detail::Name => car.name.into(),
             Detail::Stat(k, true) => car.stats[*k].0.into(),
@@ -1595,7 +1691,7 @@ fn menu_shots(mut commands: Commands, time: Res<Time>, mut menu: ResMut<Menu>, m
         (Screen::Main, 0),
         (Screen::Main, 1),
         (Screen::Main, 2),
-        (Screen::Main, 3),
+        (Screen::Career, 9),
         (Screen::Car, 9),
         (Screen::Track, 9),
         (Screen::Settings(Tab::Driving), 9),
@@ -1652,4 +1748,9 @@ fn shimmer(mut commands: Commands, time: Res<Time>, mut glass: Query<(&LiquidGla
             commands.entity(e).despawn();
         }
     }
+}
+
+/// The system UI face once it is read (start-up order can spawn text before it)
+pub fn ui_font() -> Option<Handle<Font>> {
+    UI_FONT.get().cloned()
 }
