@@ -8,8 +8,6 @@ use bevy::light::CascadeShadowConfigBuilder;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::asset::RenderAssetUsages;
 use bevy::pbr::{DistanceFog, FogFalloff};
-use bevy::light::{FogVolume, VolumetricFog, VolumetricLight};
-use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::gltf::GltfMaterialName;
 use serde_json::Value;
@@ -34,37 +32,6 @@ struct MapRibbon;
 #[derive(Component)]
 struct EmptyPlinth;
 
-/// A light that sweeps the studio, like a stage show
-#[derive(Component)]
-struct Sweep {
-    base: Vec3,
-    phase: f32,
-}
-
-/// A speck of dust drifting through the light beams
-#[derive(Component)]
-struct Mote {
-    speed: f32,
-    phase: f32,
-}
-
-/// The ring that pulses out from the turntable
-#[derive(Component)]
-struct Pulse(Handle<StandardMaterial>);
-
-/// A wall light bar, its brightness waving along the row
-#[derive(Component)]
-struct Bar(usize, Handle<StandardMaterial>, LinearRgba);
-
-/// A cheap repeatable "random" number in 0..1
-fn hash(n: u32) -> f32 {
-    let mut x = n.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
-    x ^= x >> 15;
-    x = x.wrapping_mul(0x2C1B_3C6D);
-    x ^= x >> 12;
-    (x & 0xFFFF) as f32 / 65535.0
-}
-
 /// What is on show and where the camera is going
 #[derive(Resource, Default)]
 struct Stage {
@@ -80,126 +47,56 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<Stage>()
         .add_systems(OnEnter(AppState::Menu), spawn)
         .add_systems(OnExit(AppState::Menu), despawn)
-        .add_systems(Update, (show_car, show_map, paint, turn, glide, sweep, motes, pulse, bars).run_if(in_state(AppState::Menu)));
+        .add_systems(Update, (show_car, show_map, paint, turn, glide).run_if(in_state(AppState::Menu)));
 }
 
 fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, mut stage: ResMut<Stage>) {
     *stage = Stage::default();
-    commands.insert_resource(ClearColor(Color::srgb(0.004, 0.004, 0.006)));
+    // A bright, endless white studio: the floor fades into the sky with no horizon line
+    let air = Color::srgb(0.975, 0.975, 0.978);
+    commands.insert_resource(ClearColor(air));
     commands.spawn((
         Showroom,
         MenuCamera,
         Camera3d::default(),
-        Projection::Perspective(PerspectiveProjection { fov: 32f32.to_radians(), far: 600.0, ..default() }),
-        Tonemapping::AgX,
-        Bloom { intensity: 0.22, ..Bloom::NATURAL },
-        DistanceFog { color: Color::srgb(0.004, 0.004, 0.006), falloff: FogFalloff::Linear { start: 30.0, end: 140.0 }, ..default() },
-        // Haze in the air, so the lights cut beams through it
-        VolumetricFog { ambient_intensity: 0.0, jitter: 0.5, ..default() },
+        Camera { clear_color: ClearColorConfig::Custom(air), ..default() },
+        Projection::Perspective(PerspectiveProjection { fov: 30f32.to_radians(), far: 600.0, ..default() }),
+        Tonemapping::None,
+        DistanceFog { color: air, falloff: FogFalloff::Linear { start: 60.0, end: 160.0 }, ..default() },
         Transform::from_xyz(5.5, 1.4, 5.5).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y),
     ));
-    // A black, glossy studio floor that mirrors the lights
     commands.spawn((
         Showroom,
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(400.0, 400.0))),
-        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.012, 0.012, 0.014), perceptual_roughness: 0.18, reflectance: 0.7, ..default() })),
+        Mesh3d(meshes.add(Plane3d::default().mesh().size(600.0, 600.0))),
+        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.9, 0.9, 0.905), perceptual_roughness: 0.8, reflectance: 0.2, ..default() })),
     ));
-    // The turntable, ringed in the accent red
-    commands
-        .spawn((
-            Showroom,
-            Turntable,
-            Mesh3d(meshes.add(Cylinder::new(3.4, 0.06))),
-            MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.035, 0.035, 0.04), metallic: 0.6, perceptual_roughness: 0.3, ..default() })),
-            Transform::from_xyz(0.0, 0.03, 0.0),
-        ));
+    // A low white plinth with a thin red line round its edge
     commands.spawn((
         Showroom,
-        Mesh3d(meshes.add(Torus::new(3.38, 3.46))),
-        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(9.0, 0.6, 0.35), ..default() })),
-        Transform::from_xyz(0.0, 0.065, 0.0),
-    ));
-    // Light bars on the far walls, the studio's only décor
-    let bar = materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(2.2, 2.2, 2.4), ..default() });
-    let red = materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(5.0, 0.3, 0.2), ..default() });
-    let _ = &red;
-    for k in 0..15 {
-        let a = -1.6 + k as f32 * 0.23;
-        let p = Vec3::new(a.sin() * 26.0, 3.2, -a.cos() * 26.0);
-        let colour = if k % 7 == 3 { LinearRgba::rgb(5.0, 0.3, 0.2) } else { LinearRgba::rgb(2.2, 2.2, 2.4) };
-        let m = materials.add(StandardMaterial { base_color: Color::BLACK, emissive: colour, ..default() });
-        commands.spawn((
-            Showroom,
-            Bar(k, m.clone(), colour),
-            Mesh3d(meshes.add(Cuboid::new(0.12, 5.5, 0.12))),
-            MeshMaterial3d(m),
-            Transform::from_translation(p),
-        ));
-    }
-    // The haze: a box of fog over the studio
-    commands.spawn((Showroom, FogVolume { density_factor: 0.012, scattering: 0.6, absorption: 0.05, ..default() }, Transform::from_xyz(0.0, 6.0, 0.0).with_scale(Vec3::new(56.0, 14.0, 56.0))));
-    // Beams straight down onto the car
-    for (x, z) in [(0.0, 0.0), (-3.2, 1.0)] {
-        commands.spawn((
-            Showroom,
-            VolumetricLight,
-            SpotLight { intensity: 5_000_000.0, range: 30.0, outer_angle: 0.22, inner_angle: 0.1, shadow_maps_enabled: true, color: Color::srgb(1.0, 0.98, 0.95), ..default() },
-            Transform::from_xyz(x, 13.0, z).looking_at(Vec3::new(x * 0.4, 0.0, 0.0), Vec3::Z),
-        ));
-    }
-    // Two red lights sweeping the room from behind
-    for (k, x) in [-9.0f32, 9.0].into_iter().enumerate() {
-        let base = Vec3::new(x, 11.0, -12.0);
-        commands.spawn((
-            Showroom,
-            VolumetricLight,
-            Sweep { base, phase: k as f32 * 2.1 },
-            SpotLight { intensity: 6_000_000.0, range: 45.0, outer_angle: 0.16, inner_angle: 0.06, shadow_maps_enabled: true, color: Color::srgb(1.0, 0.16, 0.1), ..default() },
-            Transform::from_translation(base).looking_at(Vec3::ZERO, Vec3::Y),
-        ));
-    }
-    // Dust in the light
-    let speck = meshes.add(Sphere::new(0.014).mesh().ico(1).unwrap());
-    let speck_mat = materials.add(StandardMaterial { base_color: Color::srgba(1.0, 1.0, 1.0, 0.6), emissive: LinearRgba::rgb(1.6, 1.5, 1.4), unlit: true, alpha_mode: AlphaMode::Add, ..default() });
-    for n in 0..260u32 {
-        let p = Vec3::new(hash(n * 3) * 14.0 - 7.0, hash(n * 3 + 1) * 8.0, hash(n * 3 + 2) * 14.0 - 7.0);
-        commands.spawn((Showroom, Mote { speed: 0.05 + hash(n + 999) * 0.12, phase: hash(n + 4242) * 6.28 }, Mesh3d(speck.clone()), MeshMaterial3d(speck_mat.clone()), Transform::from_translation(p)));
-    }
-    // The pulse ring
-    let ring = materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(4.0, 0.25, 0.15), alpha_mode: AlphaMode::Add, unlit: true, ..default() });
-    commands.spawn((Showroom, Pulse(ring.clone()), Mesh3d(meshes.add(Torus::new(3.45, 3.5))), MeshMaterial3d(ring), Transform::from_xyz(0.0, 0.02, 0.0)));
-    commands.spawn((
-        Showroom,
-        Mesh3d(meshes.add(Cuboid::new(16.0, 0.05, 0.6))),
-        MeshMaterial3d(bar.clone()),
-        Transform::from_xyz(0.0, 7.5, 0.0),
-    ));
-    // The key light high in front, a cool fill, and red rim lights behind the car
-    commands.spawn((
-        Showroom,
-        SpotLight { intensity: 9_000_000.0, range: 40.0, outer_angle: 0.62, inner_angle: 0.3, shadow_maps_enabled: true, color: Color::srgb(1.0, 0.97, 0.92), ..default() },
-        Transform::from_xyz(3.0, 9.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Turntable,
+        Mesh3d(meshes.add(Cylinder::new(3.4, 0.08))),
+        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.96, 0.96, 0.97), perceptual_roughness: 0.35, ..default() })),
+        Transform::from_xyz(0.0, 0.04, 0.0).with_rotation(Quat::from_rotation_y(-0.55)),
     ));
     commands.spawn((
         Showroom,
-        SpotLight { intensity: 2_500_000.0, range: 40.0, outer_angle: 0.8, color: Color::srgb(0.75, 0.82, 1.0), ..default() },
-        Transform::from_xyz(-7.0, 4.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Mesh3d(meshes.add(Torus::new(3.39, 3.43))),
+        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.9, 0.12, 0.09), perceptual_roughness: 0.4, ..default() })),
+        Transform::from_xyz(0.0, 0.08, 0.0),
     ));
-    for x in [-5.0, 5.0] {
-        commands.spawn((
-            Showroom,
-            SpotLight { intensity: 4_000_000.0, range: 40.0, outer_angle: 0.55, color: Color::srgb(1.0, 0.2, 0.12), ..default() },
-            Transform::from_xyz(x, 2.2, -6.5).looking_at(Vec3::new(0.0, 0.4, 0.0), Vec3::Y),
-        ));
-    }
-    // Moonlight over the map
+    // Soft daylight from high up, a gentle fill from the other side
     commands.spawn((
         Showroom,
-        DirectionalLight { illuminance: 600.0, shadow_maps_enabled: false, color: Color::srgb(0.7, 0.78, 1.0), ..default() },
-        Transform::from_rotation(Quat::from_euler(EulerRot::YXZ, 0.6, -1.0, 0.0)),
-        CascadeShadowConfigBuilder::default().build(),
+        DirectionalLight { illuminance: 9_000.0, shadow_maps_enabled: true, color: Color::srgb(1.0, 0.98, 0.95), ..default() },
+        Transform::from_rotation(Quat::from_euler(EulerRot::YXZ, 0.7, -1.05, 0.0)),
+        CascadeShadowConfigBuilder { maximum_distance: 60.0, ..default() }.build(),
     ));
-    commands.insert_resource(GlobalAmbientLight { color: Color::srgb(0.6, 0.65, 0.8), brightness: 60.0, ..default() });
+    commands.spawn((
+        Showroom,
+        SpotLight { intensity: 3_000_000.0, range: 40.0, outer_angle: 0.9, color: Color::srgb(0.92, 0.95, 1.0), ..default() },
+        Transform::from_xyz(-6.0, 6.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    commands.insert_resource(GlobalAmbientLight { color: Color::WHITE, brightness: 900.0, ..default() });
 }
 
 fn despawn(mut commands: Commands, all: Query<Entity, With<Showroom>>) {
@@ -280,14 +177,14 @@ fn paint(mut stage: ResMut<Stage>, livery: Res<Livery>, cars: Query<(), With<Sho
 }
 
 fn turn(time: Res<Time>, menu: Res<Menu>, mut table: Query<&mut Transform, With<Turntable>>) {
-    let rate = if matches!(menu.screen, Screen::Car) { 0.0 } else { 0.12 };
+    // The car screen turns the car slowly; elsewhere it rests on its three-quarter view
+    let spin = matches!(menu.screen, Screen::Car);
     for mut t in &mut table {
-        if rate == 0.0 {
-            // The car list stops the turn on the car's three-quarter view
-            let want = Quat::from_rotation_y(-0.55);
-            t.rotation = t.rotation.slerp(want, 1.0 - (-time.delta_secs() * 2.5).exp());
+        if spin {
+            t.rotate_y(0.18 * time.delta_secs());
         } else {
-            t.rotate_y(rate * time.delta_secs());
+            let want = Quat::from_rotation_y(-0.55);
+            t.rotation = t.rotation.slerp(want, 1.0 - (-time.delta_secs() * 2.0).exp());
         }
     }
 }
@@ -302,76 +199,118 @@ fn show_map(mut commands: Commands, menu: Res<Menu>, settings: Res<Settings>, mu
     for e in &old {
         commands.entity(e).despawn();
     }
-    let Some(points) = centreline(&want) else { return };
+    let Some((points, heights, sectors)) = centreline(&want) else { return };
     let (min, max) = points.iter().fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |(a, b), p| (a.min(*p), b.max(*p)));
     let centre = (min + max) / 2.0;
     let scale = MAP_SIZE / (max - min).max_element().max(1.0);
     let pts: Vec<Vec2> = points.iter().map(|p| (*p - centre) * scale).collect();
-    let ribbon = |half: f32, y: f32| -> Mesh {
-        let n = pts.len();
-        let mut pos = Vec::with_capacity(n * 2);
-        for i in 0..n {
-            let d = (pts[(i + 1) % n] - pts[(i + n - 1) % n]).normalize_or_zero();
-            let side = Vec2::new(-d.y, d.x) * half;
-            for s in [-1.0, 1.0] {
-                let p = pts[i] + side * s;
-                pos.push([p.x, y, p.y]);
-            }
+    // The circuit as a white scale model standing on the floor, its top painted by sector
+    let n = pts.len();
+    let ys: Vec<f32> = heights.iter().map(|h| 0.3 + (h - heights.iter().cloned().fold(f32::MAX, f32::min)) * scale * 4.0).collect();
+    let side = |i: usize| {
+        let d = (pts[(i + 1) % n] - pts[(i + n - 1) % n]).normalize_or_zero();
+        Vec2::new(-d.y, d.x)
+    };
+    let half = 0.32;
+    // The body: the top and both walls down to the floor
+    let mut pos = Vec::new();
+    let mut nor = Vec::new();
+    let mut idx: Vec<u32> = Vec::new();
+    for i in 0..n {
+        let sd = side(i);
+        let (l, r) = (pts[i] + sd * half, pts[i] - sd * half);
+        let y = ys[i];
+        pos.extend_from_slice(&[[l.x, y, l.y], [r.x, y, r.y], [l.x, 0.0, l.y], [l.x, y, l.y], [r.x, 0.0, r.y], [r.x, y, r.y]]);
+        nor.extend_from_slice(&[[0.0, 1.0, 0.0], [0.0, 1.0, 0.0], [sd.x, 0.0, sd.y], [sd.x, 0.0, sd.y], [-sd.x, 0.0, -sd.y], [-sd.x, 0.0, -sd.y]]);
+    }
+    for i in 0..n as u32 {
+        let (a, b) = (i * 6, ((i + 1) % n as u32) * 6);
+        for (p, q) in [(0, 1), (2, 3), (4, 5)] {
+            idx.extend_from_slice(&[a + p, b + p, a + q, a + q, b + p, b + q]);
         }
-        let mut idx = Vec::new();
-        for i in 0..n as u32 {
-            let j = (i + 1) % n as u32;
-            idx.extend_from_slice(&[2 * i, 2 * j, 2 * i + 1, 2 * i + 1, 2 * j, 2 * j + 1]);
+    }
+    let body = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, nor)
+        .with_inserted_indices(Indices::U32(idx));
+    let white = materials.add(StandardMaterial { base_color: Color::srgb(0.97, 0.97, 0.98), perceptual_roughness: 0.6, double_sided: true, cull_mode: None, ..default() });
+    commands.spawn((Showroom, MapRibbon, Mesh3d(meshes.add(body)), MeshMaterial3d(white), Transform::from_translation(MAP_AT)));
+    // The painted line on top, one piece per sector
+    for k in 0..3usize {
+        let range: Vec<usize> = (0..=n).map(|i| i % n).filter(|i| sectors[*i] == k).collect();
+        if range.len() < 2 {
+            continue;
+        }
+        let mut pos = Vec::new();
+        let mut idx: Vec<u32> = Vec::new();
+        let mut prev: Option<usize> = None;
+        for &i in &range {
+            let sd = side(i) * (half * 0.62);
+            let y = ys[i] + 0.01;
+            let base = pos.len() as u32;
+            pos.push([pts[i].x + sd.x, y, pts[i].y + sd.y]);
+            pos.push([pts[i].x - sd.x, y, pts[i].y - sd.y]);
+            if let Some(p) = prev {
+                if (p + 1) % n == i {
+                    idx.extend_from_slice(&[base - 2, base, base - 1, base - 1, base, base + 1]);
+                }
+            }
+            prev = Some(i);
         }
         let normals = vec![[0.0, 1.0, 0.0]; pos.len()];
-        Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+        let m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-            .with_inserted_indices(Indices::U32(idx))
-    };
-    let glow = materials.add(StandardMaterial { base_color: Color::srgb(1.0, 1.0, 1.0), emissive: LinearRgba::rgb(3.0, 3.1, 3.4), double_sided: true, cull_mode: None, unlit: true, ..default() });
-    let halo = materials.add(StandardMaterial { base_color: Color::srgba(1.0, 0.15, 0.1, 0.25), emissive: LinearRgba::rgb(1.2, 0.08, 0.05), alpha_mode: AlphaMode::Add, double_sided: true, cull_mode: None, unlit: true, ..default() });
-    commands.spawn((Showroom, MapRibbon, Mesh3d(meshes.add(ribbon(0.09, 0.4))), MeshMaterial3d(glow), Transform::from_translation(MAP_AT)));
-    commands.spawn((Showroom, MapRibbon, Mesh3d(meshes.add(ribbon(0.45, 0.38))), MeshMaterial3d(halo), Transform::from_translation(MAP_AT)));
+            .with_inserted_indices(Indices::U32(idx));
+        let c = crate::menu::SECTOR_COLOURS[k];
+        commands.spawn((Showroom, MapRibbon, Mesh3d(meshes.add(m)), MeshMaterial3d(materials.add(StandardMaterial { base_color: c, unlit: true, double_sided: true, cull_mode: None, ..default() })), Transform::from_translation(MAP_AT)));
+    }
     // The start line
     let p = pts[0];
     commands.spawn((
         Showroom,
         MapRibbon,
-        Mesh3d(meshes.add(Sphere::new(0.32))),
-        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(12.0, 0.8, 0.5), ..default() })),
-        Transform::from_translation(MAP_AT + Vec3::new(p.x, 0.45, p.y)),
-    ));
-    // A faint grid under it
-    commands.spawn((
-        Showroom,
-        MapRibbon,
-        Mesh3d(meshes.add(Plane3d::default().mesh().size(MAP_SIZE * 1.35, MAP_SIZE * 1.35))),
-        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgba(0.4, 0.45, 0.6, 0.06), alpha_mode: AlphaMode::Blend, unlit: true, ..default() })),
-        Transform::from_translation(MAP_AT + Vec3::Y * 0.02),
+        Mesh3d(meshes.add(Cuboid::new(0.12, 1.6, 0.12))),
+        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.08, 0.08, 0.09), ..default() })),
+        Transform::from_translation(MAP_AT + Vec3::new(p.x, ys[0] + 0.8, p.y)),
     ));
 }
 
 /// The circuit's line seen from above (x, z), from its samples; the built-in circuit has none on disk
-fn centreline(id: &str) -> Option<Vec<Vec2>> {
+fn centreline(id: &str) -> Option<(Vec<Vec2>, Vec<f32>, Vec<usize>)> {
     let text = std::fs::read_to_string(crate::track_model::tracks_dir().join(id).join("track_data.json")).ok()?;
     let v: Value = serde_json::from_str(&text).ok()?;
-    let pts: Vec<Vec2> = v["samples"].as_array()?.iter().filter_map(|s| Some(Vec2::new(s["p"][0].as_f64()? as f32, s["p"][2].as_f64()? as f32))).collect();
-    (pts.len() > 8).then_some(pts)
+    let samples = v["samples"].as_array()?;
+    let mut pts = Vec::new();
+    let mut hs = Vec::new();
+    let mut secs = Vec::new();
+    for s in samples {
+        let p = &s["p"];
+        pts.push(Vec2::new(p[0].as_f64()? as f32, p[2].as_f64()? as f32));
+        hs.push(p[1].as_f64().unwrap_or(0.0) as f32);
+        secs.push((s["sec"].as_u64().unwrap_or(1).max(1) - 1).min(2) as usize);
+    }
+    (pts.len() > 8).then_some((pts, hs, secs))
 }
 
 /// Each screen has its shot; the camera glides to it
 fn glide(time: Res<Time>, menu: Res<Menu>, mut stage: ResMut<Stage>, mut cam: Query<&mut Transform, With<MenuCamera>>) {
     let t = time.elapsed_secs();
-    let (eye, look) = match menu.screen {
-        // Low and wide, the car to the left of the menu
-        Screen::Main => (Vec3::new(-0.4, 1.9, 9.6), Vec3::new(-1.7, -0.25, 0.0)),
-        // Close on the car, room on the right for its sheet
-        Screen::Car => (Vec3::new(-0.6, 2.6, 10.5), Vec3::new(-1.2, -0.9, 0.0)),
-        // Above the map
-        Screen::Track => (MAP_AT + Vec3::new(-8.0, 46.0, 40.0), MAP_AT + Vec3::new(-9.0, 0.0, 11.0)),
-        // Behind the car, high, out of the way of the panel
-        _ => (Vec3::new(-6.5, 3.4, -7.0), Vec3::new(0.0, 0.3, 0.0)),
+    // Over the map, turning slowly round it
+    let a = t * 0.05;
+    let right = Vec3::new(a.cos(), 0.0, -a.sin());
+    let map = (MAP_AT + Vec3::new(a.sin() * 40.0, 34.0, a.cos() * 40.0) - right * 7.0, MAP_AT - right * 7.0 + Vec3::new(a.sin(), 0.0, a.cos()) * 3.0);
+    let (eye, look) = match (menu.screen, menu.focus_index()) {
+        // Each place on the title screen is its own shot: the car low in front, its side, the map, a close rear view, far away
+        (Screen::Main, 0) => (Vec3::new(4.8, 1.0, 8.2), Vec3::new(-1.6, 0.9, 0.0)),
+        (Screen::Main, 1) => (Vec3::new(-1.0, 1.6, 11.0), Vec3::new(-2.6, 0.6, 0.0)),
+        (Screen::Main, 2) => map,
+        (Screen::Main, 3) => (Vec3::new(-6.4, 2.4, -5.2), Vec3::new(-0.8, 0.6, 1.4)),
+        (Screen::Main, _) => (Vec3::new(16.0, 7.0, 20.0), Vec3::new(-3.0, 1.5, 0.0)),
+        (Screen::Car, _) => (Vec3::new(1.5, 1.7, 10.5), Vec3::new(-1.4, 0.8, 0.0)),
+        (Screen::Track, _) => map,
+        // The car on the left of the settings column
+        _ => (Vec3::new(-1.0, 2.4, 12.0), Vec3::new(1.9, 0.5, 0.0)),
     };
     // A slow breath in the shot
     let eye = eye + Vec3::new((t * 0.21).sin() * 0.25, (t * 0.17).sin() * 0.08, 0.0);
@@ -380,7 +319,7 @@ fn glide(time: Res<Time>, menu: Res<Menu>, mut stage: ResMut<Stage>, mut cam: Qu
         stage.eye = eye + Vec3::new(-4.0, 1.5, 6.0);
         stage.look = look;
     }
-    let k = 1.0 - (-time.delta_secs() * 2.6).exp();
+    let k = 1.0 - (-time.delta_secs() * 2.2).exp();
     stage.eye = stage.eye.lerp(eye, k);
     stage.look = stage.look.lerp(look, k);
     for mut tr in &mut cam {
@@ -388,45 +327,3 @@ fn glide(time: Res<Time>, menu: Res<Menu>, mut stage: ResMut<Stage>, mut cam: Qu
     }
 }
 
-fn sweep(time: Res<Time>, mut lights: Query<(&Sweep, &mut Transform)>) {
-    let t = time.elapsed_secs();
-    for (s, mut tr) in &mut lights {
-        let target = Vec3::new((t * 0.35 + s.phase).sin() * 9.0, 0.0, (t * 0.23 + s.phase).cos() * 5.0);
-        *tr = Transform::from_translation(s.base).looking_at(target, Vec3::Y);
-    }
-}
-
-fn motes(time: Res<Time>, mut motes: Query<(&Mote, &mut Transform)>) {
-    let (t, dt) = (time.elapsed_secs(), time.delta_secs());
-    for (m, mut tr) in &mut motes {
-        tr.translation.y += m.speed * dt;
-        tr.translation.x += (t * 0.3 + m.phase).sin() * 0.04 * dt;
-        tr.translation.z += (t * 0.25 + m.phase * 1.7).cos() * 0.04 * dt;
-        if tr.translation.y > 8.0 {
-            tr.translation.y = 0.0;
-        }
-    }
-}
-
-fn pulse(time: Res<Time>, mut rings: Query<(&Pulse, &mut Transform)>, mut materials: ResMut<Assets<StandardMaterial>>) {
-    let k = (time.elapsed_secs() / 3.2).fract();
-    for (p, mut tr) in &mut rings {
-        let s = 1.0 + k * 2.6;
-        tr.scale = Vec3::new(s, 1.0, s);
-        if let Some(mut m) = materials.get_mut(&p.0) {
-            let a = (1.0 - k).powi(2);
-            m.emissive = LinearRgba::rgb(4.0 * a, 0.25 * a, 0.15 * a);
-        }
-    }
-}
-
-fn bars(time: Res<Time>, bars: Query<&Bar>, mut materials: ResMut<Assets<StandardMaterial>>) {
-    let t = time.elapsed_secs();
-    for b in &bars {
-        // A wave running along the wall
-        let w = 0.35 + 0.65 * (((t * 1.4 - b.0 as f32 * 0.45).sin() + 1.0) * 0.5).powi(3);
-        if let Some(mut m) = materials.get_mut(&b.1) {
-            m.emissive = b.2 * w;
-        }
-    }
-}

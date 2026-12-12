@@ -261,7 +261,12 @@ pub struct TrackInfo {
     pub turns: usize,
     pub direction: String,
     pub description: String,
+    /// Each sector's length (m)
+    pub sectors: Vec<f32>,
 }
+
+/// The sectors' colours, on the map and in its key
+pub const SECTOR_COLOURS: [Color; 3] = [Color::srgb(0.9, 0.12, 0.09), Color::srgb(0.12, 0.38, 0.92), Color::srgb(0.98, 0.68, 0.08)];
 
 static TRACKS: std::sync::OnceLock<Vec<TrackInfo>> = std::sync::OnceLock::new();
 
@@ -291,6 +296,7 @@ pub fn track_list() -> &'static [TrackInfo] {
                         None => String::new(),
                     },
                     description: str_of("description"),
+                    sectors: data["sectors"].as_array().map_or(Vec::new(), |a| a.iter().map(|x| (x["endS"].as_f64().unwrap_or(0.0) - x["startS"].as_f64().unwrap_or(0.0)) as f32).collect()),
                 });
             }
         }
@@ -302,6 +308,7 @@ pub fn track_list() -> &'static [TrackInfo] {
             turns: 0,
             direction: String::new(),
             description: "O circuito embutido, gerado pelo jogo.".into(),
+            sectors: Vec::new(),
         });
         out
     })
@@ -437,6 +444,9 @@ impl Default for Menu {
 }
 
 impl Menu {
+    pub fn focus_index(&self) -> usize {
+        self.focus
+    }
     /// The car the list's focus is on (the showroom shows it)
     pub fn previewed_car(&self) -> Option<String> {
         match (self.screen, self.items.get(self.focus)) {
@@ -475,7 +485,20 @@ enum RowStyle {
     Link,
     /// A big slanted entry on the title screen
     Big,
+    /// A name in the bar along the bottom of the screen
+    Strip,
 }
+
+/// The red line over the focused name in the bottom bar
+#[derive(Component)]
+struct Underline(usize);
+
+#[derive(Component)]
+struct StripLabel(usize);
+
+/// A side of the screen: click it to step left (-1) or right (1)
+#[derive(Component)]
+struct Edge(i32);
 
 #[derive(Component)]
 struct ItemLabel(usize);
@@ -497,10 +520,13 @@ pub struct MenuCamera;
 
 #[derive(Component)]
 enum Detail {
+    Headline,
+    Subhead,
     TrackName,
     TrackPlace,
     TrackStat(usize, bool),
     TrackText,
+    Sector(usize),
     Class,
     Name,
     Stat(usize, bool),
@@ -524,14 +550,12 @@ struct Streak(f32);
 const ACCENT: Color = Color::srgb(0.93, 0.13, 0.1); // the one accent: racing red
 const GREEN: Color = ACCENT;
 const RED: Color = Color::srgb(1.0, 0.271, 0.227); // systemRed
-const LABEL: Color = Color::srgb(1.0, 1.0, 1.0);
-const SECONDARY: Color = Color::srgba(0.922, 0.922, 0.961, 0.6);
-const TERTIARY: Color = Color::srgba(0.922, 0.922, 0.961, 0.3);
-const GROUP: Color = Color::srgba(0.1, 0.1, 0.11, 0.72);
-const ROW_FOCUS: Color = Color::srgba(0.35, 0.35, 0.38, 0.9);
-const SEPARATOR: Color = Color::srgba(0.33, 0.33, 0.35, 0.6);
-const FILL: Color = Color::srgba(0.47, 0.47, 0.5, 0.32);
-const CARD: Color = Color::srgba(0.06, 0.06, 0.07, 0.62);
+const LABEL: Color = Color::srgb(0.07, 0.07, 0.08);
+const SECONDARY: Color = Color::srgba(0.07, 0.07, 0.08, 0.58);
+const TERTIARY: Color = Color::srgba(0.07, 0.07, 0.08, 0.32);
+const ROW_FOCUS: Color = Color::srgba(0.0, 0.0, 0.0, 0.07);
+const SEPARATOR: Color = Color::srgba(0.0, 0.0, 0.0, 0.12);
+const FILL: Color = Color::srgba(0.47, 0.47, 0.5, 0.22);
 
 /// San Francisco, the Mac's own system font, read from the system at start (never shipped with the game)
 static UI_FONT: std::sync::OnceLock<Handle<Font>> = std::sync::OnceLock::new();
@@ -561,11 +585,7 @@ fn font(size: f32, weight: FontWeight) -> TextFont {
 
 /// Condensed, slanted, upper case: titles, the big menu, the numbers
 fn display(t: impl Into<String>, size: f32, color: Color) -> (Text, TextFont, TextColor) {
-    let font = match DISPLAY_FONT.get() {
-        Some(h) => TextFont { font: FontSource::Handle(h.clone()), font_size: FontSize::Px(size), style: FontStyle::Oblique(Some(12.0)), ..default() },
-        None => TextFont { style: FontStyle::Oblique(Some(12.0)), ..font(size, FontWeight::BOLD) },
-    };
-    (Text::new(t.into().to_uppercase()), font, TextColor(color))
+    (Text::new(t.into()), font(size, FontWeight::BOLD), TextColor(color))
 }
 
 fn text(t: impl Into<String>, size: f32, weight: FontWeight, color: Color) -> (Text, TextFont, TextColor) {
@@ -635,7 +655,7 @@ fn row(item: &Item, s: &Settings) -> (String, Control) {
         Item::Go(Screen::Car) => ("Carro".into(), Chevron(car_info(&s.car).name.into())),
         Item::Go(Screen::Track) => ("Pista".into(), Chevron(track_name(&s.track))),
         Item::Go(_) => ("Ajustes".into(), Chevron(String::new())),
-        Item::Quit => ("Sair do jogo".into(), None),
+        Item::Quit => ("Sair".into(), None),
         Item::Resume => ("Continuar".into(), None),
         Item::Restart => ("Reiniciar do grid".into(), None),
         Item::BackToMenu => ("Trocar carro ou pista".into(), Chevron(String::new())),
@@ -767,8 +787,8 @@ struct LiquidGlass(f32);
 fn glass_fill(tint: f32, angle: f32) -> BackgroundGradient {
     let w = |a: f32| Color::srgba(1.0, 1.0, 1.0, a);
     BackgroundGradient(vec![
-        Gradient::Linear(LinearGradient::new(angle, vec![ColorStop::auto(w(0.15)), ColorStop::new(w(0.035), Val::Percent(30.0)), ColorStop::new(w(0.0), Val::Percent(55.0)), ColorStop::new(w(0.02), Val::Percent(80.0)), ColorStop::auto(w(0.08))])),
-        Gradient::Linear(LinearGradient::to_bottom(vec![ColorStop::auto(Color::srgba(0.09, 0.09, 0.11, tint)), ColorStop::auto(Color::srgba(0.03, 0.03, 0.04, tint + 0.1))])),
+        Gradient::Linear(LinearGradient::new(angle, vec![ColorStop::auto(w(0.35)), ColorStop::new(w(0.0), Val::Percent(45.0)), ColorStop::auto(w(0.15))])),
+        Gradient::Linear(LinearGradient::to_bottom(vec![ColorStop::auto(Color::srgba(0.97, 0.97, 0.98, tint + 0.2)), ColorStop::auto(Color::srgba(0.93, 0.93, 0.95, tint + 0.25))])),
     ])
 }
 
@@ -776,8 +796,8 @@ fn glass(px: f32) -> impl Bundle {
     (
         LiquidGlass(0.6),
         glass_fill(0.5, 0.6),
-        BorderColor { top: Color::srgba(1.0, 1.0, 1.0, 0.28), left: Color::srgba(1.0, 1.0, 1.0, 0.16), right: Color::srgba(1.0, 1.0, 1.0, 0.08), bottom: Color::srgba(1.0, 1.0, 1.0, 0.05) },
-        BoxShadow::new(Color::srgba(0.0, 0.0, 0.0, 0.55), Val::Px(0.0), Val::Px(24.0), Val::Px(0.0), Val::Px(64.0)),
+        BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.8)),
+        BoxShadow::new(Color::srgba(0.0, 0.0, 0.0, 0.12), Val::Px(0.0), Val::Px(20.0), Val::Px(0.0), Val::Px(60.0)),
         Node { padding: UiRect::all(Val::Px(px)), border: UiRect::all(Val::Px(1.0)), border_radius: radius(28.0), flex_direction: FlexDirection::Column, ..default() },
     )
 }
@@ -792,9 +812,8 @@ fn group(parent: &mut ChildSpawnerCommands, rows: &[(usize, Item)], s: &Settings
     parent
         .spawn((
             Node { flex_direction: FlexDirection::Column, width, border_radius: radius(16.0), border: UiRect::all(Val::Px(1.0)), overflow: Overflow::clip(), ..default() },
-            LiquidGlass(2.2),
-            glass_fill(0.55, 2.2),
-            BorderColor { top: Color::srgba(1.0, 1.0, 1.0, 0.22), left: Color::srgba(1.0, 1.0, 1.0, 0.12), right: Color::srgba(1.0, 1.0, 1.0, 0.06), bottom: Color::srgba(1.0, 1.0, 1.0, 0.04) },
+            BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.75)),
+            BorderColor::all(Color::srgba(0.0, 0.0, 0.0, 0.06)),
         ))
         .with_children(|g| {
             let n = rows.len();
@@ -908,6 +927,39 @@ fn big_entry(parent: &mut ChildSpawnerCommands, i: usize, item: &Item) {
         });
 }
 
+/// The bar along the bottom: a hairline and the names, the focused one dark with a red line over it
+fn strip(parent: &mut ChildSpawnerCommands, rows: &[(usize, Item)], spread: bool) {
+    parent
+        .spawn(Node { position_type: PositionType::Absolute, left: Val::Px(90.0), right: Val::Px(90.0), bottom: Val::Px(64.0), flex_direction: FlexDirection::Column, ..default() })
+        .with_children(|b| {
+            b.spawn((Node { height: Val::Px(1.0), ..default() }, BackgroundColor(SEPARATOR)));
+            b.spawn(Node { flex_direction: FlexDirection::Row, justify_content: if spread { JustifyContent::SpaceBetween } else { JustifyContent::FlexStart }, column_gap: Val::Px(56.0), ..default() }).with_children(|r| {
+                for (i, _) in rows {
+                    r.spawn(item_bundle(*i, RowStyle::Strip, Node { flex_direction: FlexDirection::Column, padding: UiRect::top(Val::Px(16.0)), ..default() }, Color::NONE)).with_children(|c| {
+                        c.spawn((Underline(*i), Node { position_type: PositionType::Absolute, top: Val::Px(-2.0), left: Val::Px(0.0), width: Val::Percent(0.0), height: Val::Px(3.0), ..default() }, BackgroundColor(ACCENT)));
+                        c.spawn((ItemLabel(*i), StripLabel(*i), text("", 18.0, FontWeight::SEMIBOLD, TERTIARY)));
+                    });
+                }
+            });
+        });
+}
+
+/// Click the left or right of the screen to step; a faint chevron shows it
+#[allow(deprecated)]
+fn edges(parent: &mut ChildSpawnerCommands) {
+    for (dir, left) in [(-1, true), (1, false)] {
+        let mut n = Node { position_type: PositionType::Absolute, top: Val::Percent(18.0), bottom: Val::Percent(30.0), width: Val::Percent(9.0), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() };
+        if left {
+            n.left = Val::Px(0.0);
+        } else {
+            n.right = Val::Px(0.0);
+        }
+        parent.spawn((Edge(dir), Interaction::default(), n)).with_children(|e| {
+            e.spawn(text(if left { "‹" } else { "›" }, 64.0, FontWeight::NORMAL, TERTIARY));
+        });
+    }
+}
+
 fn header(parent: &mut ChildSpawnerCommands, title: &str, subtitle: &str) {
     parent.spawn(display(title, 60.0, LABEL));
     if !subtitle.is_empty() {
@@ -915,9 +967,14 @@ fn header(parent: &mut ChildSpawnerCommands, title: &str, subtitle: &str) {
     }
 }
 
-fn hints(parent: &mut ChildSpawnerCommands) {
+fn hints(parent: &mut ChildSpawnerCommands, screen: Screen) {
+    let t = match screen {
+        Screen::Main => "◀ ▶  navegar     Enter / X  abrir",
+        Screen::Car | Screen::Track => "◀ ▶  trocar     Enter / X  escolher     Esc / O  voltar",
+        _ => "↑ ↓  navegar     ◀ ▶  ajustar     Enter / X  escolher     Esc / O  voltar     L1 R1  abas",
+    };
     parent.spawn((
-        text("↑ ↓  navegar     ◀ ▶  ajustar     Enter / X  escolher     Esc / O  voltar     L1 R1  abas", 13.0, FontWeight::MEDIUM, TERTIARY),
+        text(t, 13.0, FontWeight::MEDIUM, TERTIARY),
         Node { position_type: PositionType::Absolute, bottom: Val::Px(26.0), ..default() },
     ));
 }
@@ -946,50 +1003,35 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
         MenuRoot,
         Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() },
         GlobalZIndex(10),
-        Backdrop(0.0),
     ));
     if in_session {
-        root.insert(BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.0)));
+        root.insert((Backdrop(0.0), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.0))));
     } else {
-        root.insert(BackgroundGradient(vec![
-            Gradient::Linear(LinearGradient::new(LinearGradient::TO_RIGHT, vec![ColorStop::auto(Color::srgba(0.0, 0.0, 0.0, 0.82)), ColorStop::new(Color::srgba(0.0, 0.0, 0.0, 0.25), Val::Percent(48.0)), ColorStop::auto(Color::srgba(0.0, 0.0, 0.0, 0.0))])),
-            Gradient::Linear(LinearGradient::to_bottom(vec![ColorStop::auto(Color::srgba(0.0, 0.0, 0.0, 0.0)), ColorStop::new(Color::srgba(0.0, 0.0, 0.0, 0.0), Val::Percent(60.0)), ColorStop::auto(Color::srgba(0.0, 0.0, 0.0, 0.75))])),
-        ]));
+        // A soft white wash low on the left, so the type reads over the car
+        root.insert(BackgroundGradient(vec![Gradient::Linear(LinearGradient::new(0.9, vec![ColorStop::auto(Color::srgba(0.93, 0.93, 0.94, 0.75)), ColorStop::new(Color::srgba(0.93, 0.93, 0.94, 0.0), Val::Percent(50.0)), ColorStop::auto(Color::srgba(0.93, 0.93, 0.94, 0.0))]))]));
     }
     root.with_children(|root| {
         let content = Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(18.0), ..default() };
         let enter = (Enter(0.0), UiTransform::IDENTITY);
         match screen {
             Screen::Main => {
-                // Floating over the car: the name top left, the big menu low left, the car's card low right
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(70.0), flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(16.0), ..default() }, enter)).with_children(|t| {
-                    t.spawn((Node { width: Val::Px(10.0), height: Val::Px(54.0), ..default() }, BackgroundColor(ACCENT), UiTransform { rotation: Rot2::degrees(12.0), ..default() }));
-                    t.spawn(display("Monzaire", 74.0, LABEL));
+                // The whole screen is the scene: a small name top left, the place big low left, the bar along the bottom
+                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(54.0), flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(10.0), ..default() }, enter)).with_children(|t| {
+                    t.spawn((Node { width: Val::Px(4.0), height: Val::Px(20.0), ..default() }, BackgroundColor(ACCENT)));
+                    t.spawn(text("MONZAIRE", 19.0, FontWeight::BOLD, LABEL));
                 });
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(150.0), ..default() }, Enter(0.0), UiTransform::IDENTITY))
-                    .with_children(|t| {
-                        t.spawn(text("Física de verdade. Do jeito que o carro é.", 19.0, FontWeight::MEDIUM, SECONDARY));
-                    });
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(70.0), bottom: Val::Px(90.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(4.0), width: Val::Px(560.0), ..default() }, Enter(0.0), UiTransform::IDENTITY))
-                    .with_children(|c| {
-                        for (i, it) in &items {
-                            big_entry(c, *i, it);
-                        }
-                    });
-                root.spawn((glass(30.0), Enter(0.0), UiTransform::IDENTITY))
-                    .insert(Node { position_type: PositionType::Absolute, right: Val::Px(70.0), bottom: Val::Px(90.0), width: Val::Px(500.0), padding: UiRect::all(Val::Px(28.0)), border: UiRect::all(Val::Px(1.0)), border_radius: radius(22.0), flex_direction: FlexDirection::Column, ..default() })
-                    .with_children(|d| detail(d, false));
-                // Where you will race
-                root.spawn((Node { position_type: PositionType::Absolute, right: Val::Px(70.0), top: Val::Px(78.0), flex_direction: FlexDirection::Row, column_gap: Val::Px(10.0), align_items: AlignItems::Center, padding: UiRect::axes(Val::Px(18.0), Val::Px(10.0)), border_radius: radius(22.0), border: UiRect::all(Val::Px(1.0)), ..default() }, LiquidGlass(1.0), glass_fill(0.45, 1.0), BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.16)), Enter(0.0), UiTransform::IDENTITY))
-                    .with_children(|t| {
-                        t.spawn((Node { width: Val::Px(8.0), height: Val::Px(8.0), border_radius: radius(4.0), ..default() }, BackgroundColor(ACCENT)));
-                        let info = track_info(&s.track);
-                        let km = if info.length_km > 0.0 { format!("   {:.2} km", info.length_km).replace('.', ",") } else { String::new() };
-                        t.spawn(text(format!("{}{km}", info.name), 16.0, FontWeight::SEMIBOLD, LABEL));
-                    });
+                root.spawn((Node { position_type: PositionType::Absolute, right: Val::Px(90.0), top: Val::Px(56.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|t| {
+                    t.spawn(text(format!("{}   ·   {}", car_info(&s.car).name, track_name(&s.track)), 16.0, FontWeight::MEDIUM, SECONDARY));
+                });
+                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(84.0), bottom: Val::Px(150.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|c| {
+                    c.spawn((Detail::Headline, text("", 120.0, FontWeight::BOLD, LABEL)));
+                    c.spawn((Detail::Subhead, text("", 22.0, FontWeight::MEDIUM, SECONDARY), Node { margin: UiRect::left(Val::Px(6.0)), ..default() }));
+                });
+                edges(root);
+                strip(root, &items, true);
             }
             Screen::Pause => {
-                root.spawn((glass(36.0), enter)).insert(Node { width: Val::Px(520.0), row_gap: Val::Px(18.0), padding: UiRect::all(Val::Px(36.0)), border: UiRect::all(Val::Px(1.0)), border_radius: radius(28.0), flex_direction: FlexDirection::Column, ..default() }).with_children(|c| {
+                root.spawn((glass(64.0), enter)).insert(Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(0.0), bottom: Val::Px(0.0), width: Val::Px(560.0), row_gap: Val::Px(18.0), padding: UiRect::all(Val::Px(64.0)), justify_content: JustifyContent::Center, flex_direction: FlexDirection::Column, ..default() }).with_children(|c| {
                     header(c, "Pausa", &format!("{}  ·  {}", car_info(&s.car).name, track_name(&s.track)));
                     c.spawn(Node { height: Val::Px(4.0), ..default() });
                     primary(c, 0, Val::Percent(100.0));
@@ -997,86 +1039,74 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
                     group(c, &pick(&|i| matches!(i, Item::Quit)), s, Val::Percent(100.0));
                 });
             }
-            Screen::Car => {
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(60.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(14.0), ..default() }, enter)).with_children(|c| {
+            Screen::Car | Screen::Track => {
+                let car = screen == Screen::Car;
+                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(46.0), flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(18.0), ..default() }, enter)).with_children(|c| {
                     back_link(c, 0);
-                    c.spawn(display("Carro", 60.0, LABEL));
-                    c.spawn(text("Cada um com a física do carro de verdade.", 17.0, FontWeight::NORMAL, SECONDARY));
-                    c.spawn(Node { height: Val::Px(6.0), ..default() });
-                    group(c, &pick(&|i| matches!(i, Item::PickCar(_))), s, Val::Px(440.0));
+                    c.spawn(text(if car { "Carro" } else { "Pista" }, 19.0, FontWeight::BOLD, LABEL));
                 });
-                root.spawn((glass(30.0), Enter(0.0), UiTransform::IDENTITY))
-                    .insert(Node { position_type: PositionType::Absolute, right: Val::Px(70.0), bottom: Val::Px(80.0), width: Val::Px(620.0), padding: UiRect::all(Val::Px(30.0)), border: UiRect::all(Val::Px(1.0)), border_radius: radius(26.0), flex_direction: FlexDirection::Column, ..default() })
-                    .with_children(|d| detail(d, true));
-            }
-            Screen::Track => {
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(60.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(14.0), ..default() }, enter)).with_children(|c| {
-                    back_link(c, 0);
-                    c.spawn(display("Pista", 60.0, LABEL));
-                    c.spawn(Node { height: Val::Px(6.0), ..default() });
-                    group(c, &pick(&|i| matches!(i, Item::PickTrack(_))), s, Val::Px(460.0));
-                });
-                root.spawn((glass(30.0), Enter(0.0), UiTransform::IDENTITY))
-                    .insert(Node { position_type: PositionType::Absolute, right: Val::Px(70.0), bottom: Val::Px(90.0), width: Val::Px(600.0), padding: UiRect::all(Val::Px(30.0)), border: UiRect::all(Val::Px(1.0)), border_radius: radius(22.0), flex_direction: FlexDirection::Column, ..default() })
-                    .with_children(|d| {
-                        d.spawn((Detail::TrackPlace, text("", 14.0, FontWeight::SEMIBOLD, Color::srgb(1.0, 0.42, 0.36))));
-                        d.spawn((Detail::TrackName, display("", 46.0, LABEL), Node { margin: UiRect::top(Val::Px(6.0)), ..default() }));
-                        d.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(40.0), margin: UiRect::vertical(Val::Px(16.0)), ..default() }).with_children(|r| {
-                            for k in 0..3 {
-                                r.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() }).with_children(|st| {
-                                    st.spawn((Detail::TrackStat(k, true), display("", 36.0, LABEL)));
-                                    st.spawn((Detail::TrackStat(k, false), text("", 13.0, FontWeight::MEDIUM, SECONDARY)));
-                                });
-                            }
-                        });
-                        d.spawn((Detail::TrackText, text("", 15.0, FontWeight::NORMAL, SECONDARY)));
+                // The sheet, low left
+                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(86.0), bottom: Val::Px(150.0), flex_direction: FlexDirection::Column, ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|d| {
+                    if car {
+                        d.spawn((Detail::Class, text("", 15.0, FontWeight::SEMIBOLD, ACCENT), Node { margin: UiRect::left(Val::Px(4.0)), ..default() }));
+                        d.spawn((Detail::Name, text("", 96.0, FontWeight::BOLD, LABEL)));
+                    } else {
+                        d.spawn((Detail::TrackPlace, text("", 15.0, FontWeight::SEMIBOLD, ACCENT), Node { margin: UiRect::left(Val::Px(4.0)), ..default() }));
+                        d.spawn((Detail::TrackName, text("", 96.0, FontWeight::BOLD, LABEL)));
+                    }
+                    d.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(48.0), margin: UiRect::new(Val::Px(4.0), Val::Px(0.0), Val::Px(6.0), Val::Px(0.0)), ..default() }).with_children(|r| {
+                        for k in 0..3 {
+                            r.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|st| {
+                                st.spawn((if car { Detail::Stat(k, true) } else { Detail::TrackStat(k, true) }, text("", 34.0, FontWeight::SEMIBOLD, LABEL)));
+                                st.spawn((if car { Detail::Stat(k, false) } else { Detail::TrackStat(k, false) }, text("", 14.0, FontWeight::MEDIUM, SECONDARY)));
+                            });
+                        }
                     });
+                });
+                // What it is, small, top right
+                root.spawn((Node { position_type: PositionType::Absolute, right: Val::Px(90.0), top: Val::Px(110.0), width: Val::Px(380.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|d| {
+                    if car {
+                        d.spawn((Detail::Specs, text("", 15.0, FontWeight::SEMIBOLD, LABEL)));
+                        d.spawn((Detail::Behaviour, text("", 15.0, FontWeight::NORMAL, SECONDARY)));
+                        d.spawn((Detail::Model, text("", 13.0, FontWeight::MEDIUM, TERTIARY)));
+                    } else {
+                        d.spawn((Detail::TrackText, text("", 15.0, FontWeight::NORMAL, SECONDARY)));
+                        // The key to the sectors drawn on the map
+                        d.spawn(Node { height: Val::Px(8.0), ..default() });
+                        for k in 0..3 {
+                            d.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(12.0), ..default() }).with_children(|r| {
+                                r.spawn((Node { width: Val::Px(28.0), height: Val::Px(5.0), border_radius: radius(2.5), ..default() }, BackgroundColor(SECTOR_COLOURS[k])));
+                                r.spawn((Detail::Sector(k), text("", 15.0, FontWeight::SEMIBOLD, LABEL)));
+                            });
+                        }
+                    }
+                });
+                edges(root);
+                strip(root, &pick(&|i| matches!(i, Item::PickCar(_) | Item::PickTrack(_))), false);
             }
             Screen::Settings(t) | Screen::PauseSettings(t) => {
-                let mut panel = root.spawn((content, enter));
-                if in_session {
-                    panel.insert((LiquidGlass(0.4), glass_fill(0.6, 0.4), Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(18.0), padding: UiRect::all(Val::Px(36.0)), border_radius: radius(28.0), ..default() }));
-                }
-                panel.with_children(|c| {
+                // A column down the right, the car on the left
+                root.spawn((glass(56.0), enter)).insert(Node { position_type: PositionType::Absolute, right: Val::Px(0.0), top: Val::Px(0.0), bottom: Val::Px(0.0), width: Val::Px(840.0), padding: UiRect::axes(Val::Px(56.0), Val::Px(48.0)), row_gap: Val::Px(18.0), flex_direction: FlexDirection::Column, ..default() }).with_children(|c| {
                     back_link(c, 0);
                     header(c, "Ajustes", "");
-                    // The segmented control
-                    c.spawn((
-                        Node { flex_direction: FlexDirection::Row, padding: UiRect::all(Val::Px(3.0)), border_radius: radius(11.0), width: Val::Px(720.0), ..default() },
-                        BackgroundColor(FILL),
-                    ))
-                    .with_children(|seg| {
+                    // The tabs: names with a red line under the chosen one
+                    c.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(30.0), ..default() }).with_children(|seg| {
                         for (i, it) in &items {
                             if let Item::Tab(tab) = it {
-                                seg.spawn(item_bundle(
-                                    *i,
-                                    RowStyle::Segment,
-                                    Node { flex_grow: 1.0, flex_basis: Val::Px(0.0), height: Val::Px(36.0), justify_content: JustifyContent::Center, align_items: AlignItems::Center, border_radius: radius(8.0), ..default() },
-                                    if *tab == t { Color::srgb(0.39, 0.39, 0.4) } else { Color::NONE },
-                                ))
-                                .with_children(|b| {
-                                    b.spawn((ItemLabel(*i), text("", 15.0, if *tab == t { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }, LABEL)));
+                                seg.spawn(item_bundle(*i, RowStyle::Segment, Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(8.0), padding: UiRect::vertical(Val::Px(6.0)), ..default() }, Color::NONE)).with_children(|b| {
+                                    b.spawn((ItemLabel(*i), text("", 17.0, FontWeight::SEMIBOLD, if *tab == t { LABEL } else { TERTIARY })));
+                                    b.spawn((Node { height: Val::Px(3.0), width: Val::Percent(if *tab == t { 100.0 } else { 0.0 }), ..default() }, BackgroundColor(ACCENT)));
                                 });
                             }
                         }
                     });
-                    c.spawn(Node { height: Val::Px(2.0), ..default() });
-                    group(c, &pick(&|i| matches!(i, Item::Setting(_))), s, Val::Px(720.0));
-                    c.spawn((text(t.footer(), 14.0, FontWeight::NORMAL, SECONDARY), Node { width: Val::Px(700.0), margin: UiRect::left(Val::Px(20.0)), ..default() }));
+                    group(c, &pick(&|i| matches!(i, Item::Setting(_))), s, Val::Percent(100.0));
+                    c.spawn((text(t.footer(), 14.0, FontWeight::NORMAL, SECONDARY), Node { margin: UiRect::left(Val::Px(4.0)), ..default() }));
                 });
             }
         }
         if !in_session {
-            hints(root);
-        }
-        // Light streaks across the screen on every change, like a car flashing past
-        for (k, (y, w, delay)) in [(22.0, 46.0, 0.0), (61.0, 30.0, 0.06), (83.0, 38.0, 0.11)].into_iter().enumerate() {
-            root.spawn((
-                Streak(-delay - k as f32 * 0.0),
-                Node { position_type: PositionType::Absolute, top: Val::Percent(y), left: Val::Percent(0.0), width: Val::Percent(w), height: Val::Px(if k == 0 { 3.0 } else { 2.0 }), ..default() },
-                BackgroundGradient(vec![Gradient::Linear(LinearGradient::new(LinearGradient::TO_RIGHT, vec![ColorStop::auto(ACCENT.with_alpha(0.0)), ColorStop::new(ACCENT.with_alpha(0.9), Val::Percent(80.0)), ColorStop::auto(Color::srgba(1.0, 0.85, 0.8, 1.0))]))]),
-                UiTransform::from_translation(Val2::percent(-120.0, 0.0)),
-            ));
+            hints(root, screen);
         }
     });
 }
@@ -1174,6 +1204,7 @@ fn activate(item: &Item, menu: &mut Menu, settings: &mut Settings, next: &mut Ne
         Item::PickCar(i) => {
             settings.car = CARS[*i].id.into();
             settings.save();
+            menu.screen = Screen::Main;
         }
         Item::PickTrack(id) => {
             settings.track = id.clone();
@@ -1219,6 +1250,7 @@ fn navigate(
     mut exit: MessageWriter<AppExit>,
     mut drive_cmd: ResMut<crate::SessionCommand>,
     buttons: Query<(&Interaction, &MenuItem), Changed<Interaction>>,
+    sides: Query<(&Interaction, &Edge), Changed<Interaction>>,
 ) {
     let pause_key = keys.just_pressed(KeyCode::Escape) || pads.iter().any(|p| p.just_pressed(GamepadButton::Start));
     if *state.get() == AppState::Driving && !paused.0 {
@@ -1282,6 +1314,37 @@ fn navigate(
         }
     }
     let skip = |i: usize, m: &Menu| matches!(m.items[i], Item::Tab(_));
+    // The title, car and circuit screens step sideways through what the bar shows
+    let carousel = matches!(menu.screen, Screen::Main | Screen::Car | Screen::Track);
+    let mut step = 0;
+    for (inter, e) in &sides {
+        if *inter == Interaction::Pressed {
+            step = e.0;
+        }
+    }
+    if carousel && step == 0 {
+        if left || up {
+            step = -1;
+        } else if right || down {
+            step = 1;
+        }
+    }
+    if carousel {
+        if step != 0 {
+            let mut f = menu.focus;
+            for _ in 0..n {
+                f = (f as i32 + step).rem_euclid(n as i32) as usize;
+                if !matches!(menu.items[f], Item::Back | Item::Tab(_)) {
+                    break;
+                }
+            }
+            menu.focus = f;
+        }
+        up = false;
+        down = false;
+        left = false;
+        right = false;
+    }
     if up || down {
         let mut f = menu.focus;
         for _ in 0..n {
@@ -1343,7 +1406,7 @@ fn refresh(
             t.0 = s;
         }
     };
-    let big = matches!(menu.screen, Screen::Main);
+    let big = false;
     for (l, mut t) in &mut labels {
         if let Some(it) = menu.items.get(l.0) {
             let name = row(it, &settings).0;
@@ -1373,21 +1436,39 @@ fn refresh(
     let track = track_info(&menu.previewed_track().unwrap_or_else(|| settings.track.clone()));
     for (d, mut t) in &mut details {
         let s = match d {
+            Detail::Headline => match menu.items.get(menu.focus) {
+                Some(Item::Drive) => "Correr".into(),
+                Some(Item::Go(Screen::Car)) => "Carro".into(),
+                Some(Item::Go(Screen::Track)) => "Pista".into(),
+                Some(Item::Go(_)) => "Ajustes".into(),
+                _ => "Sair".into(),
+            },
+            Detail::Subhead => match menu.items.get(menu.focus) {
+                Some(Item::Drive) => format!("{} em {}", car_info(&settings.car).name, track_name(&settings.track)),
+                Some(Item::Go(Screen::Car)) => format!("{}  ·  {}", car_info(&settings.car).name, car_info(&settings.car).class),
+                Some(Item::Go(Screen::Track)) => track_name(&settings.track),
+                Some(Item::Go(_)) => "Pilotagem, DualSense, áudio, vídeo e câmera".into(),
+                _ => "Fechar o jogo".into(),
+            },
             Detail::Class => car.class.to_uppercase(),
-            Detail::Name => car.name.to_uppercase(),
-            Detail::Stat(k, true) => car.stats[*k].0.to_uppercase(),
+            Detail::Name => car.name.into(),
+            Detail::Stat(k, true) => car.stats[*k].0.into(),
             Detail::Stat(k, false) => car.stats[*k].1.into(),
             Detail::Specs => car.specs.into(),
             Detail::Behaviour => car.behaviour.into(),
-            Detail::TrackName => track.name.to_uppercase(),
+            Detail::TrackName => track.name.clone(),
             Detail::TrackPlace => track.place.to_uppercase(),
-            Detail::TrackStat(0, true) => if track.length_km > 0.0 { format!("{:.2} KM", track.length_km).replace('.', ",") } else { "—".into() },
+            Detail::TrackStat(0, true) => if track.length_km > 0.0 { format!("{:.2} km", track.length_km).replace('.', ",") } else { "—".into() },
             Detail::TrackStat(0, false) => "extensão".into(),
             Detail::TrackStat(1, true) => if track.turns > 0 { track.turns.to_string() } else { "—".into() },
             Detail::TrackStat(1, false) => "curvas".into(),
-            Detail::TrackStat(_, true) => if track.direction.is_empty() { "—".into() } else if track.direction.contains("anti") { "ANTI-HORÁRIO".into() } else { "HORÁRIO".into() },
+            Detail::TrackStat(_, true) => if track.direction.is_empty() { "—".into() } else if track.direction.contains("anti") { "anti-horário".into() } else { "horário".into() },
             Detail::TrackStat(_, false) => "sentido".into(),
             Detail::TrackText => track.description.clone(),
+            Detail::Sector(k) => match track.sectors.get(*k) {
+                Some(m) => format!("Setor {}   {:.2} km", k + 1, m / 1000.0).replace('.', ","),
+                None => String::new(),
+            },
             Detail::Model => {
                 if crate::car_model::cars_dir().join(car.id).join("car.json").exists() {
                     "Modelo 3D importado".into()
@@ -1415,8 +1496,10 @@ fn animate(
     mut enter: Query<(&mut Enter, &mut UiTransform), Without<MenuItem>>,
     mut backdrop: Query<(&mut Backdrop, &mut BackgroundColor), (Without<MenuItem>, Without<ToggleTrack>)>,
     mut tracks: Query<(&mut ToggleTrack, &mut BackgroundColor), (Without<MenuItem>, Without<Backdrop>)>,
-    mut knobs: Query<(&ToggleKnob, &mut Node), Without<SliderFill>>,
-    mut fills: Query<(&mut SliderFill, &mut Node), Without<ToggleKnob>>,
+    mut knobs: Query<(&ToggleKnob, &mut Node), (Without<SliderFill>, Without<Underline>)>,
+    mut fills: Query<(&mut SliderFill, &mut Node), (Without<ToggleKnob>, Without<Underline>)>,
+    mut lines: Query<(&Underline, &mut Node), (Without<ToggleKnob>, Without<SliderFill>)>,
+    mut strip_labels: Query<(&StripLabel, &mut TextColor)>,
 ) {
     let dt = time.delta_secs();
     // A critically damped spring's feel: fast to start, soft to land
@@ -1443,19 +1526,26 @@ fn animate(
                 }
             }
             RowStyle::Segment => {
-                let selected = matches!(menu.items.get(it.index), Some(Item::Tab(t)) if Some(*t) == current_tab);
-                let base = if selected { Color::srgb(0.39, 0.39, 0.4) } else { Color::NONE };
-                bg.0 = mix(base, Color::srgba(0.93, 0.13, 0.1, 0.55), f * 0.8);
+                let _ = current_tab;
+                bg.0 = mix(Color::NONE, Color::srgba(0.0, 0.0, 0.0, 0.06), f);
             }
             RowStyle::Link => {
                 bg.0 = mix(Color::NONE, ACCENT.with_alpha(0.16), f);
             }
+            RowStyle::Strip => {}
             RowStyle::Big => {
                 // The bar sweeps in from the left and the entry slides right, like a car passing
                 bg.0 = mix(Color::NONE, ACCENT.with_alpha(0.92), f);
                 tr.translation = Val2::px(18.0 * f, 0.0);
             }
         }
+    }
+    let focus: std::collections::HashMap<usize, f32> = items.iter().map(|(it, ..)| (it.index, it.focus)).collect();
+    for (u, mut n) in &mut lines {
+        n.width = Val::Percent(focus.get(&u.0).copied().unwrap_or(0.0) * 100.0);
+    }
+    for (l, mut c) in &mut strip_labels {
+        c.0 = mix(TERTIARY, LABEL, focus.get(&l.0).copied().unwrap_or(0.0));
     }
     for (mut e, mut tr) in &mut enter {
         e.0 = (e.0 + dt / 0.3).min(1.0);
@@ -1502,13 +1592,13 @@ fn animate(
 fn menu_shots(mut commands: Commands, time: Res<Time>, mut menu: ResMut<Menu>, mut step: Local<(u32, f64)>, mut exit: MessageWriter<AppExit>) {
     let Ok(dir) = std::env::var("MONZAIRE_MENU_SHOTS") else { return };
     let screens = [
-        Screen::Main,
-        Screen::Car,
-        Screen::Track,
-        Screen::Settings(Tab::Driving),
-        Screen::Settings(Tab::Pad),
-        Screen::Settings(Tab::AudioVideo),
-        Screen::Settings(Tab::CameraHud),
+        (Screen::Main, 0),
+        (Screen::Main, 1),
+        (Screen::Main, 2),
+        (Screen::Main, 3),
+        (Screen::Car, 9),
+        (Screen::Track, 9),
+        (Screen::Settings(Tab::Driving), 9),
     ];
     let now = time.elapsed_secs_f64();
     if step.1 == 0.0 {
@@ -1529,10 +1619,13 @@ fn menu_shots(mut commands: Commands, time: Res<Time>, mut menu: ResMut<Menu>, m
         return;
     }
     if k < screens.len() {
-        menu.screen = screens[k];
+        menu.screen = screens[k].0;
+        if screens[k].1 < 9 && menu.built == Some(screens[k].0) {
+            menu.focus = screens[k].1;
+        }
     }
     step.0 += 1;
-    step.1 = now + 1.2;
+    step.1 = now + 2.5;
 }
 
 /// The menu's 2D camera goes when a session starts
