@@ -289,6 +289,14 @@ pub const CARS: &[CarInfo] = &[
         specs: "2,9 V6 biturbo + motor elétrico dianteiro de 200 kW · 4x4 acima de 190 km/h",
         behaviour: "Abaixo de 190 km/h é tração traseira: cuidado com o pé na saída das curvas lentas. Acima disso o motor dianteiro puxa junto, e o carro sai firme das curvas rápidas, com menos patinada. Sem ABS, como no regulamento: você modula o freio.",
     },
+    CarInfo {
+        id: "sr3-xxr",
+        name: "SR3 XXR",
+        class: "Protótipo de clube",
+        stats: [("232 cv", "1,5 aspirado"), ("742 kg", "com piloto"), ("245 km/h", "velocidade máxima")],
+        specs: "1,5 quatro cilindros a 10.500 rpm · câmbio sequencial de 6 marchas · cockpit aberto · sem ABS",
+        behaviour: "Leve como um kart grande: freia tarde e muda de direção num instante. O motor só acorda acima de 6500 rpm, então mantenha o giro alto. Pouca pressão aerodinâmica: nas curvas lentas o pneu decide. Sem ABS, module o freio.",
+    },
 ];
 
 pub fn car_info(id: &str) -> &'static CarInfo {

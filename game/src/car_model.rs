@@ -134,7 +134,7 @@ pub struct Upright(pub usize);
 
 /// The steering wheel, about its column (local +Z), from its rest pose
 #[derive(Component)]
-pub struct SteeringWheel(pub Transform);
+pub struct SteeringWheel(pub Transform, pub Option<(Vec3, Vec3)>);
 
 /// A wing element that moves between its closed and open (straight-mode) poses
 #[derive(Component)]
@@ -183,6 +183,17 @@ pub fn rig(
     rigged.0 = true;
     let names = ["LF", "RF", "LR", "RR"];
     let rubber = tyre_visual::material(&mut materials);
+    // A steering wheel converted from an AC car turns about the pivot and column the root's `steer` extras give
+    let steer_axis = nodes.iter().find_map(|(_, n, _, x)| {
+        if n.as_str() != "CAR" {
+            return None;
+        }
+        let v: Value = serde_json::from_str(&x?.value).ok()?;
+        let p = &v["steer"]["pivot"];
+        let a = &v["steer"]["columnAxis"];
+        let f = |j: &Value, i: usize| j[i].as_f64().map(|x| x as f32);
+        Some((Vec3::new(f(p, 0)?, f(p, 1)?, f(p, 2)?), Vec3::new(f(a, 0)?, f(a, 1)?, f(a, 2)?).normalize()))
+    });
     for (e, name, t, extras) in &nodes {
         let n = name.as_str();
         if let Some(i) = names.iter().position(|w| n == format!("WHEEL_{w}")) {
@@ -199,7 +210,7 @@ pub fn rig(
         } else if let Some(i) = names.iter().position(|w| n == format!("SUSP_{w}")) {
             commands.entity(e).remove::<ChildOf>().insert(Upright(i));
         } else if n == "STEER_BASE" || n == "STEER" {
-            commands.entity(e).insert(SteeringWheel(*t));
+            commands.entity(e).insert(SteeringWheel(*t, if *t == Transform::IDENTITY { steer_axis } else { None }));
         } else if let Some(x) = extras {
             if let Ok(v) = serde_json::from_str::<Value>(&x.value) {
                 if let (Some(closed), Some(open)) = (mat4(&v["aeroClosed"]), mat4(&v["aeroOpen"])) {
@@ -249,7 +260,14 @@ pub fn animate(
     }
     for (s, mut t) in &mut wheel {
         // About 150° of wheel for full lock
-        *t = s.0 * Transform::from_rotation(Quat::from_rotation_z(car.steering * 2.6));
+        *t = match s.1 {
+            // Turn about the column through the pivot: T(p) · R · T(−p)
+            Some((pivot, axis)) => {
+                let r = Quat::from_axis_angle(axis, car.steering * 2.6);
+                s.0 * Transform::from_translation(pivot - r * pivot).with_rotation(r)
+            }
+            None => s.0 * Transform::from_rotation(Quat::from_rotation_z(car.steering * 2.6)),
+        };
     }
     let want = if car.straight_mode { 1.0 } else { 0.0 };
     *open += (want - *open) * (1.0 - (-time.delta_secs() * 6.0).exp());
