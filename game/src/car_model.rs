@@ -33,6 +33,9 @@ pub struct CarModel {
     pub sound: Option<String>,
     /// The model's onboard camera anchors (LibreCorsa's `cameras` extras): name → (position, pitch rad, fov deg)
     pub cameras: std::collections::HashMap<String, (Vec3, f32, f32)>,
+    /// Draw the model's own tyres (`"modelTyres": true` in car.json), spinning with the rims, instead of the game's
+    /// deformable tyre: for a converted car whose tyres carry their real sidewalls
+    pub model_tyres: bool,
 }
 
 /// The imported model of car `id`, if there is one (`none`: the built-in car)
@@ -63,6 +66,7 @@ pub fn find(id: &str) -> Option<CarModel> {
         })
         .unwrap_or_default();
     Some(CarModel {
+        model_tyres: meta["modelTyres"].as_bool().unwrap_or(false),
         cameras,
         id: id.to_string(),
         wheel_centres,
@@ -198,6 +202,9 @@ pub fn rig(
         let n = name.as_str();
         if let Some(i) = names.iter().position(|w| n == format!("WHEEL_{w}")) {
             commands.entity(e).remove::<ChildOf>().insert(CarWheel(i));
+            if model.model_tyres {
+                continue;
+            }
             let ax = if i < 2 { 0 } else { 1 };
             let rim_r = model.tyre_radius[ax] * 0.7;
             let tyre = tyre_visual::build(&mut meshes, i, model.tyre_radius[ax], rim_r, model.tyre_half_width[ax]);
@@ -205,8 +212,12 @@ pub fn rig(
         } else if names.iter().any(|w| n == format!("WHEEL_{w}_RIM")) {
             let i = names.iter().position(|w| n == format!("WHEEL_{w}_RIM")).unwrap();
             commands.entity(e).insert(WheelSpin(i));
-        } else if names.iter().any(|w| n == format!("WHEEL_{w}_TYRE")) {
-            commands.entity(e).insert(Visibility::Hidden);
+        } else if let Some(i) = names.iter().position(|w| n == format!("WHEEL_{w}_TYRE")) {
+            if model.model_tyres {
+                commands.entity(e).insert(WheelSpin(i));
+            } else {
+                commands.entity(e).insert(Visibility::Hidden);
+            }
         } else if let Some(i) = names.iter().position(|w| n == format!("SUSP_{w}")) {
             commands.entity(e).remove::<ChildOf>().insert(Upright(i));
         } else if n == "STEER_BASE" || n == "STEER" {
