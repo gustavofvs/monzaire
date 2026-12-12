@@ -76,6 +76,11 @@ pub struct Settings {
     pub hud_accent: i32,
     /// The panels' glass, 0.2 (clear) .. 1 (solid)
     pub hud_opacity: f32,
+    /// A race: AI rivals, laps, their skill (0..100), where you start ('back', 'middle', 'front', 'random')
+    pub race_opponents: i32,
+    pub race_laps: i32,
+    pub race_skill: i32,
+    pub race_grid: String,
 }
 
 impl Default for Settings {
@@ -120,6 +125,10 @@ impl Default for Settings {
             hud_scale: 1.0,
             hud_accent: 0,
             hud_opacity: 0.6,
+            race_opponents: 9,
+            race_laps: 3,
+            race_skill: 80,
+            race_grid: "back".into(),
         }
     }
 }
@@ -166,6 +175,7 @@ impl Settings {
             "camera": self.camera, "fovOffset": self.fov_offset, "hud": self.hud, "help": self.help, "kmh": self.kmh,
             "hudMap": self.hud_map, "hudRadar": self.hud_radar, "hudTyres": self.hud_tyres, "hudGmeter": self.hud_gmeter,
             "hudPedals": self.hud_pedals, "hudMotion": self.hud_motion, "hudScale": self.hud_scale, "hudAccent": self.hud_accent, "hudOpacity": self.hud_opacity,
+            "raceOpponents": self.race_opponents, "raceLaps": self.race_laps, "raceSkill": self.race_skill, "raceGrid": self.race_grid,
         })
     }
 
@@ -232,6 +242,10 @@ impl Settings {
         f("hudScale", &mut self.hud_scale);
         i("hudAccent", &mut self.hud_accent);
         f("hudOpacity", &mut self.hud_opacity);
+        i("raceOpponents", &mut self.race_opponents);
+        i("raceLaps", &mut self.race_laps);
+        i("raceSkill", &mut self.race_skill);
+        s("raceGrid", &mut self.race_grid);
     }
 
     /// A graphics preset sets everything under it
@@ -499,6 +513,7 @@ fn track_name(id: &str) -> String {
 pub enum Screen {
     Main,
     Career,
+    Race,
     Car,
     Track,
     Settings(Tab),
@@ -543,6 +558,10 @@ impl Tab {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Key {
+    RaceOpponents,
+    RaceLaps,
+    RaceSkill,
+    RaceGrid,
     AutoGearbox,
     Tc,
     Abs,
@@ -586,6 +605,7 @@ enum Key {
 enum Item {
     Go(Screen),
     Drive,
+    StartRace,
     Event(usize),
     Soon(&'static str),
     Quit,
@@ -809,13 +829,14 @@ fn items_for(screen: Screen) -> Vec<Item> {
         Screen::Main => vec![
             Item::Drive,
             Item::Go(Screen::Career),
-            Item::Soon("Corrida"),
+            Item::Go(Screen::Race),
             Item::Soon("Campeonato"),
             Item::Go(Screen::Car),
             Item::Go(Screen::Track),
             Item::Go(Screen::Settings(Tab::Driving)),
             Item::Quit,
         ],
+        Screen::Race => vec![Item::Back, Item::StartRace, Item::Setting(Key::RaceOpponents), Item::Setting(Key::RaceLaps), Item::Setting(Key::RaceSkill), Item::Setting(Key::RaceGrid)],
         Screen::Career => {
             let mut v = vec![Item::Back];
             v.extend((0..crate::modes::EVENTS.len()).map(Item::Event));
@@ -870,6 +891,8 @@ fn row(item: &Item, s: &Settings) -> (String, Control) {
     match item {
         Item::Drive => ("Time Attack".into(), None),
         Item::Go(Screen::Career) => ("Carreira".into(), Chevron(String::new())),
+        Item::Go(Screen::Race) => ("Corrida".into(), Chevron(String::new())),
+        Item::StartRace => ("Largar".into(), None),
         Item::Event(k) => (crate::modes::EVENTS[*k].name.to_string(), None),
         Item::Soon(name) => (name.to_string(), Choice("em breve".into())),
         Item::Go(Screen::Car) => ("Carro".into(), Chevron(car_info(&s.car).name.into())),
@@ -886,6 +909,10 @@ fn row(item: &Item, s: &Settings) -> (String, Control) {
         Item::Setting(k) => {
             let slider = |v: f32, max: f32| Slider(v / max, pct(v));
             let (name, c) = match k {
+                Key::RaceOpponents => ("Rivais", Choice(format!("{} carros", s.race_opponents))),
+                Key::RaceLaps => ("Voltas", Choice(if s.race_laps == 1 { "1 volta".into() } else { format!("{} voltas", s.race_laps) })),
+                Key::RaceSkill => ("Nível da IA", Choice(format!("{}  ·  {}", s.race_skill, match s.race_skill { 0..=40 => "iniciante", 41..=65 => "amador", 66..=85 => "profissional", _ => "lenda" }))),
+                Key::RaceGrid => ("Sua largada", Choice(match s.race_grid.as_str() { "front" => "Pole position", "middle" => "Meio do grid", "random" => "Sorteada", _ => "Último lugar" }.into())),
                 Key::AutoGearbox => ("Câmbio automático", Toggle(s.auto_gearbox)),
                 Key::Tc => ("Controle de tração", Choice(level(s.tc_level))),
                 Key::Abs => ("ABS", Choice(level(s.abs_level))),
@@ -944,6 +971,14 @@ fn change(k: Key, s: &mut Settings, dir: i32) {
     let stepi = |v: &mut i32, lo: i32, hi: i32| *v = (*v + dir).clamp(lo, hi);
     let stepf = |v: &mut f32, step: f32, lo: f32, hi: f32| *v = (((*v + dir as f32 * step) / step).round() * step).clamp(lo, hi);
     match k {
+        Key::RaceOpponents => stepi(&mut s.race_opponents, 1, 15),
+        Key::RaceLaps => stepi(&mut s.race_laps, 1, 50),
+        Key::RaceSkill => s.race_skill = (s.race_skill + dir * 5).clamp(0, 100),
+        Key::RaceGrid => {
+            let opts = ["back", "middle", "front", "random"];
+            let i = opts.iter().position(|o| *o == s.race_grid).unwrap_or(0) as i32;
+            s.race_grid = opts[((i + dir).rem_euclid(4)) as usize].into();
+        }
         Key::AutoGearbox => s.auto_gearbox = !s.auto_gearbox,
         Key::Tc => stepi(&mut s.tc_level, -1, 12),
         Key::Abs => stepi(&mut s.abs_level, -1, 12),
@@ -1411,6 +1446,24 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
                 edges(root);
                 strip(root, &pick(&|i| matches!(i, Item::PickCar(_) | Item::PickTrack(_))), false);
             }
+            Screen::Race => {
+                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(48.0), flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(26.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|c| {
+                    back_link(c, 0);
+                    c.spawn(text(format!("{}   ·   {}", car_info(&s.car).name, track_name(&s.track)), 16.0, FontWeight::MEDIUM, SECONDARY));
+                });
+                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(84.0), bottom: Val::Px(170.0), width: Val::Px(600.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(14.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|c| {
+                    c.spawn(text("Corrida", 96.0, FontWeight::BOLD, LABEL));
+                    c.spawn((text("Largada parada atrás das cinco luzes, contra rivais com o mesmo carro. A IA briga por posição, defende, erra sob pressão e respeita as bandeiras.", 16.0, FontWeight::NORMAL, SECONDARY), Node { margin: UiRect::left(Val::Px(6.0)), ..default() }));
+                });
+                root.spawn((Node { position_type: PositionType::Absolute, right: Val::Px(90.0), top: Val::Px(140.0), width: Val::Px(640.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(28.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|c| {
+                    setting_lines(c, &pick(&|i| matches!(i, Item::Setting(_))), s);
+                    for (i, it) in &items {
+                        if matches!(it, Item::StartRace) {
+                            primary(c, *i, Val::Percent(100.0));
+                        }
+                    }
+                });
+            }
             Screen::Settings(t) | Screen::PauseSettings(t) => {
                 // Laid out like the other screens: the way back top left, the tab's name big low on the left with a
                 // word on what it does, the settings as lines down the right, the tabs along the bottom
@@ -1521,6 +1574,11 @@ fn rebuild(mut commands: Commands, state: Res<State<AppState>>, paused: Res<Paus
 fn activate(item: &Item, menu: &mut Menu, settings: &mut Settings, next: &mut NextState<AppState>, paused: &mut Paused, exit: &mut MessageWriter<AppExit>, drive_cmd: &mut crate::SessionCommand) {
     match item {
         Item::Go(s) => menu.screen = *s,
+        Item::StartRace => {
+            menu.mode = crate::modes::Mode::Race;
+            settings.save();
+            next.set(AppState::Driving);
+        }
         Item::Drive => {
             menu.mode = crate::modes::Mode::TimeAttack;
             settings.save();

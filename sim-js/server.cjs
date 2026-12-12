@@ -3,6 +3,7 @@
 //   S dt th br stick kb up dn x b  -> one row of numbers (comma separated)
 //   R | V | A 0/1 | G 0/1          -> reset to grid | recover | autopilot | auto gearbox; answered "ok"
 //   C {json}                       -> the menu's settings (entry.ts configure); answers the car's tuner state
+//   P {json} | F | E               -> start a race against the AI field | this frame's race (JSON) | end it
 const sim = require('./lc_sim.cjs');
 const rl = require('readline').createInterface({ input: process.stdin });
 const out = (s) => process.stdout.write(s + '\n');
@@ -26,6 +27,10 @@ rl.on('line', (line) => {
       case 'D': sim.setDriving(a[1] === '1'); out('ok'); break;
       case 'Q': sim.quietPad(); out('ok'); break;
       case 'C': out(JSON.stringify(sim.configure(line.slice(2)))); break;
+      // A race against the AI field: P {json} starts it, F answers this frame's race state, E ends it
+      case 'P': out(JSON.stringify(sim.startRace(line.slice(2)))); break;
+      case 'F': out(JSON.stringify(sim.raceFrame())); break;
+      case 'E': sim.endRace(); out('ok'); break;
       default: out('err unknown ' + a[0]);
     }
   } catch (e) {

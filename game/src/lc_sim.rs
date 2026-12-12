@@ -339,6 +339,20 @@ impl LcProcess {
         self.call("Q");
     }
 
+    /// A race against the AI field (`json`: opponents, laps, skill, grid)
+    pub fn start_race(&mut self, json: &str) {
+        let _ = self.call(&format!("P {json}"));
+    }
+
+    /// This frame's race, as JSON
+    pub fn race_frame(&mut self) -> &str {
+        self.call("F")
+    }
+
+    pub fn end_race(&mut self) {
+        let _ = self.call("E");
+    }
+
     pub fn set_auto_gearbox(&mut self, on: bool) {
         self.call(if on { "G 1" } else { "G 0" });
     }

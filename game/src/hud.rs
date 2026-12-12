@@ -152,7 +152,7 @@ struct BrakeFill(usize);
 #[derive(Component)]
 struct TraceDot(usize, usize);
 #[derive(Component)]
-struct MapCar;
+pub struct MapCar;
 #[derive(Component)]
 struct OffTrackGlow;
 #[derive(Component)]
@@ -1015,15 +1015,18 @@ fn update_trace(drive: Res<Drive>, time: Res<Time>, settings: Res<Settings>, cir
     }
 }
 
-fn update_map(settings: Res<Settings>, car: Res<CarState>, circuit: Res<Circuit>, mut dot: Query<&mut Node, With<MapCar>>, mut cache: Local<Option<(Vec2, f32, Vec2)>>) {
+/// Where a point of the circuit is drawn on the map card (unscaled pixels)
+pub fn map_point(circuit: &Circuit, p: Vec3) -> Vec2 {
+    let (min, max) = circuit.samples.iter().fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |(a, b), s| (a.min(Vec2::new(s.p[0], s.p[2])), b.max(Vec2::new(s.p[0], s.p[2]))));
+    let span = (max - min).max(Vec2::splat(1.0));
+    let k = ((MAP_W - 16.0) / span.x).min((MAP_H - 16.0) / span.y);
+    let off = Vec2::new((MAP_W - span.x * k) / 2.0, (MAP_H - span.y * k) / 2.0);
+    off + Vec2::new(p.x - min.x, p.z - min.y) * k
+}
+
+fn update_map(settings: Res<Settings>, car: Res<CarState>, circuit: Res<Circuit>, mut dot: Query<&mut Node, With<MapCar>>) {
     let Ok(mut n) = dot.single_mut() else { return };
-    let (min, k, off) = *cache.get_or_insert_with(|| {
-        let (min, max) = circuit.samples.iter().fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |(a, b), s| (a.min(Vec2::new(s.p[0], s.p[2])), b.max(Vec2::new(s.p[0], s.p[2]))));
-        let span = (max - min).max(Vec2::splat(1.0));
-        let k = ((MAP_W - 16.0) / span.x).min((MAP_H - 16.0) / span.y);
-        (min, k, Vec2::new((MAP_W - span.x * k) / 2.0, (MAP_H - span.y * k) / 2.0))
-    });
-    let q = off + Vec2::new(car.position.x - min.x, car.position.z - min.y) * k;
+    let q = map_point(&circuit, car.position);
     let s = settings.hud_scale;
     n.left = Val::Px((q.x - 5.5) * s);
     n.top = Val::Px((q.y - 5.5) * s);

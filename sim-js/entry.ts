@@ -17,6 +17,7 @@ import { shapeStick } from '@/lib/input/stick-shape';
 import { PAD_SENSITIVITY } from '@/lib/input/device-input';
 import { LC26_ENGINE } from '@/lib/sim/lc26-data';
 import { NodeDualSense } from '@/monzaire/dualsense-node';
+import { AiOpponentField, aiDriversFor } from '@/lib/sim/ai-opponents';
 
 const LIMITER_RPM = LC26_ENGINE.limiterRpm;
 
@@ -99,7 +100,9 @@ export function quietPad() {
 
 export function step(dt: number, throttle: number, brake: number, stick: number, kb: number, up: boolean, down: boolean, xMode: boolean, boost: boolean): number[] {
   const pad = Number.isFinite(stick);
-  const t = sim.step(dt, {
+  // On the grid behind the lights the car stands, as in LibreCorsa's drive session (the field holds it)
+  const frozen = field?.playerFrozen === true;
+  const t = frozen ? (sim as any).telemetry : sim.step(dt, {
     throttle: pad ? Math.pow(throttle, PAD.throttleGamma) : throttle,
     brake: pad ? Math.pow(brake, PAD.brakeGamma) : brake,
     steerLeft: 0,
@@ -111,6 +114,8 @@ export function step(dt: number, throttle: number, brake: number, stick: number,
     shiftUp: up,
     shiftDown: down,
   });
+  // The AI field: its cars driven, the start, the order, the flags (the player's car was stepped above)
+  field?.update(dt);
   const p = sim.worldPosition;
   const q = sim.worldQuaternion;
   const v = sim.vehicle as any;
@@ -200,4 +205,96 @@ export function configure(json: string) {
 
 export function steerLockDeg() {
   return (sim as any).maxSteerAngleRad * (180 / Math.PI);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A race against LibreCorsa's AI field (src/lib/sim/ai-opponents.ts): the same cars as the player's, driven by the
+// racing-line AI, a standing start behind the five lights, traffic, contact, flags, race control and the classification
+// ---------------------------------------------------------------------------------------------------------------------
+
+let field: AiOpponentField | null = null;
+let rcSeen = 0;
+
+/** A race: `{ opponents, laps, skill (0..100), grid: 'back' | 'front' | 'middle' | 'random' }`; answers the field */
+export function startRace(json: string) {
+  const o = JSON.parse(json || '{}') as Record<string, any>;
+  const drivers = aiDriversFor(Math.max(1, Math.min(15, o.opponents ?? 9)));
+  field = new AiOpponentField(track, sim, drivers, undefined, {
+    skill: o.skill ?? 80,
+    playerGrid: o.grid ?? 'back',
+    damage: o.damage ?? 'reduced',
+  });
+  if (trackRoot) field.attachTrackRoot(trackRoot);
+  field.raceLaps = Math.max(1, o.laps ?? 3);
+  field.startRace(true);
+  rcSeen = 0;
+  return { cars: field.peers().map((p) => ({ code: p.driverCode, color: p.teamColorHex })) };
+}
+
+/** Back to practice: no field, the car on the grid */
+export function endRace() {
+  field = null;
+  sim.resetToStartGrid(false, 0);
+}
+
+const r3 = (x: number) => Math.round(x * 1000) / 1000;
+
+/**
+ * The race this frame: phase, lights, the player's place and lap, the order with gaps, race control's new messages,
+ * the flags, the classification once the player is in, and every AI car's pose for the drawing
+ */
+export function raceFrame() {
+  if (!field) return { phase: 'none' };
+  const st = field.status();
+  const rc = (st.raceControl ?? []).filter((m) => m.id > rcSeen);
+  for (const m of rc) rcSeen = Math.max(rcSeen, m.id);
+  return {
+    phase: st.phase,
+    lights: st.lightsOn ?? 0,
+    pos: st.position,
+    n: st.fieldSize,
+    lap: st.lap,
+    laps: st.totalLaps ?? field.raceLaps,
+    t: r3(field.timeS),
+    order: (st.standings ?? []).map((c) => ({
+      code: c.driverCode,
+      color: c.teamColorHex,
+      me: c.isPlayer,
+      lap: c.lap,
+      gap: r3(c.gapToLeaderS ?? 0),
+      int: c.intervalS === undefined ? null : r3(c.intervalS),
+      best: c.bestLapMs,
+      last: c.lastLapMs,
+      fin: c.finished,
+      out: !!c.retired,
+      pit: !!c.inPit,
+      s: r3(c.trackS ?? 0),
+    })),
+    results: st.results?.map((r) => ({
+      pos: r.position,
+      code: r.driverCode,
+      name: r.name,
+      color: r.teamColorHex,
+      me: r.isPlayer,
+      time: r.finishTimeS,
+      gap: r.gapS,
+      down: r.lapsDown,
+      laps: r.lapsCompleted,
+      best: r.bestLapMs,
+    })),
+    final: !!st.resultsFinal,
+    rc: rc.map((m) => ({ kind: m.kind, text: m.text, detail: m.detail ?? '' })),
+    yellow: st.doubleYellow ? 2 : st.yellow ? 1 : 0,
+    blue: st.blueFlag ?? null,
+    vsc: !!(st as any).vsc?.active,
+    cars: field.peers().map((p) => ({
+      code: p.driverCode,
+      color: p.teamColorHex,
+      p: [r3(p.position.x), r3(p.position.y), r3(p.position.z)],
+      q: [r3(p.quaternion.x), r3(p.quaternion.y), r3(p.quaternion.z), r3(p.quaternion.w)],
+      steer: r3(p.steerAngle),
+      rpm: p.wheelRPMs.map(r3),
+      kmh: Math.round(p.speedKmh),
+    })),
+  };
 }

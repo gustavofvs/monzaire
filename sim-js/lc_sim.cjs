@@ -33,14 +33,17 @@ __export(entry_exports, {
   HAPTIC_FIELDS: () => HAPTIC_FIELDS,
   WHEEL_FIELDS: () => WHEEL_FIELDS,
   configure: () => configure,
+  endRace: () => endRace,
   onColliders: () => onColliders,
   quietPad: () => quietPad,
+  raceFrame: () => raceFrame,
   recover: () => recover,
   reset: () => reset,
   setAutoGearbox: () => setAutoGearbox,
   setAutopilot: () => setAutopilot,
   setDriving: () => setDriving,
   setHdHaptics: () => setHdHaptics,
+  startRace: () => startRace,
   steerLockDeg: () => steerLockDeg,
   step: () => step,
   trackInfo: () => trackInfo
@@ -3570,7 +3573,7 @@ var Texture = class _Texture extends EventDispatcher {
    * @param {number} [anisotropy=Texture.DEFAULT_ANISOTROPY] - The anisotropy value.
    * @param {string} [colorSpace=NoColorSpace] - The color space.
    */
-  constructor(image = _Texture.DEFAULT_IMAGE, mapping = _Texture.DEFAULT_MAPPING, wrapS = ClampToEdgeWrapping, wrapT = ClampToEdgeWrapping, magFilter = LinearFilter, minFilter = LinearMipmapLinearFilter, format2 = RGBAFormat, type = UnsignedByteType, anisotropy = _Texture.DEFAULT_ANISOTROPY, colorSpace = NoColorSpace) {
+  constructor(image = _Texture.DEFAULT_IMAGE, mapping = _Texture.DEFAULT_MAPPING, wrapS2 = ClampToEdgeWrapping, wrapT = ClampToEdgeWrapping, magFilter = LinearFilter, minFilter = LinearMipmapLinearFilter, format2 = RGBAFormat, type = UnsignedByteType, anisotropy = _Texture.DEFAULT_ANISOTROPY, colorSpace = NoColorSpace) {
     super();
     this.isTexture = true;
     Object.defineProperty(this, "id", { value: _textureId++ });
@@ -3580,7 +3583,7 @@ var Texture = class _Texture extends EventDispatcher {
     this.mipmaps = [];
     this.mapping = mapping;
     this.channel = 0;
-    this.wrapS = wrapS;
+    this.wrapS = wrapS2;
     this.wrapT = wrapT;
     this.magFilter = magFilter;
     this.minFilter = minFilter;
@@ -17556,6 +17559,13 @@ var NUZZI_RAIN_TYRE_DESIGN = {
 };
 var DAMP_MM = 0.08;
 var WET_MM = 0.5;
+var GROOVE_WET_TRANSITION_FACTOR = 0.18;
+var LOW_GRIP_DECLARED_MM = 0.2;
+var LOW_GRIP_CLEARED_MM = DAMP_MM;
+var FULL_WETS_MM = 1.15;
+function lowGripCall(lineWaterMm, declared) {
+  return declared ? !(lineWaterMm < LOW_GRIP_CLEARED_MM) : lineWaterMm > LOW_GRIP_DECLARED_MM;
+}
 var REAR_FLAP_WET_THRESHOLD = 0.25;
 function isRearFlapAllowedInWet(wetness) {
   return !(wetness >= REAR_FLAP_WET_THRESHOLD);
@@ -17649,6 +17659,17 @@ function dynamicBristleRelaxationScale(fzN, fzRefN, wetness) {
   const wetAdhesiveShortening = 1 - 0.14 * w;
   return Math.min(1.22, Math.max(0.76, footprintStretch * wetAdhesiveShortening));
 }
+function wetGrooveGripEffect(rubberLevel, wetness, onLineWeight, severity = 1) {
+  if (!(wetness > GROOVE_WET_TRANSITION_FACTOR) || !(rubberLevel > 0) || !(onLineWeight > 0) || !(severity > 0)) {
+    return 0;
+  }
+  const r = Math.min(1, Math.max(0, rubberLevel));
+  const w = Math.min(1, Math.max(0, wetness));
+  const transition = smoothstep2(GROOVE_WET_TRANSITION_FACTOR, 0.65, w);
+  const linearLoss = -0.055 * r;
+  const sqrdLoss = -0.03 * r * r;
+  return (linearLoss + sqrdLoss) * transition * Math.min(1, Math.max(0, onLineWeight)) * Math.min(1, severity);
+}
 function surfaceWetMultiplier(wetFriction, wetness, severity = 1) {
   const w = Math.min(1, Math.max(0, wetness * Math.min(1, severity)));
   return 1 + (wetFriction - 1) * w;
@@ -17674,6 +17695,11 @@ function rimWetEnvironmentCoolingWK(wetness, speedMs) {
   const w = Math.min(1, Math.max(0, wetness));
   const transition = smoothstep2(0.08, 0.5, w);
   return transition * (0.45 + 0.035 * Math.abs(speedMs));
+}
+function recommendedCompound(waterMm, dryChoice = "medium") {
+  if (waterMm > FULL_WETS_MM) return "wet";
+  if (waterMm > LOW_GRIP_DECLARED_MM) return "intermediate";
+  return dryChoice;
 }
 
 // src/lib/sim/lc26-data.ts
@@ -19836,6 +19862,7 @@ function newPlankOutline() {
 }
 
 // src/types/f1.ts
+var TIRE_COMPOUNDS = ["supersoft", "soft", "medium", "hard", "intermediate", "wet"];
 var pressureAt = (p, isFront, isLeft) => isFront ? isLeft ? p.fl : p.fr : isLeft ? p.rl : p.rr;
 var axlePressures = (front2, rear) => ({ fl: front2, fr: front2, rl: rear, rr: rear });
 var VEHICLE_MODEL_ID_SET = {
@@ -22973,7 +23000,29 @@ var SteeringAssist = class {
 };
 
 // src/lib/sim/overtaking-rules.ts
+var DETECTION_GAP_S = 1;
+var DRS_ENABLED_AFTER_LEADER_LAPS = 2;
+var DRS_REENABLE_AFTER_WET_LAPS = 2;
 var OVERTAKE_EXTRA_RECHARGE_J = 5e5;
+function earnedAtDetection(s) {
+  if (s.rules === "drs-rear" && s.leaderLapsCompleted < DRS_ENABLED_AFTER_LEADER_LAPS) return false;
+  return s.gapAheadS !== null && s.gapAheadS <= DETECTION_GAP_S;
+}
+function carAheadOnRoad(meDistM, others, lapLengthM) {
+  const L = lapLengthM;
+  let best = Infinity;
+  let ahead = null;
+  for (const c of others) {
+    const d = ((c.distM - meDistM) % L + L) % L;
+    if (d > 0 && d < best) {
+      best = d;
+      ahead = c;
+    }
+  }
+  if (!ahead) return null;
+  const lapsDown = Math.round((meDistM + best - ahead.distM) / L);
+  return { car: ahead, roadGapM: best, passedHereAtDistM: meDistM - lapsDown * L };
+}
 var forwardStep = (prev, p) => {
   let d = p - prev;
   if (d > 0.5) d -= 1;
@@ -23033,6 +23082,45 @@ var OvertakeGrant = class {
   /** Extra recharge allowed this lap (J): only an Overtake active in a race (at the line, the lap it begins) */
   extraRechargeJ(control) {
     return control?.racing && this.active && !control.aidsLocked ? OVERTAKE_EXTRA_RECHARGE_J : 0;
+  }
+};
+var WetDrsLockout = class {
+  wasWet = false;
+  reenableAtLeaderLap = null;
+  reset() {
+    this.wasWet = false;
+    this.reenableAtLeaderLap = null;
+  }
+  /** True while wet track or the post-wet 2-lap countdown keeps rear-flap DRS locked */
+  get locked() {
+    return this.wasWet || this.reenableAtLeaderLap !== null;
+  }
+  /** Leader completed lap count at which DRS will re-enable, or null when not counting down */
+  get targetLeaderLap() {
+    return this.reenableAtLeaderLap;
+  }
+  /**
+   * Advances the lockout for the current race step.
+   * `dryEnough`: `isRearFlapAllowedInWet(wetness)`.
+   * Returns a race-control event on state transitions, else `null`.
+   */
+  update(dryEnough, leaderLapsCompleted) {
+    if (!dryEnough) {
+      const enteringWet = !this.wasWet;
+      this.wasWet = true;
+      this.reenableAtLeaderLap = null;
+      return enteringWet ? { kind: "disabled_wet" } : null;
+    }
+    if (this.wasWet) {
+      this.wasWet = false;
+      this.reenableAtLeaderLap = leaderLapsCompleted + DRS_REENABLE_AFTER_WET_LAPS;
+      return { kind: "reenable_countdown", laps: DRS_REENABLE_AFTER_WET_LAPS };
+    }
+    if (this.reenableAtLeaderLap !== null && leaderLapsCompleted >= this.reenableAtLeaderLap) {
+      this.reenableAtLeaderLap = null;
+      return { kind: "enabled" };
+    }
+    return null;
   }
 };
 
@@ -23695,6 +23783,71 @@ var CLEAN_AIR_WAKE_STATE = Object.freeze({
   sprayIntensity: 0
 });
 var DEFAULT_AERO_WAKE = CLEAN_AIR_WAKE_STATE;
+var TOW_DRAG_CUT = 0.22;
+var TOW_DECAY_M = 46;
+var WAKE_REACH_M = 130;
+var TOW_HALF_WIDTH_M = 1.35;
+var TOW_SPREAD = 0.03;
+var TOW_FADE_FROM_MS = 10;
+var TOW_FADE_OVER_MS = 10;
+function evaluateAeroWakeDeficit(myS, myLatOffsetM, mySpeedMs, emitters, trackLengthM, _localCurvature = 0, skipIndex = -1, roadWetness = 0) {
+  if (emitters.length === 0 || mySpeedMs < 8 || !(trackLengthM > 0)) {
+    return CLEAN_AIR_WAKE_STATE;
+  }
+  let totalDragLoss = 0;
+  let totalFrontDfLoss = 0;
+  let totalRearDfLoss = 0;
+  let peakIntensity = 0;
+  let totalSpraySq = 0;
+  for (let i = 0; i < emitters.length; i++) {
+    if (i === skipIndex) continue;
+    const lead = emitters[i];
+    if (!(lead.speedMs >= 10)) continue;
+    let ds = (lead.sMeters - myS) % trackLengthM;
+    if (ds < 0) ds += trackLengthM;
+    if (ds < 2.2 || ds > WAKE_REACH_M) continue;
+    const dLat = myLatOffsetM - lead.lateralOffsetM;
+    const dLatSq = dLat * dLat;
+    const wakeHalfWidthM = 1.05 + 0.026 * ds;
+    const latGaussian = Math.exp(-dLatSq / (2 * wakeHalfWidthM * wakeHalfWidthM));
+    const towHalfWidthM = TOW_HALF_WIDTH_M + TOW_SPREAD * ds;
+    const towLat = Math.exp(-dLatSq / (2 * towHalfWidthM * towHalfWidthM));
+    if (towLat < 0.02) continue;
+    const speedScale = Math.min(1.15, Math.max(0, (lead.speedMs - 10) / 50));
+    const towFade = Math.min(1, Math.max(0, (lead.speedMs - TOW_FADE_FROM_MS) / TOW_FADE_OVER_MS));
+    const nearEnvelope = Math.min(1, (ds - 1.5) / 4.5);
+    const dragDecay = Math.exp(-Math.max(0, ds - 8) / TOW_DECAY_M);
+    const dfDecay = Math.exp(-Math.max(0, ds - 8) / 56);
+    const sprayDecay = Math.exp(-Math.max(0, ds - 6) / 68);
+    const dragIntensity = nearEnvelope * dragDecay * towLat * towFade;
+    const dfIntensity = latGaussian < 0.02 ? 0 : nearEnvelope * dfDecay * latGaussian * speedScale;
+    const sprayPlume = latGaussian < 0.02 ? 0 : nearEnvelope * sprayDecay * latGaussian * Math.min(1.2, Math.max(0, (lead.speedMs - 12) / 42));
+    totalDragLoss += (TOW_DRAG_CUT * dragIntensity) ** 2;
+    totalFrontDfLoss += (0.28 * dfIntensity) ** 2;
+    totalRearDfLoss += (0.16 * dfIntensity) ** 2;
+    totalSpraySq += sprayPlume * sprayPlume;
+    if (dfIntensity > peakIntensity) peakIntensity = dfIntensity;
+  }
+  const dragDeficit = Math.min(0.26, Math.sqrt(totalDragLoss));
+  const frontDfDeficit = Math.min(0.32, Math.sqrt(totalFrontDfLoss));
+  const rearDfDeficit = Math.min(0.2, Math.sqrt(totalRearDfLoss));
+  const wet = Math.min(1, Math.max(0, Number.isFinite(roadWetness) ? roadWetness : 0));
+  const sprayIntensity = wet > 0 ? Math.min(1, Math.sqrt(totalSpraySq) * wet) : 0;
+  const dragMultiplier = 1 - dragDeficit;
+  const frontDownforceMultiplier = 1 - frontDfDeficit;
+  const rearDownforceMultiplier = 1 - rearDfDeficit;
+  const totalDownforceMultiplier = 0.46 * frontDownforceMultiplier + 0.54 * rearDownforceMultiplier;
+  const copFrontShiftPct = -100 * (frontDfDeficit - rearDfDeficit) * 0.25;
+  return {
+    dragMultiplier,
+    frontDownforceMultiplier,
+    rearDownforceMultiplier,
+    totalDownforceMultiplier,
+    copFrontShiftPct,
+    wakeIntensity: Math.min(1, peakIntensity),
+    sprayIntensity
+  };
+}
 function evaluateRollAeroFactor(rollRad) {
   const r = Math.min(0.12, Math.abs(rollRad));
   return Math.max(0.86, 1 - 1.8 * r * r);
@@ -23727,6 +23880,193 @@ var NO_DAMAGE_EFFECTS = Object.freeze({
   wheelToeRad: [0, 0, 0, 0],
   powerMult: 1
 });
+var LEVEL = {
+  off: { scale: 0, terminalMs: Infinity, punctures: false },
+  reduced: { scale: 0.5, terminalMs: 34, punctures: true },
+  full: { scale: 1, terminalMs: 24, punctures: true }
+};
+var WALL_SEVERITY = 1.25;
+var WALL_AERO_FROM_MS = 2;
+var WALL_AERO_FULL_MS = 20;
+var WALL_AERO_EXP = 1.3;
+var WALL_SUSPENSION_FROM_MS = 6;
+var WALL_PUNCTURE_FROM_MS = 4;
+var CAR_AERO_FROM_MS = 4;
+var CAR_AERO_FULL_MS = 24;
+var CAR_AERO_EXP = 1.85;
+var CAR_SUSPENSION_FROM_MS = 8;
+var CAR_PUNCTURE_FROM_MS = 6.5;
+var SUSPENSION_FULL_MS = 22;
+var BENT_TOE_RAD = 0.04;
+var CarDamage = class {
+  constructor(level = "reduced", halfLengthM = 2.5, halfWidthM = 0.975, rng = Math.random, centreAheadM = 0) {
+    this.level = level;
+    this.halfLengthM = halfLengthM;
+    this.halfWidthM = halfWidthM;
+    this.rng = rng;
+    this.centreAheadM = centreAheadM;
+  }
+  level;
+  halfLengthM;
+  halfWidthM;
+  rng;
+  centreAheadM;
+  /** Body zones 0..1 */
+  front = 0;
+  rear = 0;
+  left = 0;
+  right = 0;
+  /** Suspension per corner 0..1 (FR, FL, RR, RL); 1 = the wheel is gone */
+  suspension = [0, 0, 0, 0];
+  /** Toe direction of each bent corner (+1 in, −1 out), chosen on the first hit to it */
+  toeSign = [0, 0, 0, 0];
+  punctured = [false, false, false, false];
+  /** Out of the race */
+  terminal = false;
+  /** Why damage became terminal (null while the car is still running) */
+  terminalReason = null;
+  /** Monotonic counter incremented on every damage mutation/reset/restore so Flashback history captures non-terminal hits immediately */
+  version = 0;
+  /** Damage changed since effects() was last read */
+  dirty = true;
+  cached = { ...NO_DAMAGE_EFFECTS, wheelGripMult: [1, 1, 1, 1], wheelToeRad: [0, 0, 0, 0] };
+  reset() {
+    this.front = this.rear = this.left = this.right = 0;
+    this.suspension.fill(0);
+    this.toeSign.fill(0);
+    this.punctured.fill(false);
+    this.terminal = false;
+    this.terminalReason = null;
+    this.dirty = true;
+    this.version++;
+  }
+  /** Captures a plain copy of all damage fields for Flashback rewind */
+  snapshot() {
+    return {
+      front: this.front,
+      rear: this.rear,
+      left: this.left,
+      right: this.right,
+      suspension: [this.suspension[0], this.suspension[1], this.suspension[2], this.suspension[3]],
+      toeSign: [this.toeSign[0], this.toeSign[1], this.toeSign[2], this.toeSign[3]],
+      punctured: [this.punctured[0], this.punctured[1], this.punctured[2], this.punctured[3]],
+      terminal: this.terminal,
+      terminalReason: this.terminalReason
+    };
+  }
+  /** Restores all damage fields from a snapshot and marks cached effects dirty */
+  restore(s) {
+    this.front = s.front;
+    this.rear = s.rear;
+    this.left = s.left;
+    this.right = s.right;
+    for (let i = 0; i < 4; i++) {
+      this.suspension[i] = s.suspension[i];
+      this.toeSign[i] = s.toeSign[i];
+      this.punctured[i] = s.punctured[i];
+    }
+    this.terminal = s.terminal;
+    this.terminalReason = s.terminalReason ?? null;
+    this.dirty = true;
+    this.version++;
+  }
+  /** Nothing broken */
+  get pristine() {
+    return !this.terminal && this.front + this.rear + this.left + this.right === 0 && this.suspension.every((s) => s === 0) && !this.punctured.some(Boolean);
+  }
+  /** Overall state for a HUD (0 = as new, 1 = out) */
+  get overall() {
+    if (this.terminal) return 1;
+    const worst = Math.max(this.front, this.rear, this.left, this.right, ...this.suspension);
+    return Math.min(1, worst * 0.8 + (this.punctured.some(Boolean) ? 0.25 : 0));
+  }
+  /**
+   * Which way the bent front suspension pulls the car, or null when the front toe is (nearly) even: the same toe
+   * `effects()` puts on the wheels, where toe-in on the front right steers the car left and on the front left right
+   */
+  steeringPull(thresholdRad = 4e-3) {
+    const toeFr = this.toeSign[0] * BENT_TOE_RAD * this.suspension[0];
+    const toeFl = this.toeSign[1] * BENT_TOE_RAD * this.suspension[1];
+    const net = 0.5 * (toeFr - toeFl);
+    if (Math.abs(net) < thresholdRad) return null;
+    return net > 0 ? "left" : "right";
+  }
+  /** Records an impact; null when it broke nothing */
+  registerImpact(hit) {
+    const L = LEVEL[this.level];
+    const isWall = hit.source === "wall";
+    const aeroFrom = isWall ? WALL_AERO_FROM_MS : CAR_AERO_FROM_MS;
+    if (L.scale === 0 || this.terminal || !(hit.speedMs > aeroFrom)) return null;
+    const v = hit.speedMs * (isWall ? WALL_SEVERITY : 1);
+    const aeroFull = isWall ? WALL_AERO_FULL_MS : CAR_AERO_FULL_MS;
+    const aeroExp = isWall ? WALL_AERO_EXP : CAR_AERO_EXP;
+    const suspFrom = isWall ? WALL_SUSPENSION_FROM_MS : CAR_SUSPENSION_FROM_MS;
+    const puncFrom = isWall ? WALL_PUNCTURE_FROM_MS : CAR_PUNCTURE_FROM_MS;
+    const boxZ = hit.localZ - this.centreAheadM;
+    const zone = zoneOf(hit.localX, boxZ, this.halfLengthM, this.halfWidthM);
+    const aero2 = L.scale * Math.pow(Math.min(1, Math.max(0, (v - aeroFrom) / (aeroFull - aeroFrom))), aeroExp);
+    let severity = aero2;
+    if (aero2 >= 0.02) this[zone] = Math.min(1, this[zone] + aero2);
+    const corner = cornerOf(hit.localX, boxZ, this.halfLengthM, this.halfWidthM);
+    let puncture = false;
+    if (corner >= 0) {
+      if (v > suspFrom) {
+        const bend = L.scale * Math.min(1, (v - suspFrom) / (SUSPENSION_FULL_MS - suspFrom));
+        if (this.toeSign[corner] === 0) this.toeSign[corner] = this.rng() < 0.6 ? -1 : 1;
+        this.suspension[corner] = Math.min(1, this.suspension[corner] + bend);
+        severity = Math.max(severity, bend);
+      }
+      if (L.punctures && !this.punctured[corner] && v > puncFrom && this.rng() < Math.min(0.6, (v - puncFrom) / 14)) {
+        this.punctured[corner] = true;
+        puncture = true;
+      }
+    }
+    const suspensionBroken = this.suspension.some((s) => s >= 1);
+    const terminal = hit.speedMs >= L.terminalMs || suspensionBroken;
+    if (terminal) {
+      this.terminal = true;
+      this.terminalReason = suspensionBroken && hit.speedMs < L.terminalMs ? "suspension" : isWall ? "wall_impact" : "collision";
+    }
+    if (severity < 0.02 && !puncture && !terminal) return null;
+    this.dirty = true;
+    this.version++;
+    return { severity, zone, puncture, terminal };
+  }
+  /** What the damage costs on the road now */
+  effects() {
+    if (!this.dirty) return this.cached;
+    this.dirty = false;
+    const side = 0.5 * (this.left + this.right);
+    const e = this.cached;
+    e.frontDownforceMult = Math.max(0.45, 1 - 0.4 * this.front - 0.12 * side);
+    e.rearDownforceMult = Math.max(0.45, 1 - 0.3 * this.rear - 0.15 * side);
+    e.dragMult = 1 + 0.06 * this.front + 0.08 * this.rear + 0.05 * side;
+    for (let i = 0; i < 4; i++) {
+      const s = this.suspension[i];
+      e.wheelToeRad[i] = this.toeSign[i] * BENT_TOE_RAD * s;
+      e.wheelGripMult[i] = (1 - 0.3 * s) * (this.punctured[i] ? 0.45 : 1);
+    }
+    e.powerMult = this.terminal ? 0 : 1;
+    return e;
+  }
+};
+function zoneOf(x, z, hl, hw) {
+  const nz = z / hl;
+  const nx = x / hw;
+  if (Math.abs(nz) * 1.4 >= Math.abs(nx)) return nz >= 0 ? "front" : "rear";
+  return nx >= 0 ? "left" : "right";
+}
+function cornerOf(x, z, hl, hw) {
+  if (Math.abs(z) < 0.45 * hl || Math.abs(x) < 0.45 * hw) return -1;
+  const left = x > 0;
+  if (z > 0) return left ? 1 : 0;
+  return left ? 3 : 2;
+}
+function worldToCarLocal(px2, pz2, cx, cz, fwdX, fwdZ) {
+  const dx = px2 - cx;
+  const dz = pz2 - cz;
+  return { x: dx * fwdZ - dz * fwdX, z: dx * fwdX + dz * fwdZ };
+}
 function withDamage(wake, damage) {
   if (!damage || damage.frontDownforceMult === 1 && damage.rearDownforceMult === 1 && damage.dragMult === 1) return wake;
   const w = wake ?? CLEAN_AIR_WAKE_STATE;
@@ -23772,7 +24112,23 @@ function realismThermalGrip(thermal, flags) {
 }
 
 // src/lib/sim/race-fuel.ts
+var RACE_FUEL_RESERVE_LAPS = 1;
 var RACE_FUEL_PACE = 1.03;
+var RACE_FUEL_MEASURE_MARGIN = 1.04;
+function raceFuelLaps(laps, raceMinutes, lapS) {
+  if (raceMinutes === void 0) return Math.max(1, laps);
+  if (!(lapS > 0) || !Number.isFinite(lapS)) return Math.max(1, laps);
+  return Math.floor(raceMinutes * 60 / lapS) + 1;
+}
+function raceFuelNeedKg(lap, laps, leadInLaps2 = 0) {
+  const perLap = Math.max(0, lap.kgPerLap) * RACE_FUEL_MEASURE_MARGIN;
+  return perLap * (Math.max(0, laps) + Math.max(0, leadInLaps2) + RACE_FUEL_RESERVE_LAPS);
+}
+function leadInLaps(s, lapM) {
+  if (!(lapM > 0)) return 0;
+  const w = (s % lapM + lapM) % lapM;
+  return w > lapM / 2 ? (lapM - w) / lapM : 0;
+}
 function raceStartFuel(load, offsetKg, tank) {
   const offset = load.ownOffset && Number.isFinite(offsetKg) ? offsetKg : 0;
   const kg = Math.max(tank.minKg, Math.min(tank.maxKg, load.needKg + offset));
@@ -23817,8 +24173,74 @@ var RAIL_FUEL_TRIM = {
 };
 var railFuelTrim = (vehicle) => RAIL_FUEL_TRIM[vehicle] ?? 1;
 
+// src/lib/cars/vehicle-class.ts
+var VEHICLE_CLASS_OF = {
+  lc26: "f1",
+  lc25: "f1",
+  "f12026-car": "f1",
+  "amg-gt3": "gt3",
+  "lc-gt3": "gt3",
+  "bmw-m6-gt3": "gt3",
+  "mx5-gt4": "gt3",
+  "aston-vantage-gte": "gt3",
+  "porsche-911-rsr": "gt3",
+  "ferrari-488-gte": "gt3",
+  "nissan-gtr-gt1": "gt3",
+  "mtr-496r": "proto",
+  "zonda-c12r": "proto",
+  "ligier-jsp4": "proto",
+  "audi-r8-hit": "hypercar",
+  "oreca-07": "proto",
+  "vanwall-680": "hypercar",
+  "lc-lmdh": "hypercar",
+  "nissan-r33-jgtc": "classic",
+  "nissan-r32-jtcc": "classic",
+  "bmw-m1-procar": "classic",
+  "chaparral-2d": "classic",
+  "chaparral-2d-67": "classic",
+  "porsche-934-rsr": "classic",
+  "copa-montana": "stock",
+  "f1-2007": "f1",
+  cat04: "fs",
+  liana: "road",
+  "vw-scirocco-gtx": "road",
+  // A preview with no class of its own yet: the road class keeps GT sidewall branding off it. It is in no picker and
+  // posts no laps (lap-types.ts OFF_BOARD_VEHICLES); a kart class needs the Worker's class list too
+  ka100: "road"
+};
+
 // src/lib/sim/ai-racecraft.ts
+var OVERLAP_IN_L = 0.85;
+var OVERLAP_OUT_L = 1.1;
+function overlapNow(wasAlongside, dsM, dLatM, carLenM, carWidM) {
+  const ds = Math.abs(dsM);
+  const lat = Math.abs(dLatM);
+  if (wasAlongside) return ds < OVERLAP_OUT_L * carLenM && lat < carWidM + 2.4;
+  return ds < OVERLAP_IN_L * carLenM && lat < carWidM + 1.6;
+}
+function ownsCorner(dsOtherMinusMe, myLatM, otherLatM, insideSign, carLenM) {
+  const onInside = Math.sign(myLatM - otherLatM) === Math.sign(insideSign) && insideSign !== 0;
+  return onInside && dsOtherMinusMe <= 0.5 * carLenM;
+}
+function brakingDistanceM(vMs, vCornerMs, decelMs2) {
+  if (vCornerMs >= vMs) return 0;
+  return (vMs * vMs - vCornerMs * vCornerMs) / (2 * Math.max(1, decelMs2));
+}
+function passFeasible(opts) {
+  if (!Number.isFinite(opts.distToCornerM)) return true;
+  const share = opts.brakingShare ?? 0.5;
+  const toBraking = Math.max(0, opts.distToCornerM - opts.brakingZoneM);
+  const closing2 = opts.closingMs > 0.2 ? opts.closingMs : 0;
+  const madeUp = closing2 * toBraking / Math.max(1, opts.speedMs) + share * Math.max(0, opts.brakeGainM ?? 0);
+  return madeUp > Math.max(0, opts.gapM) && madeUp > 0;
+}
+var HAZARD_PACE_SHARE = 0.35;
+var HAZARD_FLOOR_MS = 8;
+var HAZARD_FLOOR_SHARE = 0.55;
 var HAZARD_EASY_BRAKING = 0.35;
+function isHazardSpeed(speedMs, ownSpeedMs) {
+  return speedMs < Math.max(HAZARD_PACE_SHARE * ownSpeedMs, Math.min(HAZARD_FLOOR_MS, HAZARD_FLOOR_SHARE * ownSpeedMs));
+}
 function hazardPaceProfile(expectedMs, ds, brakingMs2) {
   const n = expectedMs.length;
   const v = Float64Array.from(expectedMs);
@@ -23829,10 +24251,311 @@ function hazardPaceProfile(expectedMs, ds, brakingMs2) {
   }
   return v;
 }
+function hazardHalfWidthM(headingErrRad, carLenM, carWidM) {
+  const a = Math.abs(Math.sin(headingErrRad));
+  return 0.5 * (carWidM * (1 - a) + carLenM * a) + 0.4;
+}
+function hazardLine(hazLatM, hazHalfM, halfRoadM, carWidM, lineLatM = 0) {
+  const roomRight = halfRoadM - (hazLatM + hazHalfM);
+  const roomLeft = hazLatM - hazHalfM + halfRoadM;
+  const right = roomRight >= roomLeft;
+  const room = Math.min(2 * halfRoadM, right ? roomRight : roomLeft);
+  if (room < carWidM + 0.3) return null;
+  const clear = 0.5 * carWidM + Math.min(0.8, 0.5 * (room - carWidM));
+  const lat = right ? Math.max(lineLatM, hazLatM + hazHalfM + clear) : Math.min(lineLatM, hazLatM - hazHalfM - clear);
+  return { latM: Math.max(-halfRoadM, Math.min(halfRoadM, lat)), roomM: room };
+}
+function travelM(vMs, aMs2, tS) {
+  const v = Math.max(0, vMs);
+  if (aMs2 < 0 && v + aMs2 * tS < 0) return v * v / (2 * -aMs2);
+  return v * tS + 0.5 * aMs2 * tS * tS;
+}
+var YELLOW_BEFORE_M = 350;
+var YELLOW_AFTER_M = 40;
+function inYellowZone(s, incidentS, L) {
+  const d = ((incidentS - s) % L + L * 1.5) % L - L / 2;
+  return d <= YELLOW_BEFORE_M && d >= -YELLOW_AFTER_M;
+}
+function chooseAttackSide(opts) {
+  const { roomLeftM, roomRightM, passSpacingM, insideSign, distToCornerM, brakingZoneM, myLatM, aheadLatM } = opts;
+  const cornerNear = insideSign !== 0 && Number.isFinite(distToCornerM) && distToCornerM < brakingZoneM + 240;
+  if (cornerNear) {
+    const inside = insideSign > 0 ? 1 : -1;
+    const outside = inside === 1 ? -1 : 1;
+    const insideRoom = inside > 0 ? roomRightM : roomLeftM;
+    const outsideRoom = outside > 0 ? roomRightM : roomLeftM;
+    if (insideRoom >= passSpacingM + 0.4) return inside;
+    if (outsideRoom >= passSpacingM) return outside;
+    return insideRoom >= outsideRoom ? inside : outside;
+  }
+  const dLat = myLatM - aheadLatM;
+  if (Math.abs(dLat) > 0.7) {
+    const cur = dLat > 0 ? 1 : -1;
+    const curRoom = cur > 0 ? roomRightM : roomLeftM;
+    if (curRoom >= passSpacingM + 1) return cur;
+  }
+  return roomRightM >= roomLeftM ? 1 : -1;
+}
+function chooseDefenseTarget(opts) {
+  const { lineLatM, myLatM, attackerLatM, halfRoadM, insideSign, defendReachM, defendStrength, onStartLane } = opts;
+  const strength = Math.max(0, Math.min(1, defendStrength));
+  const edge = Math.max(0.5, halfRoadM - 0.35);
+  if (strength <= 0) return Math.max(-edge, Math.min(edge, onStartLane ? myLatM : lineLatM));
+  const dLatAtt = attackerLatM - myLatM;
+  const maxReach = defendReachM * strength;
+  const from = onStartLane ? myLatM : lineLatM;
+  if (insideSign !== 0 && !onStartLane) {
+    const side2 = Math.sign(insideSign);
+    const insideDoor = side2 * Math.max(0, edge - 1.1);
+    const distToInside = Math.max(0, side2 * (insideDoor - from));
+    const coverShare = 0.65 + 0.35 * strength;
+    let reach2 = Math.min(distToInside, Math.max(maxReach, distToInside * coverShare));
+    if (Math.sign(dLatAtt) === side2 && Math.abs(dLatAtt) > 0.6) {
+      reach2 = Math.min(distToInside, Math.max(reach2, Math.abs(dLatAtt) + 0.6));
+    }
+    return Math.max(-edge, Math.min(edge, from + side2 * reach2));
+  }
+  const side = Math.abs(dLatAtt) > 0.8 ? Math.sign(dLatAtt) : insideSign || 1;
+  const reach = Math.abs(dLatAtt) > 0.8 ? Math.min(Math.abs(dLatAtt), maxReach) : maxReach;
+  return Math.max(-edge, Math.min(edge, from + side * reach));
+}
+function canStartDefenseMove(opts) {
+  if (opts.alreadyDefending || opts.defendMoves >= 1 || opts.brake >= 0.05 || opts.anyAlongside) return false;
+  const minClearM = 0.6 * opts.carLenM + opts.defendRoomS * Math.max(0, opts.attackerClosingMs);
+  return opts.attackerGapM > minClearM;
+}
+function coldTyrePlanShare(opts) {
+  const warmupLaps = opts.warmupLaps ?? 1.8;
+  if (!Number.isFinite(opts.stintLaps) || opts.stintLaps >= warmupLaps) return 1;
+  const grip = Number.isFinite(opts.tyreGrip) ? opts.tyreGrip : 1;
+  const warmThreshold = opts.warmThreshold ?? 0.96;
+  if (grip >= warmThreshold) return 1;
+  const lapRem = Math.max(0, Math.min(1, 1 - Math.max(0, opts.stintLaps) / Math.max(0.1, warmupLaps)));
+  const deficit = Math.max(0, Math.min(0.5, 1 - grip));
+  const maxCut = opts.maxColdCut ?? 0.14;
+  const cut = Math.min(deficit, maxCut * lapRem);
+  return Math.round(Math.max(0.5, 1 - cut) * 100) / 100;
+}
+function pressureFactor(rivalGapBehindM, closingMs) {
+  if (!Number.isFinite(rivalGapBehindM) || rivalGapBehindM <= 0 || rivalGapBehindM >= 24) return 0;
+  if (closingMs < -2.5) return 0;
+  const prox = Math.max(0, Math.min(1, 1 - rivalGapBehindM / 24));
+  const rateBoost = Math.max(0.65, Math.min(1.25, 0.65 + 0.12 * Math.max(0, closingMs)));
+  return Math.max(0, Math.min(1, prox * rateBoost));
+}
+function rollPressureMistake(opts) {
+  const { dt, nowS, pressure, consistency, skill, inCorner, approachingCorner, braking, acceleratingExit, speedMs, highDownforce, insideSign, rng } = opts;
+  if (dt <= 0 || pressure <= 0.15 || speedMs < 16) return null;
+  const skillFactor = Math.max(0, Math.min(1.4, (95 - skill) / 65));
+  if (skillFactor <= 0) return null;
+  const nerves = Math.max(0.05, 1 - Math.max(0, Math.min(1, consistency)));
+  const lambda = 0.045 * pressure * nerves * skillFactor;
+  const p = 1 - Math.exp(-lambda * dt);
+  if (rng() >= p) return null;
+  let kind = null;
+  if (braking && approachingCorner && speedMs > 28 && insideSign !== 0) {
+    kind = "lockup";
+  } else if (inCorner && insideSign !== 0) {
+    kind = "missed_apex";
+  } else if (acceleratingExit && speedMs > 18) {
+    kind = "exit_snap";
+  }
+  if (!kind) return null;
+  const classScale = highDownforce ? 0.65 : 1;
+  const severity = Math.max(0.25, Math.min(1, (0.45 + 0.55 * rng()) * classScale * (0.7 + 0.3 * pressure)));
+  const durationS = kind === "lockup" ? 1.1 + 0.6 * rng() : kind === "missed_apex" ? 0.9 + 0.5 * rng() : 0.45 + 0.3 * rng();
+  const cornerSide = insideSign !== 0 ? Math.sign(insideSign) : rng() < 0.5 ? 1 : -1;
+  return { kind, startedAtS: nowS, durationS, severity, cornerSide };
+}
+function mistakeModifiersAt(ev, nowS) {
+  const u = (nowS - ev.startedAtS) / Math.max(0.1, ev.durationS);
+  if (u < 0 || u >= 1) return { paceMult: 1, latOffsetM: 0, active: false };
+  const env = Math.sin(Math.PI * u);
+  if (ev.kind === "lockup") {
+    return {
+      paceMult: 1 - (0.03 + 0.04 * ev.severity) * env,
+      latOffsetM: -ev.cornerSide * (0.85 + 0.75 * ev.severity) * env,
+      active: true
+    };
+  }
+  if (ev.kind === "missed_apex") {
+    return {
+      paceMult: 1 - (0.02 + 0.03 * ev.severity) * env,
+      latOffsetM: -ev.cornerSide * (0.65 + 0.65 * ev.severity) * env,
+      active: true
+    };
+  }
+  return {
+    paceMult: 1 - (0.05 + 0.06 * ev.severity) * env,
+    latOffsetM: ev.cornerSide * (0.25 + 0.35 * ev.severity) * Math.sin(Math.PI * 2 * u) * (1 - u),
+    active: true
+  };
+}
+function tightCorridorFactor(opts) {
+  const narrow = Math.max(0, Math.min(1, (6.5 - opts.halfWidthM) / (6.5 - 3.6)));
+  if (narrow <= 0) return 0;
+  const slow = Math.max(0, Math.min(1, (38 - opts.refSpeedMs) / (38 - 16)));
+  const tightTurn = Math.max(0, Math.min(1, (opts.curvatureAbs - 1 / 110) / (1 / 35 - 1 / 110)));
+  return narrow * Math.max(slow, tightTurn);
+}
+var SessionCalmTracker = class {
+  heat = 0;
+  reset() {
+    this.heat = 0;
+  }
+  noteIncident(weight = 1) {
+    if (!Number.isFinite(weight) || weight <= 0) return;
+    this.heat = Math.min(6, this.heat + weight);
+  }
+  update(dt) {
+    if (dt <= 0 || this.heat <= 0) return;
+    this.heat *= Math.exp(-dt / 90);
+    if (this.heat < 1e-4) this.heat = 0;
+  }
+  /** Normalized calming level 0..1 */
+  level() {
+    return Math.max(0, Math.min(1, this.heat / 4.5));
+  }
+  /** Extra overtake caution added while recent incidents are active; reduced for an isolated car */
+  cautionBoost(isolated = false) {
+    return 0.16 * this.level() * (isolated ? 0.35 : 1);
+  }
+};
+var PROTOTYPE_IDS = /* @__PURE__ */ new Set(["lc-lmdh", "mtr-496r", "zonda-c12r", "ligier-jsp4", "audi-r8-hit", "oreca-07", "vanwall-680", "chaparral-2d", "chaparral-2d-67"]);
+var OPEN_WHEEL_IDS = /* @__PURE__ */ new Set(["lc26", "lc25", "f12026-car", "f1-2007", "cat04"]);
+var GT_TOURING_IDS = /* @__PURE__ */ new Set(["amg-gt3", "lc-gt3", "bmw-m6-gt3", "mx5-gt4", "aston-vantage-gte", "porsche-911-rsr", "ferrari-488-gte", "nissan-gtr-gt1", "nissan-r33-jgtc", "nissan-r32-jtcc", "bmw-m1-procar", "porsche-934-rsr", "copa-montana"]);
+function racecraftStyleFor(classId, vehicleId) {
+  if (vehicleId && OPEN_WHEEL_IDS.has(vehicleId) || !vehicleId && classId === "f1-2026") {
+    return { pullOutScale: 1, brakingShareAdd: 0, switchbackBias: 1.15, defendScale: 1 };
+  }
+  if (vehicleId && PROTOTYPE_IDS.has(vehicleId)) {
+    return { pullOutScale: 1, brakingShareAdd: 0, switchbackBias: 1.1, defendScale: 1 };
+  }
+  if (vehicleId && GT_TOURING_IDS.has(vehicleId) || !vehicleId && classId === "gt3") {
+    return { pullOutScale: 1.06, brakingShareAdd: 0.06, switchbackBias: 1, defendScale: 1.08 };
+  }
+  return { pullOutScale: 1.02, brakingShareAdd: 0.04, switchbackBias: 0.85, defendScale: 0.92 };
+}
+function shouldStartSwitchback(opts) {
+  if (opts.insideSign === 0 || !Number.isFinite(opts.distToCornerM)) return false;
+  if (opts.distToCornerM <= 15 || opts.distToCornerM > opts.brakingZoneM + 140) return false;
+  if (opts.cornerSpeedMs >= 44) return false;
+  if (opts.insideRoomM >= opts.passSpacingM + 0.4) return false;
+  if (opts.outsideRoomM < opts.passSpacingM) return false;
+  if (opts.aheadGapM <= opts.carLenM * 1.1 || opts.aheadGapM >= 22) return false;
+  return opts.skill >= 55 && opts.switchbackBias > 0.5;
+}
+function switchbackTarget(opts) {
+  const edge = Math.max(0.5, opts.halfRoadM - 0.5);
+  const inside = opts.insideSign >= 0 ? 1 : -1;
+  const outside = -inside;
+  let phase = opts.phase;
+  if (phase === "wide" && (opts.inCorner || opts.distToCornerM <= 25)) {
+    phase = "cutback";
+  }
+  if (phase === "wide") {
+    const wideDoor = outside * Math.max(0, opts.halfRoadM - 1.1);
+    const clearOutside = opts.aheadLatM + outside * Math.max(opts.passSpacingM, 2.6);
+    const pick = outside > 0 ? Math.max(wideDoor, clearOutside) : Math.min(wideDoor, clearOutside);
+    return {
+      targetLatM: Math.max(-edge, Math.min(edge, pick)),
+      paceMult: 0.985,
+      phase
+    };
+  }
+  let target = inside * Math.max(0, opts.halfRoadM - 1.4);
+  if (opts.aheadGapM < opts.carLenM * 1.4 && Math.abs(target - opts.aheadLatM) < opts.passSpacingM) {
+    const clearInside = opts.aheadLatM + inside * opts.passSpacingM;
+    if (Math.abs(clearInside) <= edge) target = clearInside;
+  }
+  return {
+    targetLatM: Math.max(-edge, Math.min(edge, target)),
+    paceMult: 1.025,
+    phase
+  };
+}
+function chooseAiErsIntent(opts) {
+  const soc = Number.isFinite(opts.soc) ? Math.max(0, Math.min(1, opts.soc)) : 1;
+  const lowSoc = opts.lowSoc ?? 0.18;
+  const recoverSoc = opts.recoverSoc ?? 0.28;
+  const minHoldS = opts.minHoldS ?? 2;
+  if (opts.yellow || soc <= lowSoc) return "conserve";
+  if (opts.prevIntent === "conserve" && soc < recoverSoc) return "conserve";
+  let desired = "balanced";
+  if (opts.attacking || opts.defending) {
+    desired = "attack";
+  } else if (opts.isolated && soc < (opts.prevIntent === "conserve" ? 0.55 : 0.45)) {
+    desired = "conserve";
+  }
+  if (desired !== opts.prevIntent && opts.holdElapsedS < minHoldS) {
+    return opts.prevIntent;
+  }
+  return desired;
+}
+var RacecraftMemory = class {
+  /** Alongside, per other car's id */
+  alongside = /* @__PURE__ */ new Map();
+  /** Defensive moves made on this straight */
+  defendMoves = 0;
+  /**
+   * Where the defensive move under way goes, fixed when it starts so it never mirrors the attacker or weaves under
+   * braking: an absolute lateral offset from the road centre (`defendTargetLatM`) plus legacy relative fields
+   */
+  defendLatM = 0;
+  defendTargetLatM = 0;
+  defendSide = 0;
+  defendOffLine = false;
+  /** Committed to a side for a pass into the corner ahead (+1 right, −1 left, 0 none), and until where (lap m) */
+  commitSide = 0;
+  commitUntilS = 0;
+  /** In a corner last frame (the straight's defence count starts again after it) */
+  wasInCorner = false;
+  /** The car being passed (its id) and on which side (+1 right, −1 left): the move is held until it is done */
+  passTargetId = null;
+  passSide = 0;
+  /** A pass called off with the car still out beside the other's gearbox: that car (its id), and the side we are out on */
+  backOffId = null;
+  backOffSide = 0;
+  /** A pass called off: the car it was on (its id), and the race time a new try on it may start (passCooldownS) */
+  passRetryId = null;
+  passRetryAtS = 0;
+  /** Active over-under (switchback) manoeuvre target, phase, corner side, and end distance */
+  switchbackTargetId = null;
+  switchbackPhase = null;
+  switchbackInsideSign = 0;
+  switchbackUntilS = 0;
+  /** Last tactical ERS deployment intent and the race time it changed (anti-flicker hold) */
+  ersIntent = "balanced";
+  ersChangedAtS = -Infinity;
+  reset() {
+    this.alongside.clear();
+    this.defendMoves = 0;
+    this.defendLatM = 0;
+    this.defendTargetLatM = 0;
+    this.defendSide = 0;
+    this.defendOffLine = false;
+    this.commitSide = 0;
+    this.commitUntilS = 0;
+    this.wasInCorner = false;
+    this.passTargetId = null;
+    this.passSide = 0;
+    this.backOffId = null;
+    this.backOffSide = 0;
+    this.passRetryId = null;
+    this.passRetryAtS = 0;
+    this.switchbackTargetId = null;
+    this.switchbackPhase = null;
+    this.switchbackInsideSign = 0;
+    this.switchbackUntilS = 0;
+    this.ersIntent = "balanced";
+    this.ersChangedAtS = -Infinity;
+  }
+};
 
 // src/lib/sim/ai/ai-track.ts
 var AI_TRACK_DS = 2;
 var cache2 = /* @__PURE__ */ new WeakMap();
+var gridIndex = (s, ds, n) => (Math.round(s / ds) % n + n) % n;
 function sampleGrid(arr, s, ds) {
   const n = arr.length;
   const k = s / ds;
@@ -24306,6 +25029,14 @@ var longShare = (aLatUsed, aLatMax) => {
 };
 var BISECTION_WORK = 30;
 var PASS_STEP_WORK = 3;
+var planCost = (track2) => 120 * track2.n;
+function planSpeeds(track2, offsets, limits, geometry15 = pathGeometry(track2, offsets), withOpen = false) {
+  const job = planSpeedsJob(track2, offsets, limits, geometry15, withOpen);
+  for (; ; ) {
+    const r = job.next();
+    if (r.done) return r.value;
+  }
+}
 function* planSpeedsJob(track2, offsets, limits, geometry15 = pathGeometry(track2, offsets), withOpen = false, quantum = Infinity) {
   const n = track2.n;
   const { kappa, seg } = geometry15;
@@ -24436,6 +25167,39 @@ function ownPaceFor(track2, vehicle, line) {
   return pace;
 }
 var ownSpeedAt = (pace, s, hazard = false) => sampleGrid(hazard ? pace.hazard : pace.expected, s, pace.ds);
+var PROFILE_RACING_LINE = {
+  lc26: "f1",
+  lc25: "f1",
+  "f12026-car": "f1",
+  "amg-gt3": "gt3",
+  "lc-gt3": "gt3",
+  "bmw-m6-gt3": "gt3",
+  "mx5-gt4": "gt3",
+  "aston-vantage-gte": "gt3",
+  "porsche-911-rsr": "gt3",
+  "ferrari-488-gte": "gt3",
+  "nissan-gtr-gt1": "gt3",
+  liana: "road",
+  "mtr-496r": "gt3",
+  "zonda-c12r": "gt3",
+  "ligier-jsp4": "gt3",
+  "audi-r8-hit": "gt3",
+  "oreca-07": "gt3",
+  "vanwall-680": "gt3",
+  "lc-lmdh": "gt3",
+  "nissan-r33-jgtc": "gt3",
+  "nissan-r32-jtcc": "road",
+  "bmw-m1-procar": "road",
+  "vw-scirocco-gtx": "road",
+  "chaparral-2d": "road",
+  "chaparral-2d-67": "road",
+  "porsche-934-rsr": "road",
+  "copa-montana": "gt3",
+  "f1-2007": "f1",
+  cat04: "road",
+  ka100: "road"
+};
+var racingLineOfVehicle = (vehicle) => racingLineFor(PROFILE_RACING_LINE[vehicle] ?? (VEHICLE_CLASS_OF[vehicle] === "f1" ? "f1" : "gt3"), vehicle);
 
 // src/lib/sim/f12026-car/TrackColliderQuery.ts
 var DEFAULT_SURFACE_GRIP = Object.fromEntries(
@@ -26289,14 +27053,14 @@ function wallEndInOutline(walls, ids, count, cgX, cgZ, py2, edges, edgeCount, ra
       let uz = -edges[nearestEdge * OUTLINE_EDGE_STRIDE + 1];
       if (depth <= out.depth) continue;
       let faces = 0;
-      let smooth = true;
+      let smooth2 = true;
       let fx = 0;
       let fz = 0;
       let sx = 0;
       let sz = 0;
       let side = 0;
       let sideDist = -1;
-      for (let j = 0; j < count && smooth; j++) {
+      for (let j = 0; j < count && smooth2; j++) {
         const oj = ids[j] * WALL_SEGMENT_STRIDE;
         if (py2 < seg[oj + 4] - ySlack || py2 > seg[oj + 5] + ySlack) continue;
         const ax = seg[oj];
@@ -26317,7 +27081,7 @@ function wallEndInOutline(walls, ids, count, cgX, cgZ, py2, edges, edgeCount, ra
         if (faces === 0) {
           fx = tx;
           fz = tz;
-        } else if (Math.abs(tx * fx + tz * fz) < SMOOTH_JOINT_COS) smooth = false;
+        } else if (Math.abs(tx * fx + tz * fz) < SMOOTH_JOINT_COS) smooth2 = false;
         else if (tx * fx + tz * fz < 0) {
           tx = -tx;
           tz = -tz;
@@ -26332,7 +27096,7 @@ function wallEndInOutline(walls, ids, count, cgX, cgZ, py2, edges, edgeCount, ra
         faces++;
       }
       const sl = Math.hypot(sx, sz);
-      if (faces >= 2 && smooth && sl > 1e-6 && side !== 0) {
+      if (faces >= 2 && smooth2 && sl > 1e-6 && side !== 0) {
         const wx = -sz / sl * side;
         const wz = sx / sl * side;
         let s = Infinity;
@@ -26405,6 +27169,8 @@ function readyOnGrid(wasReady, clutch, throttle) {
 function keptOnGrid(speedMs, inGear, clutch, throttle) {
   return Math.abs(speedMs) < HOLD_BELOW_MS && !pullsAway(inGear, clutch, throttle);
 }
+var ROLLING_READY_WINDOW_S = 4.2;
+var ROLLING_COUNTDOWN_S = 3;
 function rollingStartLimitMs(pitLimitKmh) {
   const kmh = typeof pitLimitKmh === "number" && Number.isFinite(pitLimitKmh) && pitLimitKmh >= 30 && pitLimitKmh <= 120 ? pitLimitKmh : PIT_LIMIT_KMH_DEFAULT;
   return kmh / 3.6;
@@ -26425,6 +27191,23 @@ function applySpeedLimiter(speedMs, limitMs, throttle, brake) {
     ignitionCut,
     active: true
   };
+}
+function rollingFormationStep(distanceToLineM, leaderSpeedMs, paceMs, prevStageOrder = 0) {
+  const distM = Math.max(0, Number.isFinite(distanceToLineM) ? distanceToLineM : 0);
+  const nominalPace = Math.max(6, Number.isFinite(paceMs) && paceMs > 0 ? paceMs : PIT_LIMIT_KMH_DEFAULT / 3.6);
+  const effSpeed = Math.max(nominalPace * 0.85, Math.min(nominalPace * 1.08, Number.isFinite(leaderSpeedMs) && leaderSpeedMs > 1 ? leaderSpeedMs : nominalPace));
+  const etaS = distM / effSpeed;
+  let desired = 0;
+  if (etaS <= 1) desired = 4;
+  else if (etaS <= 2) desired = 3;
+  else if (etaS <= ROLLING_COUNTDOWN_S) desired = 2;
+  else if (etaS <= ROLLING_READY_WINDOW_S) desired = 1;
+  const stageOrder = Math.max(Math.max(0, Math.min(4, prevStageOrder)), desired);
+  if (stageOrder >= 2) {
+    const countdown = 5 - stageOrder;
+    return { stageOrder, stage: "countdown", countdown };
+  }
+  return { stageOrder, stage: stageOrder === 1 ? "ready" : "formation" };
 }
 
 // src/lib/sim/simulator-car.ts
@@ -31750,6 +32533,9 @@ function wagnerAeroBlend(target, lagged) {
 // src/lib/sim/track-evolution.ts
 var TRACK_EVOLUTION_SECTORS = 256;
 var SECTOR_DENSITY_SCALE = TRACK_EVOLUTION_SECTORS / 64;
+var TRACK_EVOLUTION_LANES = 5;
+var TRACK_EVOLUTION_LANE_SPACING_M = 2.5;
+var CENTER_LANE = 2;
 var LANE_GROOVE_WEIGHT = [
   Math.exp(-(5 * 5) / (2 * 2.1 * 2.1)),
   Math.exp(-(2.5 * 2.5) / (2 * 2.1 * 2.1)),
@@ -31758,7 +32544,27 @@ var LANE_GROOVE_WEIGHT = [
   Math.exp(-(5 * 5) / (2 * 2.1 * 2.1))
 ];
 var BASELINE_RUBBER = 0.65;
+var SURFACE_GRIP_PRESETS = [
+  "green",
+  "light",
+  "medium",
+  "natural",
+  "heavy",
+  "saturated"
+];
+var SURFACE_GRIP_PRESET_RUBBER = {
+  green: 0.08,
+  light: 0.3,
+  medium: 0.5,
+  natural: BASELINE_RUBBER,
+  heavy: 0.8,
+  saturated: 0.95
+};
+var SURFACE_TIME_SCALES = [0, 0.5, 1, 2, 5];
+var GROOVE_DUST_DAMPING = 0.25;
 var TRACK_EVOLUTION_BASE_C = 41;
+var RUBBER_BASE_RATE_PER_S = 9e-4;
+var WASHED_RUBBER = 0.35;
 var WASH_RATE_PER_S = 1 / 1200;
 var DEFAULT_TRACK_EVOLUTION_SAMPLE = {
   gripMultiplier: 1,
@@ -31768,6 +32574,455 @@ var DEFAULT_TRACK_EVOLUTION_SAMPLE = {
   trackSurfaceTempC: TRACK_EVOLUTION_BASE_C,
   grooveWetPenalty: 0
 };
+var TrackEvolutionState = class {
+  trackLengthM;
+  /** Racing-line (centre lane) rubber per sector, mirrored from `laneRubber` */
+  racingLineRubber = new Float64Array(TRACK_EVOLUTION_SECTORS);
+  /** Outer off-line marble peak per sector, mirrored from `laneMarbles` */
+  offLineMarbles = new Float64Array(TRACK_EVOLUTION_SECTORS);
+  sectorTempDeltaC = new Float64Array(TRACK_EVOLUTION_SECTORS);
+  /** Per-sector × per-lane rubber saturation grid (length = TRACK_EVOLUTION_SECTORS * TRACK_EVOLUTION_LANES) */
+  laneRubber = new Float32Array(TRACK_EVOLUTION_SECTORS * TRACK_EVOLUTION_LANES);
+  /** Per-sector × per-lane loose marble density grid (length = TRACK_EVOLUTION_SECTORS * TRACK_EVOLUTION_LANES) */
+  laneMarbles = new Float32Array(TRACK_EVOLUTION_SECTORS * TRACK_EVOLUTION_LANES);
+  baseTrackTempC;
+  /** Dynamic road evolution rate scale (1 = normal, 0 = static) */
+  timeScale = 1;
+  /**
+   * The time trial's road: fully rubbered in and held there (no marbles, no wash, no heating), whatever the session's
+   * conditions say. A reset keeps it so until it is let go (`holdFullGrip(false)`).
+   */
+  fullGripHeld = false;
+  constructor(trackLengthM, baseTrackTempC = TRACK_EVOLUTION_BASE_C) {
+    this.trackLengthM = Math.max(100, trackLengthM);
+    this.baseTrackTempC = baseTrackTempC;
+    this.reset();
+  }
+  reset(initialRubber = BASELINE_RUBBER) {
+    const raw = this.fullGripHeld ? 1 : typeof initialRubber === "string" ? SURFACE_GRIP_PRESET_RUBBER[initialRubber] ?? BASELINE_RUBBER : initialRubber;
+    const r = Math.min(1, Math.max(0, raw));
+    this.racingLineRubber.fill(r);
+    this.offLineMarbles.fill(0);
+    this.sectorTempDeltaC.fill(0);
+    this.laneMarbles.fill(0);
+    for (let l = 0; l < TRACK_EVOLUTION_LANES; l++) {
+      const laneR = r >= BASELINE_RUBBER ? BASELINE_RUBBER + (r - BASELINE_RUBBER) * LANE_GROOVE_WEIGHT[l] : r;
+      for (let s = 0; s < TRACK_EVOLUTION_SECTORS; s++) {
+        this.laneRubber[s * TRACK_EVOLUTION_LANES + l] = laneR;
+      }
+    }
+  }
+  /**
+   * Holds the road at full grip (the time trial: fully rubbered, never green, the same on every lap), or lets it go;
+   * let go, it keeps its rubber until the next reset and evolves from there
+   */
+  holdFullGrip(on) {
+    this.fullGripHeld = on;
+    if (on) this.reset();
+  }
+  /** The road is held at full grip (`holdFullGrip`) */
+  get fullGrip() {
+    return this.fullGripHeld;
+  }
+  sectorIndex(sMeters) {
+    const u = (sMeters / this.trackLengthM % 1 + 1) % 1;
+    return Math.min(TRACK_EVOLUTION_SECTORS - 1, Math.floor(u * TRACK_EVOLUTION_SECTORS));
+  }
+  depositAt(sMeters, lateralOffsetM, racingLineLatM, slipPowerW, dt, isSingleWheel) {
+    if (!Number.isFinite(sMeters + lateralOffsetM + racingLineLatM + slipPowerW + dt) || dt <= 0) return;
+    if (this.timeScale <= 0 || this.fullGripHeld) return;
+    const scaledDt = dt * this.timeScale;
+    const idx = this.sectorIndex(sMeters);
+    const base5 = idx * TRACK_EVOLUTION_LANES;
+    const dLat = lateralOffsetM - racingLineLatM;
+    const uLaneRaw = dLat / TRACK_EVOLUTION_LANE_SPACING_M + CENTER_LANE;
+    const uLane = uLaneRaw < 0 ? 0 : uLaneRaw > TRACK_EVOLUTION_LANES - 1 ? TRACK_EVOLUTION_LANES - 1 : uLaneRaw;
+    const l0 = Math.floor(uLane);
+    const l1 = l0 < TRACK_EVOLUTION_LANES - 1 ? l0 + 1 : l0;
+    const tl = uLane - l0;
+    const energyJ = Math.max(0, slipPowerW) * scaledDt * SECTOR_DENSITY_SCALE;
+    const baseRate = (isSingleWheel ? RUBBER_BASE_RATE_PER_S * 0.25 : RUBBER_BASE_RATE_PER_S) * SECTOR_DENSITY_SCALE;
+    const sweepRate = (isSingleWheel ? 3e-5 : 12e-5) * SECTOR_DENSITY_SCALE;
+    const baseDelta = baseRate * scaledDt + energyJ * 22e-10;
+    const sweepDelta = sweepRate * scaledDt;
+    const w0 = l0 === l1 ? 1 : 1 - tl;
+    const cell0 = base5 + l0;
+    const curR0 = this.laneRubber[cell0];
+    const nextR0 = curR0 + baseDelta * w0 * (1 - GROOVE_DUST_DAMPING * this.laneMarbles[cell0]) * (1 - curR0);
+    this.laneRubber[cell0] = nextR0 < 1 ? nextR0 : 1;
+    const nextM0 = this.laneMarbles[cell0] - sweepDelta * w0;
+    this.laneMarbles[cell0] = nextM0 > 0 ? nextM0 : 0;
+    if (l1 !== l0 && tl > 0) {
+      const cell1 = base5 + l1;
+      const curR1 = this.laneRubber[cell1];
+      const nextR1 = curR1 + baseDelta * tl * (1 - GROOVE_DUST_DAMPING * this.laneMarbles[cell1]) * (1 - curR1);
+      this.laneRubber[cell1] = nextR1 < 1 ? nextR1 : 1;
+      const nextM1 = this.laneMarbles[cell1] - sweepDelta * tl;
+      this.laneMarbles[cell1] = nextM1 > 0 ? nextM1 : 0;
+    }
+    const shedThreshold = isSingleWheel ? 3e3 : 12e3;
+    if (slipPowerW > shedThreshold) {
+      const marbleShed = (slipPowerW - shedThreshold) * scaledDt * 14e-9 * SECTOR_DENSITY_SCALE;
+      for (let m = 0; m < TRACK_EVOLUTION_LANES; m++) {
+        const distLanes = Math.abs(m - uLane);
+        if (distLanes >= 0.75) {
+          const share = distLanes >= 1.5 ? 1 : 0.45;
+          const cell = base5 + m;
+          this.laneMarbles[cell] = Math.min(1, this.laneMarbles[cell] + marbleShed * share);
+        }
+      }
+    }
+    this.racingLineRubber[idx] = this.laneRubber[base5 + CENTER_LANE];
+    this.offLineMarbles[idx] = Math.max(this.laneMarbles[base5], this.laneMarbles[base5 + TRACK_EVOLUTION_LANES - 1]);
+    const coolDt = isSingleWheel ? scaledDt * 0.25 : scaledDt;
+    this.sectorTempDeltaC[idx] = Math.min(
+      4.5,
+      Math.max(0, this.sectorTempDeltaC[idx] + energyJ * 4e-9 - 8e-3 * coolDt * this.sectorTempDeltaC[idx])
+    );
+  }
+  /**
+   * Deposits tire rubber and sheds marbles as a car drives over a sector.
+   */
+  depositCarPass(sMeters, lateralOffsetM, racingLineLatM, slipPowerW, dt) {
+    this.depositAt(sMeters, lateralOffsetM, racingLineLatM, slipPowerW, dt, false);
+  }
+  /**
+   * Deposits tire rubber and sheds marbles for a single wheel at its actual `(sMeters, lateralOffsetM)`.
+   */
+  depositWheelPass(sMeters, lateralOffsetM, racingLineLatM, slipPowerW, dt) {
+    this.depositAt(sMeters, lateralOffsetM, racingLineLatM, slipPowerW, dt, true);
+  }
+  /**
+   * Rain washes the track: the rubber laid on the line is rinsed back toward a green track and the marbles off it are
+   * swept away, at a rate set by the rain intensity (0..1). After a shower the line has to rubber in again.
+   */
+  weatherWash(rainIntensity, dt) {
+    if (!(rainIntensity > 0) || !(dt > 0) || !Number.isFinite(rainIntensity + dt)) return;
+    if (this.timeScale <= 0 || this.fullGripHeld) return;
+    const k = 1 - Math.exp(-WASH_RATE_PER_S * Math.min(1, rainIntensity) * dt * this.timeScale);
+    const keepMarbles = Math.max(0, 1 - 3 * k);
+    for (let i = 0; i < TRACK_EVOLUTION_SECTORS; i++) {
+      const base5 = i * TRACK_EVOLUTION_LANES;
+      for (let l = 0; l < TRACK_EVOLUTION_LANES; l++) {
+        const cell = base5 + l;
+        this.laneRubber[cell] += (WASHED_RUBBER - this.laneRubber[cell]) * k;
+        this.laneMarbles[cell] *= keepMarbles;
+      }
+      this.racingLineRubber[i] = this.laneRubber[base5 + CENTER_LANE];
+      this.offLineMarbles[i] = Math.max(this.laneMarbles[base5], this.laneMarbles[base5 + TRACK_EVOLUTION_LANES - 1]);
+      this.sectorTempDeltaC[i] *= keepMarbles;
+    }
+  }
+  /**
+   * Allocation-free evaluation of surface grip, marble density, rubber level, and track temperature into `out`
+   * using bilinear interpolation across the 256-sector × 5-lane grid.
+   */
+  sampleInto(sMeters, lateralOffsetM, racingLineLatM, wetness, wetSeverity, out) {
+    if (!Number.isFinite(sMeters) || !Number.isFinite(lateralOffsetM) || !Number.isFinite(racingLineLatM)) {
+      out.gripMultiplier = 1;
+      out.marbleLevel = 0;
+      out.rubberLevel = BASELINE_RUBBER;
+      out.trackTempC = this.baseTrackTempC;
+      out.trackSurfaceTempC = this.baseTrackTempC;
+      out.grooveWetPenalty = 0;
+      return out;
+    }
+    const N = TRACK_EVOLUTION_SECTORS;
+    const uNorm = (sMeters / this.trackLengthM % 1 + 1) % 1;
+    const fS = uNorm * N - 0.5;
+    const i0 = Math.floor(fS);
+    const s0 = (i0 % N + N) % N;
+    const s1 = s0 + 1 < N ? s0 + 1 : 0;
+    const ts = fS - i0;
+    const ws0 = 1 - ts;
+    const dLat = lateralOffsetM - racingLineLatM;
+    const uLaneRaw = dLat / TRACK_EVOLUTION_LANE_SPACING_M + CENTER_LANE;
+    const uLane = uLaneRaw < 0 ? 0 : uLaneRaw > TRACK_EVOLUTION_LANES - 1 ? TRACK_EVOLUTION_LANES - 1 : uLaneRaw;
+    const l0 = Math.floor(uLane);
+    const l1 = l0 < TRACK_EVOLUTION_LANES - 1 ? l0 + 1 : l0;
+    const tl = uLane - l0;
+    const wl0 = 1 - tl;
+    const b0 = s0 * TRACK_EVOLUTION_LANES;
+    const b1 = s1 * TRACK_EVOLUTION_LANES;
+    const r0 = this.laneRubber[b0 + l0] * wl0 + this.laneRubber[b0 + l1] * tl;
+    const r1 = this.laneRubber[b1 + l0] * wl0 + this.laneRubber[b1 + l1] * tl;
+    const rubber = r0 * ws0 + r1 * ts;
+    const m0 = this.laneMarbles[b0 + l0] * wl0 + this.laneMarbles[b0 + l1] * tl;
+    const m1 = this.laneMarbles[b1 + l0] * wl0 + this.laneMarbles[b1 + l1] * tl;
+    const marbleLevel = m0 * ws0 + m1 * ts;
+    const dr = rubber - BASELINE_RUBBER;
+    const dryGrooveDelta = 0.072 * dr - 0.015 * dr * Math.abs(dr);
+    const wet = Number.isFinite(wetness) ? wetness < 0 ? 0 : wetness > 1 ? 1 : wetness : 0;
+    const dryGrooveContribution = dryGrooveDelta * (1 - 0.75 * wet);
+    const polishRaw = (rubber - 0.5) / 0.45;
+    const polishWeight = polishRaw < 0 ? 0 : polishRaw > 1 ? 1 : polishRaw;
+    const grooveWetPenalty = wetGrooveGripEffect(rubber, wet, polishWeight, wetSeverity);
+    const marblePenalty = marbleLevel * 0.075;
+    const rawGrip = 1 + dryGrooveContribution + grooveWetPenalty - marblePenalty;
+    const gripMultiplier = rawGrip < 0.82 ? 0.82 : rawGrip > 1.03 ? 1.03 : rawGrip;
+    const trackTempC = this.baseTrackTempC + this.sectorTempDeltaC[s0] * ws0 + this.sectorTempDeltaC[s1] * ts;
+    out.gripMultiplier = gripMultiplier;
+    out.marbleLevel = marbleLevel;
+    out.rubberLevel = rubber;
+    out.trackTempC = trackTempC;
+    out.trackSurfaceTempC = trackTempC;
+    out.grooveWetPenalty = grooveWetPenalty;
+    return out;
+  }
+  /**
+   * Evaluates the surface grip multiplier, marble level, and local track temperature at `(sMeters, lateralOffsetM)`.
+   * At baseline (`racingLineRubber = 0.65`, `offLineMarbles = 0`, `wetness = 0`), `gripMultiplier` is `1.00`.
+   * When `wetness > 0.18`, a rubbered-in lane becomes slicker than un-rubbered off-line tarmac.
+   */
+  sample(sMeters, lateralOffsetM, racingLineLatM, wetness = 0, wetSeverity = 1) {
+    const out = {
+      gripMultiplier: 1,
+      marbleLevel: 0,
+      rubberLevel: BASELINE_RUBBER,
+      trackTempC: this.baseTrackTempC,
+      trackSurfaceTempC: this.baseTrackTempC,
+      grooveWetPenalty: 0
+    };
+    return this.sampleInto(sMeters, lateralOffsetM, racingLineLatM, wetness, wetSeverity, out);
+  }
+  /** Rubber on the racing line averaged over the lap (0..1) */
+  meanRacingLineRubber() {
+    let sum = 0;
+    for (let i = 0; i < TRACK_EVOLUTION_SECTORS; i++) sum += this.racingLineRubber[i];
+    return sum / TRACK_EVOLUTION_SECTORS;
+  }
+  /** Exports the 4-property per-sector surface state (plus lateral lane grids) */
+  exportSurfaceState(lineWaterMm) {
+    const water = [];
+    for (let i = 0; i < TRACK_EVOLUTION_SECTORS; i++) {
+      water.push(lineWaterMm && i < lineWaterMm.length ? Number(lineWaterMm[i]) : 0);
+    }
+    return {
+      version: 1,
+      sectors: TRACK_EVOLUTION_SECTORS,
+      groove: Array.from(this.racingLineRubber),
+      marbles: Array.from(this.offLineMarbles),
+      waterDepthMm: water,
+      tempDeltaC: Array.from(this.sectorTempDeltaC),
+      lanes: TRACK_EVOLUTION_LANES,
+      laneRubber: Array.from(this.laneRubber),
+      laneMarbles: Array.from(this.laneMarbles)
+    };
+  }
+  /** Imports a previously saved 4-property per-sector surface state */
+  importSurfaceState(snapshot) {
+    if (!snapshot || snapshot.sectors !== TRACK_EVOLUTION_SECTORS || this.fullGripHeld) return;
+    const hasLanes = snapshot.lanes === TRACK_EVOLUTION_LANES && Array.isArray(snapshot.laneRubber) && snapshot.laneRubber.length === this.laneRubber.length && Array.isArray(snapshot.laneMarbles) && snapshot.laneMarbles.length === this.laneMarbles.length;
+    for (let i = 0; i < TRACK_EVOLUTION_SECTORS; i++) {
+      const base5 = i * TRACK_EVOLUTION_LANES;
+      if (hasLanes) {
+        for (let l = 0; l < TRACK_EVOLUTION_LANES; l++) {
+          const cell = base5 + l;
+          const lr = snapshot.laneRubber[cell];
+          const lm = snapshot.laneMarbles[cell];
+          if (Number.isFinite(lr)) this.laneRubber[cell] = Math.min(1, Math.max(0, lr));
+          if (Number.isFinite(lm)) this.laneMarbles[cell] = Math.min(1, Math.max(0, lm));
+        }
+        this.racingLineRubber[i] = this.laneRubber[base5 + CENTER_LANE];
+        this.offLineMarbles[i] = Math.max(this.laneMarbles[base5], this.laneMarbles[base5 + TRACK_EVOLUTION_LANES - 1]);
+      } else {
+        if (Number.isFinite(snapshot.groove[i])) {
+          const g = Math.min(1, Math.max(0, snapshot.groove[i]));
+          this.racingLineRubber[i] = g;
+          for (let l = 0; l < TRACK_EVOLUTION_LANES; l++) {
+            this.laneRubber[base5 + l] = g >= BASELINE_RUBBER ? BASELINE_RUBBER + (g - BASELINE_RUBBER) * LANE_GROOVE_WEIGHT[l] : g;
+          }
+        }
+        if (Number.isFinite(snapshot.marbles[i])) {
+          const m = Math.min(1, Math.max(0, snapshot.marbles[i]));
+          this.offLineMarbles[i] = m;
+          this.laneMarbles[base5] = m;
+          this.laneMarbles[base5 + 1] = m * 0.45;
+          this.laneMarbles[base5 + 2] = 0;
+          this.laneMarbles[base5 + 3] = m * 0.45;
+          this.laneMarbles[base5 + 4] = m;
+        }
+      }
+      if (Number.isFinite(snapshot.tempDeltaC[i])) {
+        this.sectorTempDeltaC[i] = Math.min(10, Math.max(-10, snapshot.tempDeltaC[i]));
+      }
+    }
+  }
+};
+function projectWheelsToTrackSLat(carS, carLat, trackLengthM, carPos, tangent, binormal, wheels, wheelbaseM, fallbackHalfTrackM, outS, outLat) {
+  const L = trackLengthM > 1 ? trackLengthM : 1e3;
+  const halfWb = (Number.isFinite(wheelbaseM) && wheelbaseM > 0.5 ? wheelbaseM : 3.3) * 0.5;
+  const halfTrk = Number.isFinite(fallbackHalfTrackM) && fallbackHalfTrackM > 0.3 ? fallbackHalfTrackM : 0.78;
+  const tx = tangent.x;
+  const tz = tangent.z;
+  const bx = binormal.x;
+  const bz = binormal.z;
+  const cx = carPos.x;
+  const cz = carPos.z;
+  for (let w = 0; w < 4; w++) {
+    const wp = wheels[w]?.worldPos;
+    let ds;
+    let dLat;
+    if (wp && Number.isFinite(wp.x + wp.z) && Number.isFinite(cx + cz)) {
+      const dx = wp.x - cx;
+      const dz = wp.z - cz;
+      const dSq = dx * dx + dz * dz;
+      if (dSq > 0.1 && dSq < 25) {
+        ds = dx * tx + dz * tz;
+        dLat = dx * bx + dz * bz;
+      } else {
+        ds = w < 2 ? halfWb : -halfWb;
+        dLat = w % 2 === 0 ? halfTrk : -halfTrk;
+      }
+    } else {
+      ds = w < 2 ? halfWb : -halfWb;
+      dLat = w % 2 === 0 ? halfTrk : -halfTrk;
+    }
+    const rawS = carS + ds;
+    outS[w] = (rawS % L + L) % L;
+    outLat[w] = carLat + dLat;
+  }
+}
+var OBB_MAX_SEPARATION_M = 0.25;
+var NO_COLLISION = {
+  collided: false,
+  penetrationM: 0,
+  nx: 0,
+  nz: 0,
+  impactSpeedMs: 0,
+  contactX: 0,
+  contactZ: 0,
+  posDeltaA: [0, 0],
+  posDeltaB: [0, 0],
+  velDeltaA: [0, 0],
+  velDeltaB: [0, 0],
+  yawDeltaA: 0,
+  yawDeltaB: 0
+};
+function resolveCarToCarObbCollision(A, B2, restitution = 0.22, friction = 0.28) {
+  if (!(Math.abs(A.y - B2.y) <= 1.4)) return NO_COLLISION;
+  const aOff = A.centreAheadM ?? 0;
+  const bOff = B2.centreAheadM ?? 0;
+  const aX = A.x + A.fwdX * aOff;
+  const aZ = A.z + A.fwdZ * aOff;
+  const dx = B2.x + B2.fwdX * bOff - aX;
+  const dz = B2.z + B2.fwdZ * bOff - aZ;
+  const maxRad = Math.hypot(A.halfLengthM, A.halfWidthM) + Math.hypot(B2.halfLengthM, B2.halfWidthM);
+  if (!(dx * dx + dz * dz <= maxRad * maxRad)) return NO_COLLISION;
+  const aFx = A.fwdX;
+  const aFz = A.fwdZ;
+  const aLx = A.fwdZ;
+  const aLz = -A.fwdX;
+  const bFx = B2.fwdX;
+  const bFz = B2.fwdZ;
+  const bLx = B2.fwdZ;
+  const bLz = -B2.fwdX;
+  let minOverlap = Infinity;
+  let bestNx = 0;
+  let bestNz = 0;
+  for (let i = 0; i < 4; i++) {
+    let ux = i === 0 ? aFx : i === 1 ? aLx : i === 2 ? bFx : bLx;
+    let uz = i === 0 ? aFz : i === 1 ? aLz : i === 2 ? bFz : bLz;
+    const len = Math.hypot(ux, uz);
+    if (len < 1e-6) continue;
+    ux /= len;
+    uz /= len;
+    const projA = A.halfLengthM * Math.abs(ux * aFx + uz * aFz) + A.halfWidthM * Math.abs(ux * aLx + uz * aLz);
+    const projB = B2.halfLengthM * Math.abs(ux * bFx + uz * bFz) + B2.halfWidthM * Math.abs(ux * bLx + uz * bLz);
+    const centerDist = dx * ux + dz * uz;
+    const overlap = projA + projB - Math.abs(centerDist);
+    if (overlap <= 0) {
+      return NO_COLLISION;
+    }
+    if (overlap < minOverlap) {
+      minOverlap = overlap;
+      const sign = centerDist >= 0 ? 1 : -1;
+      bestNx = ux * sign;
+      bestNz = uz * sign;
+    }
+  }
+  const contactDistA = A.halfLengthM * Math.abs(bestNx * aFx + bestNz * aFz) + A.halfWidthM * Math.abs(bestNx * aLx + bestNz * aLz) - 0.5 * minOverlap;
+  const perpX = -bestNz;
+  const perpZ = bestNx;
+  const extAt = A.halfLengthM * Math.abs(perpX * aFx + perpZ * aFz) + A.halfWidthM * Math.abs(perpX * aLx + perpZ * aLz);
+  const extBt = B2.halfLengthM * Math.abs(perpX * bFx + perpZ * bFz) + B2.halfWidthM * Math.abs(perpX * bLx + perpZ * bLz);
+  const dtCenter = dx * perpX + dz * perpZ;
+  const tMin = Math.max(-extAt, dtCenter - extBt);
+  const tMax = Math.min(extAt, dtCenter + extBt);
+  const contactTangentA = 0.5 * (tMin + tMax);
+  const cx = aX + bestNx * contactDistA + perpX * contactTangentA;
+  const cz = aZ + bestNz * contactDistA + perpZ * contactTangentA;
+  const rAx = cx - A.x;
+  const rAz = cz - A.z;
+  const rBx = cx - B2.x;
+  const rBz = cz - B2.z;
+  const vpAx = A.vx + A.yawRateRadS * rAz;
+  const vpAz = A.vz - A.yawRateRadS * rAx;
+  const vpBx = B2.vx + B2.yawRateRadS * rBz;
+  const vpBz = B2.vz - B2.yawRateRadS * rBx;
+  const rvx = vpBx - vpAx;
+  const rvz = vpBz - vpAz;
+  const vn = rvx * bestNx + rvz * bestNz;
+  const sep = Math.min(OBB_MAX_SEPARATION_M, 0.5 * minOverlap + 0.012);
+  const posDeltaA = [-bestNx * sep, -bestNz * sep];
+  const posDeltaB = [bestNx * sep, bestNz * sep];
+  if (vn >= 0) {
+    return {
+      collided: true,
+      penetrationM: minOverlap,
+      nx: bestNx,
+      nz: bestNz,
+      impactSpeedMs: 0,
+      contactX: cx,
+      contactZ: cz,
+      posDeltaA,
+      posDeltaB,
+      velDeltaA: [0, 0],
+      velDeltaB: [0, 0],
+      yawDeltaA: 0,
+      yawDeltaB: 0
+    };
+  }
+  const rnA = rAz * bestNx - rAx * bestNz;
+  const rnB = rBz * bestNx - rBx * bestNz;
+  const invMassA = 1 / Math.max(100, A.massKg);
+  const invMassB = 1 / Math.max(100, B2.massKg);
+  const invIa = 1 / Math.max(100, A.yawInertiaKgM2);
+  const invIb = 1 / Math.max(100, B2.yawInertiaKgM2);
+  const invEffMassN = invMassA + invMassB + rnA * rnA * invIa + rnB * rnB * invIb;
+  const jn = -(1 + restitution) * vn / invEffMassN;
+  let tx = rvx - vn * bestNx;
+  let tz = rvz - vn * bestNz;
+  const vt = Math.hypot(tx, tz);
+  let jt = 0;
+  if (vt > 1e-4) {
+    tx /= vt;
+    tz /= vt;
+    const rtA = rAz * tx - rAx * tz;
+    const rtB = rBz * tx - rBx * tz;
+    const invEffMassT = invMassA + invMassB + rtA * rtA * invIa + rtB * rtB * invIb;
+    jt = Math.max(-friction * jn, Math.min(friction * jn, -vt / invEffMassT));
+  }
+  const jx = jn * bestNx + jt * tx;
+  const jz = jn * bestNz + jt * tz;
+  const torqueYa = -(rAz * jx - rAx * jz);
+  const torqueYb = rBz * jx - rBx * jz;
+  return {
+    collided: true,
+    penetrationM: minOverlap,
+    nx: bestNx,
+    nz: bestNz,
+    impactSpeedMs: -vn,
+    contactX: cx,
+    contactZ: cz,
+    posDeltaA,
+    posDeltaB,
+    velDeltaA: [-jx * invMassA, -jz * invMassA],
+    velDeltaB: [jx * invMassB, jz * invMassB],
+    yawDeltaA: torqueYa * invIa,
+    yawDeltaB: torqueYb * invIb
+  };
+}
 
 // src/lib/sim/kerb-hits.ts
 var KERB_HIT_TAU_S = 0.02;
@@ -36993,16 +38248,16 @@ var VehiclePhysics = class _VehiclePhysics {
     const diffCfg = cfg4.differential;
     const diff = diffCfg.settings;
     const hiSpdKmh = diffCfg.hiSpdSwitchKmh ?? 250;
-    const smooth = smoothstep4;
-    const turnedIn = smooth(Math.abs(inp.steer) * this.maxSteerRad * RAD2DEG4, DIFF_TURNED_IN_DEG[0], DIFF_TURNED_IN_DEG[1]);
-    const brakeW = smooth(inp.brake, DIFF_BRAKE_PHASE[0], DIFF_BRAKE_PHASE[1]);
-    const powerW = smooth(inp.throttle, DIFF_POWER_PHASE[0], DIFF_POWER_PHASE[1]);
+    const smooth2 = smoothstep4;
+    const turnedIn = smooth2(Math.abs(inp.steer) * this.maxSteerRad * RAD2DEG4, DIFF_TURNED_IN_DEG[0], DIFF_TURNED_IN_DEG[1]);
+    const brakeW = smooth2(inp.brake, DIFF_BRAKE_PHASE[0], DIFF_BRAKE_PHASE[1]);
+    const powerW = smooth2(inp.throttle, DIFF_POWER_PHASE[0], DIFF_POWER_PHASE[1]);
     let entryW = brakeW * (1 - turnedIn * (1 - brakeW));
     let exitW = powerW * (1 - turnedIn * (1 - powerW)) * (1 - brakeW);
     let powerCoeff = diff.power;
     let coastCoeff = lerp4(diff.coast, diffCfg.coastBraking ?? diff.coast, entryW);
     if (diffCfg.threePhase) {
-      const hiSpdW = speedKmh < 1 ? 1 : smooth(speedKmh, hiSpdKmh - DIFF_HISPD_BLEND_KMH, hiSpdKmh + DIFF_HISPD_BLEND_KMH);
+      const hiSpdW = speedKmh < 1 ? 1 : smooth2(speedKmh, hiSpdKmh - DIFF_HISPD_BLEND_KMH, hiSpdKmh + DIFF_HISPD_BLEND_KMH);
       entryW *= 1 - hiSpdW;
       exitW = Math.max(exitW, hiSpdW);
       const mid = diffDialLevel(this.diffMidLevel);
@@ -38001,8 +39256,54 @@ var VehiclePhysics = class _VehiclePhysics {
 };
 
 // src/lib/sim/tyre-slide-fx.ts
+var SLIDE_START = 1.1;
+var SLIDE_FULL = 2;
+var LOCK_CONCENTRATION = 3;
+var MIN_LOAD_N = 300;
+var MARK_HEAT_START_KW = 12;
+var MARK_HEAT_FULL_KW = 90;
+var smoothstep5 = (a, b, x) => {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
 function lockShareOf(slipVelX, roadVx) {
   return Math.min(1, Math.max(0, -slipVelX / Math.max(3, Math.abs(roadVx))));
+}
+function tyreSlideHeatKw(fzN, combinedSlipNorm, slideSpeedMs, lockShare) {
+  if (!(fzN > MIN_LOAD_N) || !(slideSpeedMs > 0)) return 0;
+  const sliding = smoothstep5(SLIDE_START, SLIDE_FULL, combinedSlipNorm);
+  if (sliding <= 0) return 0;
+  return fzN * slideSpeedMs * sliding * (1 + LOCK_CONCENTRATION * lockShare) / 1e3;
+}
+function tyreMarkLevel(fzN, combinedSlipNorm, slideSpeedMs, lockShare) {
+  return smoothstep5(MARK_HEAT_START_KW, MARK_HEAT_FULL_KW, tyreSlideHeatKw(fzN, combinedSlipNorm, slideSpeedMs, lockShare));
+}
+var SURFACE_CODE = { air: -1, road: 0, kerb: 1, paved: 2, grass: 3, gravel: 4 };
+function wheelSurfaceCode(surfaceType2, fzN, surfaceKind) {
+  if (!(fzN > MIN_LOAD_N)) return -1;
+  if (surfaceKind !== void 0) {
+    switch (surfaceKind) {
+      case "kerb":
+      case "sausage":
+        return SURFACE_CODE.kerb;
+      case "runoff":
+        return SURFACE_CODE.paved;
+      case "gravel":
+        return SURFACE_CODE.gravel;
+      case "grass":
+        return SURFACE_CODE.grass;
+      default:
+        return SURFACE_CODE.road;
+    }
+  }
+  return surfaceType2 === "kerb" ? SURFACE_CODE.kerb : surfaceType2 === "runoff" || surfaceType2 === "gravel" ? SURFACE_CODE.gravel : surfaceType2 === "grass" ? SURFACE_CODE.grass : SURFACE_CODE.road;
+}
+function fillWheelFx(wheels, out) {
+  for (let i = 0; i < 4; i++) {
+    const w = wheels[i];
+    out.mark[i] = w ? tyreMarkLevel(w.fzN, w.combinedSlipNorm, w.slideSpeedMs, w.lockShare) : 0;
+    out.surface[i] = w ? wheelSurfaceCode(w.surfaceType, w.fzN, w.surfaceKind) : -1;
+  }
 }
 
 // src/lib/sim/chassis-g.ts
@@ -43260,10 +44561,67 @@ function clampAidsForPreset(vehicle, preset, patch, opts) {
 }
 
 // src/lib/sim/weather.ts
+var SKY_COVER_IDS = [
+  "clear",
+  "light_clouds",
+  "partially_cloudy",
+  "mostly_cloudy",
+  "overcast",
+  "cloudy_drizzle",
+  "cloudy_light_rain",
+  "overcast_light_rain",
+  "overcast_rain",
+  "overcast_heavy_rain",
+  "overcast_storm"
+];
+var SKY_COVER_SPECS = {
+  clear: { index: 0, get label() {
+    return text("game.sky.clear");
+  }, cloud: 0, rain: 0, defaultRainChance: 0, defaultHumidityPct: 45 },
+  light_clouds: { index: 1, get label() {
+    return text("game.sky.lightClouds");
+  }, cloud: 0.22, rain: 0, defaultRainChance: 0, defaultHumidityPct: 50 },
+  partially_cloudy: { index: 2, get label() {
+    return text("game.sky.partiallyCloudy");
+  }, cloud: 0.45, rain: 0, defaultRainChance: 5, defaultHumidityPct: 55 },
+  mostly_cloudy: { index: 3, get label() {
+    return text("game.sky.mostlyCloudy");
+  }, cloud: 0.7, rain: 0, defaultRainChance: 15, defaultHumidityPct: 62 },
+  overcast: { index: 4, get label() {
+    return text("game.sky.overcast");
+  }, cloud: 0.85, rain: 0, defaultRainChance: 25, defaultHumidityPct: 70 },
+  cloudy_drizzle: { index: 5, get label() {
+    return text("game.sky.cloudyDrizzle");
+  }, cloud: 0.78, rain: 0.15, defaultRainChance: 60, defaultHumidityPct: 78 },
+  cloudy_light_rain: { index: 6, get label() {
+    return text("game.sky.cloudyLightRain");
+  }, cloud: 0.85, rain: 0.28, defaultRainChance: 75, defaultHumidityPct: 84 },
+  overcast_light_rain: { index: 7, get label() {
+    return text("game.sky.overcastLightRain");
+  }, cloud: 0.92, rain: 0.35, defaultRainChance: 85, defaultHumidityPct: 88 },
+  overcast_rain: { index: 8, get label() {
+    return text("game.sky.overcastRain");
+  }, cloud: 0.96, rain: 0.58, defaultRainChance: 95, defaultHumidityPct: 92 },
+  overcast_heavy_rain: { index: 9, get label() {
+    return text("game.sky.overcastHeavyRain");
+  }, cloud: 1, rain: 0.85, defaultRainChance: 100, defaultHumidityPct: 96 },
+  overcast_storm: { index: 10, get label() {
+    return text("game.sky.overcastStorm");
+  }, cloud: 1, rain: 1, defaultRainChance: 100, defaultHumidityPct: 99 }
+};
+var WEATHER_NODE_FRACTIONS = [0, 0.25, 0.5, 0.75, 1];
 var WEATHER_NODE_LABELS = Object.defineProperties(["Start", "25%", "50%", "75%", "Finish"], {
   0: { get: () => text("game.weather.nodeStart"), enumerable: true },
   4: { get: () => text("game.weather.nodeFinish"), enumerable: true }
 });
+var WEATHER_PRESETS = ["clear", "overcast", "light_rain", "heavy_rain", "drying", "dynamic"];
+var TIME_OF_DAY_PRESETS = ["dawn", "morning", "noon", "midday", "afternoon", "golden_hour", "dusk", "night"];
+var DEFAULT_SESSION_CONDITIONS = {
+  weather: "clear",
+  timeOfDay: "midday",
+  timeScale: 0,
+  seed: 1
+};
 var DEG2 = Math.PI / 180;
 var LATITUDE_DEG = -2;
 var DECLINATION_DEG = 12;
@@ -43290,6 +44648,20 @@ function solveGoldenHourClock() {
 }
 var GOLDEN_HOUR_CLOCK_H = solveGoldenHourClock();
 var AZIMUTH_OFFSET_DEG = GOLDEN_HOUR_AZIMUTH_DEG + solarAngles(GOLDEN_HOUR_CLOCK_H).compassDeg;
+var TIME_OF_DAY_HOURS = {
+  dawn: 6.3,
+  morning: 9,
+  noon: 12,
+  midday: 14,
+  afternoon: 15,
+  golden_hour: GOLDEN_HOUR_CLOCK_H,
+  dusk: 17.95,
+  night: 21.5
+};
+function sunPosition(clockH) {
+  const a = solarAngles(clockH);
+  return { elevationDeg: a.elevationDeg, azimuthDeg: ((AZIMUTH_OFFSET_DEG - a.compassDeg) % 360 + 360) % 360 };
+}
 var GOLDEN_AMBIENT_C = 27;
 var GOLDEN_TRACK_C = 41;
 var AMBIENT_SWING_C = 5;
@@ -43297,6 +44669,543 @@ var ambientDay = (clockH) => Math.cos(2 * Math.PI * (clockH - 15) / 24);
 var AMBIENT_MEAN_C = GOLDEN_AMBIENT_C - AMBIENT_SWING_C * ambientDay(GOLDEN_HOUR_CLOCK_H);
 var dayHeat = (clockH) => Math.pow(Math.max(0, Math.sin(Math.PI * (clockH - 7) / 13)), 1.2);
 var TRACK_SOLAR_GAIN_C = (GOLDEN_TRACK_C - GOLDEN_AMBIENT_C) / dayHeat(GOLDEN_HOUR_CLOCK_H);
+function ambientTempC(clockH, cloud, rain2) {
+  return AMBIENT_MEAN_C + AMBIENT_SWING_C * (1 - 0.6 * cloud) * ambientDay(clockH) - 2.5 * rain2;
+}
+function trackTargetTempC(clockH, cloud, rain2, wetness) {
+  const air = ambientTempC(clockH, cloud, rain2);
+  return air + 1 + (TRACK_SOLAR_GAIN_C * dayHeat(clockH) * (1 - 0.8 * cloud) - 1) * (1 - 0.85 * wetness);
+}
+var PRESET_STATE = {
+  clear: { cloud: 0, rain: 0, waterMm: 0, lineWater: 1 },
+  overcast: { cloud: 0.85, rain: 0, waterMm: 0, lineWater: 1 },
+  light_rain: { cloud: 0.9, rain: 0.3, waterMm: 0.5, lineWater: 1 },
+  heavy_rain: { cloud: 1, rain: 0.85, waterMm: 2.4, lineWater: 1 },
+  drying: { cloud: 0.45, rain: 0, waterMm: 0.9, lineWater: 0.55 }
+};
+function hash01(seed, k) {
+  const x = Math.sin(seed * 127.1 + k * 311.7) * 43758.5453;
+  return x - Math.floor(x);
+}
+function dynamicWeatherAt(seed, weatherS) {
+  const periodsS = [31 * 60, 17 * 60, 7 * 60];
+  const amps = [0.55, 0.3, 0.15];
+  let x = 0;
+  for (let i = 0; i < 3; i++) x += amps[i] * Math.sin(2 * Math.PI * weatherS / periodsS[i] + 2 * Math.PI * hash01(seed, i));
+  const bias = (hash01(seed, 7) - 0.5) * 0.3;
+  const cloud = Math.min(1, Math.max(0, 0.55 + bias + 0.75 * x));
+  const rain2 = Math.pow(Math.min(1, Math.max(0, (cloud - 0.65) / 0.35)), 1.3);
+  return { cloud, rain: rain2 };
+}
+function nearestSkyCover(cloud, rain2) {
+  let sky = SKY_COVER_IDS[0];
+  let best = Infinity;
+  for (const id of SKY_COVER_IDS) {
+    const sp = SKY_COVER_SPECS[id];
+    const e = (sp.cloud - cloud) ** 2 + 4 * (sp.rain - rain2) ** 2;
+    if (e < best) {
+      best = e;
+      sky = id;
+    }
+  }
+  return sky;
+}
+var WEATHER_LERP_POWER = 1.35;
+var DEFAULT_WEATHER_DURATION_S = 1800;
+var TRACK_WEATHER_NODE_SIZE_M = 600;
+function defaultWeatherNodesForPreset(preset, timeOfDay = DEFAULT_SESSION_CONDITIONS.timeOfDay, seed = 1) {
+  const clockH = TIME_OF_DAY_HOURS[timeOfDay] ?? GOLDEN_HOUR_CLOCK_H;
+  const makeNode = (sky, rainChance, humidityPct, windSpeedKmh, windDirectionOctant) => {
+    const spec = SKY_COVER_SPECS[sky];
+    const temp = Math.round(ambientTempC(clockH, spec.cloud, spec.rain));
+    return {
+      sky,
+      rainChance,
+      temperatureC: temp,
+      humidityPct,
+      windSpeedKmh,
+      windDirectionOctant
+    };
+  };
+  switch (preset) {
+    case "clear":
+      return [
+        makeNode("clear", 0, 45, 8, 2),
+        makeNode("clear", 0, 45, 9, 2),
+        makeNode("light_clouds", 0, 48, 10, 2),
+        makeNode("clear", 0, 46, 9, 2),
+        makeNode("clear", 0, 45, 8, 2)
+      ];
+    case "overcast":
+      return [
+        makeNode("mostly_cloudy", 10, 65, 14, 6),
+        makeNode("overcast", 15, 70, 16, 6),
+        makeNode("overcast", 20, 72, 18, 6),
+        makeNode("overcast", 15, 70, 15, 6),
+        makeNode("mostly_cloudy", 10, 66, 13, 6)
+      ];
+    case "light_rain":
+      return [
+        makeNode("overcast_light_rain", 85, 86, 18, 5),
+        makeNode("cloudy_light_rain", 80, 84, 20, 5),
+        makeNode("overcast_light_rain", 90, 88, 22, 5),
+        makeNode("cloudy_light_rain", 75, 83, 18, 5),
+        makeNode("cloudy_drizzle", 65, 80, 15, 5)
+      ];
+    case "heavy_rain":
+      return [
+        makeNode("overcast_rain", 95, 92, 26, 6),
+        makeNode("overcast_heavy_rain", 100, 96, 32, 6),
+        makeNode("overcast_storm", 100, 98, 38, 7),
+        makeNode("overcast_heavy_rain", 100, 96, 30, 6),
+        makeNode("overcast_rain", 90, 92, 24, 6)
+      ];
+    case "drying":
+      return [
+        makeNode("overcast", 10, 78, 16, 3),
+        makeNode("mostly_cloudy", 5, 68, 18, 3),
+        makeNode("partially_cloudy", 0, 58, 16, 3),
+        makeNode("light_clouds", 0, 50, 14, 3),
+        makeNode("clear", 0, 45, 12, 3)
+      ];
+    case "dynamic": {
+      return WEATHER_NODE_FRACTIONS.map((f, idx) => {
+        const d = dynamicWeatherAt(seed, f * DEFAULT_WEATHER_DURATION_S);
+        const sky = nearestSkyCover(d.cloud, d.rain);
+        const spec = SKY_COVER_SPECS[sky];
+        const oct = Math.floor(hash01(seed, idx + 31) * 8) % 8;
+        return makeNode(
+          sky,
+          spec.defaultRainChance,
+          spec.defaultHumidityPct,
+          Math.round(10 + 24 * hash01(seed, idx + 21)),
+          oct
+        );
+      });
+    }
+  }
+}
+function interpolateWeatherNodes(nodes, progress01, seed = 1) {
+  const count = nodes.length;
+  if (count === 0) {
+    return {
+      sky: "clear",
+      cloud: 0,
+      rain: 0,
+      rainChance: 0,
+      ambientC: GOLDEN_AMBIENT_C,
+      humidityPct: 45,
+      windSpeedKmh: 8,
+      windDirectionDeg: 90,
+      windVxMs: 8 / 3.6,
+      windVzMs: 0
+    };
+  }
+  const u = Math.min(1, Math.max(0, Number.isFinite(progress01) ? progress01 : 0)) * Math.max(1, count - 1);
+  const idx0 = Math.min(count - 1, Math.floor(u));
+  const idx1 = Math.min(count - 1, idx0 + 1);
+  const rawT = u - idx0;
+  const t = rawT < 0.5 ? 0.5 * Math.pow(2 * rawT, WEATHER_LERP_POWER) : 1 - 0.5 * Math.pow(2 * (1 - rawT), WEATHER_LERP_POWER);
+  const n0 = nodes[idx0];
+  const n1 = nodes[idx1];
+  const s0 = SKY_COVER_SPECS[n0.sky] ?? SKY_COVER_SPECS.clear;
+  const s1 = SKY_COVER_SPECS[n1.sky] ?? SKY_COVER_SPECS.clear;
+  const nodeRain = (node2, spec, nodeIdx) => {
+    const chance01 = Math.min(1, Math.max(0, node2.rainChance / 100));
+    if (chance01 <= 0 || spec.rain <= 0) return 0;
+    if (chance01 >= 0.99) return spec.rain;
+    const roll = hash01(seed, 101 + nodeIdx * 17);
+    if (roll <= chance01) {
+      return spec.rain * (0.65 + 0.35 * (chance01 - roll) / Math.max(0.05, chance01));
+    }
+    return 0;
+  };
+  const r0 = nodeRain(n0, s0, idx0);
+  const r1 = nodeRain(n1, s1, idx1);
+  const cloud = s0.cloud + (s1.cloud - s0.cloud) * t;
+  const rain2 = r0 + (r1 - r0) * t;
+  const rainChance = n0.rainChance + (n1.rainChance - n0.rainChance) * t;
+  const ambientC = n0.temperatureC + (n1.temperatureC - n0.temperatureC) * t;
+  const humidityPct = n0.humidityPct + (n1.humidityPct - n0.humidityPct) * t;
+  const windSpeedKmh = n0.windSpeedKmh + (n1.windSpeedKmh - n0.windSpeedKmh) * t;
+  const a0 = n0.windDirectionOctant % 8 * 45 * DEG2;
+  const a1 = n1.windDirectionOctant % 8 * 45 * DEG2;
+  const vx = (1 - t) * Math.sin(a0) + t * Math.sin(a1);
+  const vz = (1 - t) * Math.cos(a0) + t * Math.cos(a1);
+  const windDirectionDeg = (Math.atan2(vx, vz) / DEG2 % 360 + 360) % 360;
+  const windSpeedMs = windSpeedKmh / 3.6;
+  return {
+    sky: t < 0.5 ? n0.sky : n1.sky,
+    cloud: Math.min(1, Math.max(0, cloud)),
+    rain: Math.min(1, Math.max(0, rain2)),
+    rainChance: Math.min(100, Math.max(0, rainChance)),
+    ambientC,
+    humidityPct: Math.min(100, Math.max(0, humidityPct)),
+    windSpeedKmh: Math.max(0, windSpeedKmh),
+    windDirectionDeg,
+    windVxMs: windSpeedMs * Math.sin(windDirectionDeg * DEG2),
+    windVzMs: windSpeedMs * Math.cos(windDirectionDeg * DEG2)
+  };
+}
+var RAIN_RATE_MM_H = 12;
+var DRAIN_K = 2;
+var DRAIN_EXP = 1.67;
+var LINE_CLEAR_PER_PASS = 0.045;
+var LINE_HALF_WIDTH_M = 2.4;
+var LINE_SIGMA_M = 2.1;
+var WEATHER_SECTORS = 64;
+var TRACK_TEMP_TAU_S = 600;
+function regimeOf(c) {
+  if (c.weatherNodes && c.weatherNodes.length >= 2) return "schedule";
+  return c.weather === "dynamic" ? "dynamic" : "preset";
+}
+function sameNodes(a, b) {
+  if (!a || !b) return a === b;
+  return a.length === b.length && a.every(
+    (n, i) => n.sky === b[i].sky && n.rainChance === b[i].rainChance && n.temperatureC === b[i].temperatureC && n.humidityPct === b[i].humidityPct && n.windSpeedKmh === b[i].windSpeedKmh && n.windDirectionOctant === b[i].windDirectionOctant
+  );
+}
+function sameConditions(a, b) {
+  return a.weather === b.weather && a.timeOfDay === b.timeOfDay && a.timeScale === b.timeScale && a.seed === b.seed && a.weatherDurationS === b.weatherDurationS && a.surfacePreset === b.surfacePreset && a.surfaceTimeScale === b.surfaceTimeScale && sameNodes(a.weatherNodes, b.weatherNodes);
+}
+var WeatherState = class {
+  conditions;
+  /** What drives the sky this session; set only by `reset`, from the conditions */
+  activeRegime = "preset";
+  get regime() {
+    return this.activeRegime;
+  }
+  /** Local solar time (h) */
+  clockH = GOLDEN_HOUR_CLOCK_H;
+  /** Weather clock (s): real seconds × max(1, timeScale) since the session started */
+  weatherS = 0;
+  cloudCover = 0;
+  rainIntensity = 0;
+  ambientC = GOLDEN_AMBIENT_C;
+  trackTempC = GOLDEN_TRACK_C;
+  /** Relative humidity (0..100 %) */
+  humidityPct = 45;
+  /** Wind speed (km/h) and compass bearing (deg, 0 = N, 90 = E) */
+  windSpeedKmh = 8;
+  windDirectionDeg = 90;
+  /** Wind velocity components in world XZ (m/s) */
+  windVxMs = 8 / 3.6;
+  windVzMs = 0;
+  /** Active sky classification */
+  skyCover = "clear";
+  /** 3x3 spatial rain intensity grid around the circuit origin (`mRaining[3][3]`, center at index 4) */
+  rainGrid3x3 = new Float64Array(9);
+  /** Water film over the asphalt away from the racing line (mm) */
+  waterMm = 0;
+  /** Per sector: share of `waterMm` still on the racing line (0..1) */
+  lineWater = new Float64Array(WEATHER_SECTORS);
+  trackLengthM;
+  constructor(trackLengthM, conditions = DEFAULT_SESSION_CONDITIONS) {
+    this.trackLengthM = Math.max(100, trackLengthM);
+    this.conditions = { ...conditions };
+    this.reset(conditions);
+  }
+  /** Back to the start of a session with `conditions` (or the current ones) */
+  reset(conditions = this.conditions) {
+    this.conditions = sanitizeConditions(conditions);
+    this.activeRegime = regimeOf(this.conditions);
+    this.clockH = TIME_OF_DAY_HOURS[this.conditions.timeOfDay];
+    this.weatherS = 0;
+    const nodes = this.conditions.weatherNodes;
+    if (this.regime === "schedule" && nodes) {
+      const w0 = interpolateWeatherNodes(nodes, 0, this.conditions.seed);
+      this.skyCover = w0.sky;
+      this.cloudCover = w0.cloud;
+      this.rainIntensity = w0.rain;
+      this.humidityPct = w0.humidityPct;
+      this.windSpeedKmh = w0.windSpeedKmh;
+      this.windDirectionDeg = w0.windDirectionDeg;
+      this.windVxMs = w0.windVxMs;
+      this.windVzMs = w0.windVzMs;
+      const rainWaterMm = equilibriumWaterMm(w0.rain);
+      const preset = this.conditions.weather === "dynamic" ? null : PRESET_STATE[this.conditions.weather];
+      if (preset && preset.waterMm > rainWaterMm) {
+        this.waterMm = preset.waterMm;
+        this.lineWater.fill(preset.lineWater);
+      } else {
+        this.waterMm = rainWaterMm;
+        this.lineWater.fill(1);
+      }
+      this.ambientC = w0.ambientC;
+      this.trackTempC = trackTargetTempC(this.clockH, this.cloudCover, this.rainIntensity, this.wetness);
+    } else {
+      const p = this.presetNow();
+      this.cloudCover = p.cloud;
+      this.rainIntensity = p.rain;
+      this.waterMm = p.waterMm;
+      this.lineWater.fill(p.lineWater);
+      this.ambientC = ambientTempC(this.clockH, this.cloudCover, this.rainIntensity);
+      this.trackTempC = trackTargetTempC(this.clockH, this.cloudCover, this.rainIntensity, this.wetness);
+      const defNode = defaultWeatherNodesForPreset(this.conditions.weather, this.conditions.timeOfDay, this.conditions.seed)[0];
+      this.skyCover = defNode.sky;
+      this.humidityPct = defNode.humidityPct;
+      this.windSpeedKmh = defNode.windSpeedKmh;
+      this.windDirectionDeg = defNode.windDirectionOctant % 8 * 45;
+      this.windVxMs = this.windSpeedKmh / 3.6 * Math.sin(this.windDirectionDeg * DEG2);
+      this.windVzMs = this.windSpeedKmh / 3.6 * Math.cos(this.windDirectionDeg * DEG2);
+    }
+    this.updateRainGrid3x3();
+  }
+  /** Start of the 'preset' and 'dynamic' regimes */
+  presetNow() {
+    const c = this.conditions;
+    if (c.weather !== "dynamic") return PRESET_STATE[c.weather];
+    const d = dynamicWeatherAt(c.seed, this.weatherS);
+    return { cloud: d.cloud, rain: d.rain, waterMm: equilibriumWaterMm(d.rain), lineWater: 1 };
+  }
+  /** Updates the 3x3 spatial rain cell grid (`mRaining[3][3]`) advected by the wind vector */
+  updateRainGrid3x3() {
+    const baseRain = this.rainIntensity;
+    if (baseRain <= 1e-3) {
+      this.rainGrid3x3.fill(0);
+      return;
+    }
+    const windSpeedMs = Math.max(1.5, Math.hypot(this.windVxMs, this.windVzMs));
+    const ux = this.windVxMs / windSpeedMs;
+    const uz = this.windVzMs / windSpeedMs;
+    for (let row = 0; row < 3; row++) {
+      for (let col = 0; col < 3; col++) {
+        const dx = (col - 1) * TRACK_WEATHER_NODE_SIZE_M;
+        const dz = (row - 1) * TRACK_WEATHER_NODE_SIZE_M;
+        const phaseLagS = (dx * ux + dz * uz) / windSpeedMs;
+        const wave = 1 + 0.14 * Math.sin((this.weatherS - phaseLagS) * 0.015 + (row * 3 + col) * 0.7);
+        this.rainGrid3x3[row * 3 + col] = Math.min(1, Math.max(0, baseRain * wave));
+      }
+    }
+    this.rainGrid3x3[4] = baseRain;
+  }
+  /** Bilinearly samples the 3x3 spatial rain cell grid at world coordinates `(x, z)` */
+  rainAtWorldPos(x, z) {
+    if (this.rainIntensity <= 0) return 0;
+    const gx = Math.min(2, Math.max(0, x / TRACK_WEATHER_NODE_SIZE_M + 1));
+    const gz = Math.min(2, Math.max(0, z / TRACK_WEATHER_NODE_SIZE_M + 1));
+    const c0 = Math.min(1, Math.floor(gx));
+    const r0 = Math.min(1, Math.floor(gz));
+    const tx = gx - c0;
+    const tz = gz - r0;
+    const g = this.rainGrid3x3;
+    const top = g[r0 * 3 + c0] * (1 - tx) + g[r0 * 3 + c0 + 1] * tx;
+    const bot = g[(r0 + 1) * 3 + c0] * (1 - tx) + g[(r0 + 1) * 3 + c0 + 1] * tx;
+    return top * (1 - tz) + bot * tz;
+  }
+  /** How wet the road acts away from the line (0..1) (`OffpathWetness`) */
+  get wetness() {
+    return wetnessFromWater(this.waterMm);
+  }
+  /** Minimum racing-line wetness across all track sectors (0..1) (`mMinPathWetness`) */
+  get minPathWetness() {
+    if (!(this.waterMm > 0)) return 0;
+    let minShare = 1;
+    for (let i = 0; i < WEATHER_SECTORS; i++) {
+      if (this.lineWater[i] < minShare) minShare = this.lineWater[i];
+    }
+    return wetnessFromWater(this.waterMm * minShare);
+  }
+  /** Average racing-line wetness across all track sectors (0..1) (`mAvgPathWetness`) */
+  get avgPathWetness() {
+    return wetnessFromWater(this.lineWaterMm);
+  }
+  /** Maximum racing-line wetness across all track sectors (0..1) (`mMaxPathWetness`) */
+  get maxPathWetness() {
+    if (!(this.waterMm > 0)) return 0;
+    let maxShare = 0;
+    for (let i = 0; i < WEATHER_SECTORS; i++) {
+      if (this.lineWater[i] > maxShare) maxShare = this.lineWater[i];
+    }
+    return wetnessFromWater(this.waterMm * maxShare);
+  }
+  /** Mean water on the racing line (mm) */
+  get lineWaterMm() {
+    let sum = 0;
+    for (let i = 0; i < WEATHER_SECTORS; i++) sum += this.lineWater[i];
+    return this.waterMm * sum / WEATHER_SECTORS;
+  }
+  /** Sun position now */
+  get sun() {
+    return sunPosition(this.clockH);
+  }
+  /** Advances the clock, the sky and the water by `dt` real seconds */
+  step(dt) {
+    if (!(dt > 0) || !Number.isFinite(dt)) return;
+    const c = this.conditions;
+    const scale2 = Math.max(1, c.timeScale);
+    const dtW = dt * scale2;
+    this.weatherS += dtW;
+    if (c.timeScale > 0) this.clockH = ((this.clockH + dt * c.timeScale / 3600) % 24 + 24) % 24;
+    const schedule = this.regime === "schedule";
+    let scheduleAmbientC = this.ambientC;
+    if (schedule && c.weatherNodes) {
+      const durationS = Math.max(300, c.weatherDurationS ?? DEFAULT_WEATHER_DURATION_S);
+      const progress01 = Math.min(1, this.weatherS / durationS);
+      const wNow = interpolateWeatherNodes(c.weatherNodes, progress01, c.seed);
+      this.skyCover = wNow.sky;
+      this.cloudCover = wNow.cloud;
+      this.rainIntensity = wNow.rain;
+      this.humidityPct = wNow.humidityPct;
+      this.windSpeedKmh = wNow.windSpeedKmh;
+      this.windDirectionDeg = wNow.windDirectionDeg;
+      this.windVxMs = wNow.windVxMs;
+      this.windVzMs = wNow.windVzMs;
+      scheduleAmbientC = wNow.ambientC;
+    } else if (this.regime === "dynamic") {
+      const d = dynamicWeatherAt(c.seed, this.weatherS);
+      this.cloudCover = d.cloud;
+      this.rainIntensity = d.rain;
+      this.skyCover = nearestSkyCover(d.cloud, d.rain);
+      this.humidityPct = SKY_COVER_SPECS[this.skyCover].defaultHumidityPct;
+    } else if (c.weather !== "dynamic") {
+      const p = PRESET_STATE[c.weather];
+      this.cloudCover = p.cloud;
+      this.rainIntensity = p.rain;
+    }
+    this.updateRainGrid3x3();
+    const rain2 = this.rainIntensity;
+    const rainIn = RAIN_RATE_MM_H * rain2 * rain2;
+    const h = this.waterMm;
+    const drain = DRAIN_K * Math.pow(Math.max(0, h), DRAIN_EXP);
+    const sunUp = Math.max(0, Math.sin(this.sun.elevationDeg * DEG2));
+    const humidityWindMult = schedule ? (1.35 - 0.7 * (this.humidityPct / 100)) * (0.85 + 0.012 * this.windSpeedKmh) : 1;
+    const evap = h > 0 ? (0.25 + 0.025 * Math.max(0, this.trackTempC - 10) + 0.9 * sunUp * (1 - this.cloudCover)) * (1 - 0.8 * rain2) * humidityWindMult : 0;
+    this.waterMm = Math.max(0, h + (rainIn - drain - evap) * dtW / 3600);
+    if (rain2 > 0) {
+      const refill2 = 1 - Math.exp(-0.04 * rain2 * dtW);
+      for (let i = 0; i < WEATHER_SECTORS; i++) this.lineWater[i] += (1 - this.lineWater[i]) * refill2;
+    }
+    if (this.waterMm <= 0) this.lineWater.fill(1);
+    this.ambientC = schedule ? scheduleAmbientC : ambientTempC(this.clockH, this.cloudCover, rain2);
+    const target = trackTargetTempC(this.clockH, this.cloudCover, rain2, this.wetness);
+    this.trackTempC += (target - this.trackTempC) * (1 - Math.exp(-dtW / TRACK_TEMP_TAU_S));
+  }
+  sectorIndex(sMeters) {
+    const u = (sMeters / this.trackLengthM % 1 + 1) % 1;
+    return Math.min(WEATHER_SECTORS - 1, Math.floor(u * WEATHER_SECTORS));
+  }
+  /** A car rolling at `speedMs`, `distFromLineM` off the racing line, squeezes water off it */
+  depositCarPass(sMeters, distFromLineM, speedMs, dt) {
+    if (!(this.waterMm > 0) || ![sMeters, distFromLineM, speedMs, dt].every(Number.isFinite) || dt <= 0) return;
+    if (Math.abs(distFromLineM) > LINE_HALF_WIDTH_M || speedMs < 5) return;
+    const sectorM = this.trackLengthM / WEATHER_SECTORS;
+    const i = this.sectorIndex(sMeters);
+    this.lineWater[i] *= Math.exp(-LINE_CLEAR_PER_PASS * Math.min(speedMs, 80) * dt / sectorM);
+  }
+  /** Water film (mm) at `(sMeters, lateralOffsetM)` given the racing line's offset there */
+  waterAt(sMeters, lateralOffsetM, racingLineLatM) {
+    if (!(this.waterMm > 0)) return 0;
+    if (![sMeters, lateralOffsetM, racingLineLatM].every(Number.isFinite)) return this.waterMm;
+    const d = lateralOffsetM - racingLineLatM;
+    const onLine = Math.exp(-(d * d) / (2 * LINE_SIGMA_M * LINE_SIGMA_M));
+    const line = this.lineWater[this.sectorIndex(sMeters)];
+    return this.waterMm * (1 - onLine * (1 - line));
+  }
+  /**
+   * Topographical water film depth (mm) at `(sMeters, lateralOffsetM)` accounting for camber/banking cross-fall
+   * drainage, longitudinal grade run-off, flat compression basin puddles, and kerb-edge gutter pooling.
+   */
+  waterAtTopography(sMeters, lateralOffsetM, racingLineLatM, bankingDeg = 0, slopePercent = 0, halfWidthM = 7.5) {
+    const baseMm = this.waterAt(sMeters, lateralOffsetM, racingLineLatM);
+    if (!(baseMm > 0)) return 0;
+    return baseMm * topographicalPuddleFactor(sMeters, lateralOffsetM, bankingDeg, slopePercent, halfWidthM);
+  }
+  snapshot() {
+    return {
+      conditions: { ...this.conditions },
+      clockH: this.clockH,
+      weatherS: this.weatherS,
+      cloud: this.cloudCover,
+      rain: this.rainIntensity,
+      waterMm: this.waterMm,
+      trackTempC: this.trackTempC,
+      // Rounded: 64 small numbers in a lobby message every few seconds
+      lineWater: Array.from(this.lineWater, (v) => Math.round(v * 100) / 100)
+    };
+  }
+  /**
+   * Takes the host's weather. A change of conditions (any of them: the forecast, the rubber preset and timescale
+   * included) restarts from the host's state; otherwise the local state is eased toward it, so a guest's sky and water
+   * never jump between the 3 s lobby updates. Returns true when it restarted (the track should restart with it:
+   * `TrackEnvironment.applyWeatherSync`).
+   */
+  applySync(s) {
+    const c = sanitizeConditions(s.conditions);
+    const same = sameConditions(c, this.conditions);
+    if (!same) this.reset(c);
+    const k = same ? 0.5 : 1;
+    let dh = s.clockH - this.clockH;
+    dh -= 24 * Math.round(dh / 24);
+    this.clockH = ((this.clockH + dh * k) % 24 + 24) % 24;
+    this.weatherS += (s.weatherS - this.weatherS) * k;
+    this.cloudCover += (s.cloud - this.cloudCover) * k;
+    this.rainIntensity += (s.rain - this.rainIntensity) * k;
+    this.waterMm += (s.waterMm - this.waterMm) * k;
+    this.trackTempC += (s.trackTempC - this.trackTempC) * k;
+    if (s.lineWater && s.lineWater.length === WEATHER_SECTORS) {
+      for (let i = 0; i < WEATHER_SECTORS; i++) this.lineWater[i] += (s.lineWater[i] - this.lineWater[i]) * k;
+    }
+    return !same;
+  }
+};
+function equilibriumWaterMm(rain2) {
+  const rainIn = RAIN_RATE_MM_H * rain2 * rain2;
+  return rainIn > 0 ? Math.pow(rainIn / DRAIN_K, 1 / DRAIN_EXP) : 0;
+}
+function topographicalPuddleFactor(sMeters, lateralOffsetM, bankingDeg = 0, slopePercent = 0, halfWidthM = 7.5) {
+  const hw = Math.max(3.5, Number.isFinite(halfWidthM) ? halfWidthM : 7.5);
+  const latNorm = Math.max(-1.2, Math.min(1.2, lateralOffsetM / hw));
+  const bankStrength = Math.min(1, Math.abs(bankingDeg) / 6);
+  const bankSign = bankingDeg >= 0 ? 1 : -1;
+  const crossFall = 1 - 0.16 * bankStrength + 0.22 * bankStrength * Math.max(-0.8, Math.min(1, latNorm * bankSign));
+  const absSlope = Math.abs(slopePercent);
+  const gradeDrain = absSlope > 2.2 ? 1 - 0.18 * Math.min(1, (absSlope - 2.2) / 10) : 1 + 0.12 * (1 - absSlope / 2.2);
+  const edgeFrac = Math.max(0, (Math.abs(latNorm) - 0.68) / 0.32);
+  const gutterPool = 0.26 * edgeFrac * edgeFrac;
+  const basinWave = absSlope < 2.5 ? 0.18 * (1 - absSlope / 2.5) * Math.max(0, Math.sin(sMeters * 0.037 + 1.1) * Math.cos(lateralOffsetM * 0.55)) : 0;
+  return Math.min(1.55, Math.max(0.55, crossFall * gradeDrain + gutterPool + basinWave));
+}
+var isNum = (v) => typeof v === "number" && Number.isFinite(v);
+function sanitizeWeatherNode(v) {
+  if (!v || typeof v !== "object") return null;
+  const o = v;
+  const sky = SKY_COVER_IDS.includes(o.sky) ? o.sky : "clear";
+  const spec = SKY_COVER_SPECS[sky];
+  return {
+    sky,
+    rainChance: isNum(o.rainChance) ? Math.min(100, Math.max(0, Math.round(o.rainChance))) : spec.defaultRainChance,
+    temperatureC: isNum(o.temperatureC) ? Math.min(50, Math.max(-5, o.temperatureC)) : GOLDEN_AMBIENT_C,
+    humidityPct: isNum(o.humidityPct) ? Math.min(100, Math.max(0, Math.round(o.humidityPct))) : spec.defaultHumidityPct,
+    windSpeedKmh: isNum(o.windSpeedKmh) ? Math.min(100, Math.max(0, o.windSpeedKmh)) : 10,
+    windDirectionOctant: isNum(o.windDirectionOctant) ? (Math.round(o.windDirectionOctant) % 8 + 8) % 8 : 2
+  };
+}
+function sanitizeConditions(v) {
+  const d = DEFAULT_SESSION_CONDITIONS;
+  if (!v || typeof v !== "object") return { ...d };
+  const o = v;
+  const out = {
+    weather: WEATHER_PRESETS.includes(o.weather) ? o.weather : d.weather,
+    timeOfDay: TIME_OF_DAY_PRESETS.includes(o.timeOfDay) ? o.timeOfDay : d.timeOfDay,
+    timeScale: isNum(o.timeScale) ? Math.min(120, Math.max(0, o.timeScale)) : d.timeScale,
+    seed: isNum(o.seed) ? Math.round(Math.min(1e6, Math.max(0, o.seed))) : d.seed
+  };
+  if (Array.isArray(o.weatherNodes) && o.weatherNodes.length >= 2 && o.weatherNodes.length <= 8) {
+    const clean = o.weatherNodes.map(sanitizeWeatherNode).filter((n) => n !== null);
+    if (clean.length >= 2) out.weatherNodes = clean;
+  }
+  if (isNum(o.weatherDurationS)) {
+    out.weatherDurationS = Math.min(86400, Math.max(300, o.weatherDurationS));
+  }
+  if (SURFACE_GRIP_PRESETS.includes(o.surfacePreset)) {
+    out.surfacePreset = o.surfacePreset;
+  }
+  if (isNum(o.surfaceTimeScale) && SURFACE_TIME_SCALES.includes(o.surfaceTimeScale)) {
+    out.surfaceTimeScale = o.surfaceTimeScale;
+  }
+  return out;
+}
 var DRY_WEATHER_SAMPLE = {
   waterMm: 0,
   wetness: 0,
@@ -70998,7 +72907,7 @@ function kerbSides(t) {
   const leftSurface = fl || rl || t.onKerbLeft;
   const rightSurface = fr || rr || t.onKerbRight;
   if (!h) return [leftSurface ? 1 : 0, rightSurface ? 1 : 0];
-  const speedScale = smoothstep5(5, 25, t.speedKmh);
+  const speedScale = smoothstep6(5, 25, t.speedKmh);
   const leftFloor = leftSurface ? (fl && rl ? 0.8 : 0.65) * speedScale : 0;
   const rightFloor = rightSurface ? (fr && rr ? 0.8 : 0.65) * speedScale : 0;
   return [
@@ -71022,7 +72931,7 @@ var WEIGHT_TAU_S = 2;
 var MAX_MIX_DT_S = 0.25;
 var clamp014 = (v) => Math.min(1, Math.max(0, v));
 var magnitude01 = (v) => Number.isFinite(v) ? clamp014(v) : 0;
-var smoothstep5 = (edge0, edge1, x) => {
+var smoothstep6 = (edge0, edge1, x) => {
   const t = clamp014((x - edge0) / (edge1 - edge0));
   return t * t * (3 - 2 * t);
 };
@@ -71038,7 +72947,7 @@ function resetRumbleMixState(state) {
 }
 var finiteOr = (v, fallback) => typeof v === "number" && Number.isFinite(v) ? v : fallback;
 function surfaceRoughness(t, hold, decay, perWheel) {
-  const texSpeed = smoothstep5(10, 90, t.speedKmh);
+  const texSpeed = smoothstep6(10, 90, t.speedKmh);
   let sum = 0;
   for (let i = 0; i < 4; i++) {
     const vel = Math.abs(finiteOr(t.suspensionVelocityMs?.[i], 0));
@@ -71050,7 +72959,7 @@ function surfaceRoughness(t, hold, decay, perWheel) {
     }
     const surface = t.wheelSurfaces?.[i];
     const vibration = surface === "grass" || surface === "runoff" ? DEFAULT_SURFACE_TABLE[surface].vibration : 0;
-    const gate = smoothstep5(ROUGH_LOAD_GATE_LOW_N, ROUGH_LOAD_GATE_HIGH_N, finiteOr(t.wheelLoadsN?.[i], 0));
+    const gate = smoothstep6(ROUGH_LOAD_GATE_LOW_N, ROUGH_LOAD_GATE_HIGH_N, finiteOr(t.wheelLoadsN?.[i], 0));
     const wheel = gate * layerRumble(rough, OFFTRACK_TEXTURE_GAIN * vibration * texSpeed);
     if (perWheel) perWheel[i] = wheel;
     sum += wheel;
@@ -71139,9 +73048,9 @@ function hapticMagnitudes(t, timeS, mix, cues) {
   weak = layerRumble(weak, texture);
   const impact = impactPulse(t, horizontalG, crash, mix, decayDt);
   const minSlip = Math.min(...t.wheelSlipRatios);
-  const lockUp = t.speedKmh > 30 ? 0.8 * smoothstep5(0.12, 0.45, -minSlip) : 0;
+  const lockUp = t.speedKmh > 30 ? 0.8 * smoothstep6(0.12, 0.45, -minSlip) : 0;
   const rearSlip = Math.max(t.wheelSlipRatios[2], t.wheelSlipRatios[3]);
-  const wheelspin = 0.6 * smoothstep5(0.12, 0.5, rearSlip);
+  const wheelspin = 0.6 * smoothstep6(0.12, 0.5, rearSlip);
   const rearSlide = crash ? 0 : 0.45 * handlingCues(t, _cues).oversteer;
   const rolling = clamp014((t.speedKmh - 1) * 0.2);
   const rackLoad = 0.25 * rolling * Math.pow(clamp014(Math.abs(t.ffbTorqueNorm ?? 0)), 1.5);
@@ -71242,7 +73151,7 @@ function revRangeFor(carId) {
 
 // src/lib/sim/dualsense-feedback.ts
 var clamp015 = (v) => Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0;
-var smoothstep6 = (e0, e1, x) => {
+var smoothstep7 = (e0, e1, x) => {
   const t = clamp015((x - e0) / (e1 - e0));
   return t * t * (3 - 2 * t);
 };
@@ -71364,8 +73273,8 @@ function sideSuspensionBump(t, frontIdx, rearIdx) {
   const loads = t.wheelLoadsN;
   const wheelBump = (i) => {
     const load = loads ? loads[i] ?? 0 : 2e3;
-    const gate = smoothstep6(200, 1e3, load);
-    return gate * smoothstep6(0.14, 0.75, Math.abs(vel[i] ?? 0));
+    const gate = smoothstep7(200, 1e3, load);
+    return gate * smoothstep7(0.14, 0.75, Math.abs(vel[i] ?? 0));
   };
   return Math.max(wheelBump(frontIdx), wheelBump(rearIdx));
 }
@@ -71436,7 +73345,7 @@ var DualSenseFeedback = class {
     const tc = triggerCues(t, { triggerSlipAlwaysOn: input.triggerSlipAlwaysOn });
     let kerbEdgeL = 0;
     let kerbEdgeR = 0;
-    const edgeSpeed = smoothstep6(12, 80, t.speedKmh);
+    const edgeSpeed = smoothstep7(12, 80, t.speedKmh);
     for (let i = 0; i < 4; i++) {
       const now = wheelOnKerb(t, i);
       const prev = this.prevWheelKerb[i];
@@ -71492,8 +73401,8 @@ var DualSenseFeedback = class {
     if (input.hdHaptics && input.rumbleOn) {
       const c = this.cues;
       const slip = t.wheelSlipRatios;
-      const lockAt = (i) => t.speedKmh > 30 ? 0.8 * smoothstep6(0.12, 0.45, -(slip[i] ?? 0)) : 0;
-      const spinAt = (i) => 0.6 * smoothstep6(0.12, 0.5, slip[i] ?? 0);
+      const lockAt = (i) => t.speedKmh > 30 ? 0.8 * smoothstep7(0.12, 0.45, -(slip[i] ?? 0)) : 0;
+      const spinAt = (i) => 0.6 * smoothstep7(0.12, 0.5, slip[i] ?? 0);
       const rough = c.roughWheels;
       const speedMs = Math.max(0, t.speedKmh / 3.6);
       const engineOn = t.rpm > 500 ? 1 : 0;
@@ -71649,6 +73558,6965 @@ var NodeDualSense = class {
   }
 };
 
+// src/lib/sim/car-pose.ts
+var STEER_LOCK_RAD = 0.36;
+var RAD_S_TO_RPM = 60 / (2 * Math.PI);
+var steerAngleOf = (steerNorm) => steerNorm * STEER_LOCK_RAD;
+var wheelRpmOf = (spinVelRadS) => spinVelRadS * RAD_S_TO_RPM;
+
+// src/lib/sim/ai-drivers.ts
+var AI_DRIVERS = [
+  { code: "KIG", teamColorHex: "#ff8000", pace: 0.975, aggression: 0.2, consistencyBias: 0.05 },
+  { code: "MUS", teamColorHex: "#ee1a10", pace: 0.968, aggression: 0.5, consistencyBias: -0.05 },
+  { code: "NYA", teamColorHex: "#27f4d2", pace: 0.961, aggression: -0.3, consistencyBias: 0.08 },
+  { code: "RUB", teamColorHex: "#636af4", pace: 0.954, aggression: 0.3, consistencyBias: -0.03 },
+  { code: "HUY", teamColorHex: "#b6babd", pace: 0.947, aggression: -0.5, consistencyBias: 0 }
+];
+var AI_RESERVE_DRIVERS = [
+  { code: "GIS", teamColorHex: "#109e75", pace: 0.951, aggression: 0.6, consistencyBias: -0.06 },
+  { code: "KAR", teamColorHex: "#ff87bc", pace: 0.944, aggression: 0.1, consistencyBias: 0.04 },
+  { code: "NYU", teamColorHex: "#38a6ff", pace: 0.958, aggression: -0.1, consistencyBias: 0.02 },
+  { code: "BUT", teamColorHex: "#e2bc42", pace: 0.94, aggression: 0.4, consistencyBias: -0.02 },
+  { code: "RUH", teamColorHex: "#eef2f6", pace: 0.936, aggression: -0.4, consistencyBias: 0.06 },
+  { code: "KIB", teamColorHex: "#dc4468", pace: 0.947, aggression: 0.8, consistencyBias: -0.08 }
+];
+function aiDriversFor(n) {
+  return [...AI_DRIVERS, ...AI_RESERVE_DRIVERS].slice(0, Math.max(1, Math.min(n, AI_DRIVERS.length + AI_RESERVE_DRIVERS.length)));
+}
+var AI_SPARE_CODES = ["ZOL", "VEK", "ORA", "TIB", "MAV", "QEN"];
+function aiRaceCodes(aiCodes, playerCode) {
+  const taken = /* @__PURE__ */ new Set([...aiCodes, playerCode]);
+  const free = AI_SPARE_CODES.filter((c) => !taken.has(c));
+  return aiCodes.map((code) => code === playerCode ? free.shift() ?? code : code);
+}
+
+// src/lib/sim/room-remote-car.ts
+var _fwd2 = new Vector3();
+var _left = new Vector3();
+var RoomRemoteSim = class {
+  constructor(track2, vehicleId) {
+    this.track = track2;
+    this.vehicleId = vehicleId;
+    this.racingLineId = vehicleId && Object.hasOwn(GGV_TABLES, vehicleId) ? racingLineOfVehicle(vehicleId) : "f1";
+  }
+  track;
+  vehicleId;
+  telemetry = {
+    speedKmh: 0,
+    speedMs: 0,
+    throttle: 0,
+    brake: 0,
+    pitLane: false,
+    longitudinalG: 0,
+    rpm: 0,
+    gear: 1
+  };
+  worldPosition = new Vector3();
+  worldQuaternion = new Quaternion();
+  worldVelocity = new Vector3();
+  wheels = [];
+  sMeters = 0;
+  lateralOffsetM = 0;
+  vxMs = 0;
+  vyMs = 0;
+  yawRateRadS = 0;
+  steerAngleNorm = 0;
+  aiAutopilot = false;
+  tireCompound = "medium";
+  racingLineId;
+  placed = false;
+  /** Where the car is drawn now */
+  setPose(p) {
+    this.worldPosition.copy(p.position);
+    this.worldQuaternion.copy(p.quaternion);
+    this.worldVelocity.copy(p.linearVelocity);
+    const proj = this.track.projectWorldToTrack(p.position.x, p.position.z, this.placed ? this.sMeters : void 0);
+    this.placed = true;
+    this.sMeters = proj.s;
+    this.lateralOffsetM = proj.lateralOffset;
+    _fwd2.set(0, 0, 1).applyQuaternion(p.quaternion);
+    _left.set(1, 0, 0).applyQuaternion(p.quaternion);
+    this.vxMs = p.linearVelocity.dot(_fwd2);
+    this.vyMs = p.linearVelocity.dot(_left);
+    this.yawRateRadS = p.yawRateRadS;
+    const t = this.telemetry;
+    t.speedKmh = p.speedKmh;
+    t.speedMs = p.speedKmh / 3.6;
+    t.throttle = p.throttle;
+    t.brake = p.brake;
+    t.pitLane = p.pitLane;
+  }
+  /** The field never moves another player's car */
+  step() {
+  }
+  resetToStartGrid() {
+  }
+  teleportToDistance() {
+  }
+  teleportToTurn() {
+  }
+};
+var asFieldCar = (sim2) => sim2;
+
+// src/lib/sim/track-environment.ts
+var MIN_ROLLING_MS = 1;
+var AI_TYRE_CHANGE_S = 25;
+var AI_PACE_REF_MS = 40;
+var isRainTyre = (c) => c === "intermediate" || c === "wet";
+var TrackEnvironment = class {
+  constructor(track2, conditions = DEFAULT_SESSION_CONDITIONS) {
+    this.track = track2;
+    this.trackEvolution = new TrackEvolutionState(track2.totalLengthM);
+    this.weather = new WeatherState(track2.totalLengthM, conditions);
+    this.trackEvolution.baseTrackTempC = this.weather.trackTempC;
+    if (conditions.surfacePreset) this.trackEvolution.reset(conditions.surfacePreset);
+    if (conditions.surfaceTimeScale !== void 0) this.trackEvolution.timeScale = conditions.surfaceTimeScale;
+  }
+  track;
+  trackEvolution;
+  /** Sky, temperatures and the water on the road */
+  weather;
+  /** Every car's state before any is updated, simulated cars first (reused: no per-frame allocation) */
+  emitters = [];
+  /** Per simulated car: its weather and track-evolution samples (reused) and its AI's tyre call (`aiTyreCall`) */
+  weatherSamples = /* @__PURE__ */ new WeakMap();
+  evoSamples = /* @__PURE__ */ new WeakMap();
+  tyreCalls = /* @__PURE__ */ new WeakMap();
+  wheelS = [0, 0, 0, 0];
+  wheelLat = [0, 0, 0, 0];
+  wheelEvoTmp = { ...DEFAULT_TRACK_EVOLUTION_SAMPLE };
+  /** Race control's Low Grip Conditions, declared for the whole track from the racing line's water (`lowGripCall`) */
+  lowGripDeclared = false;
+  /** True until the first update of a session: the AI cars start on the right tyres */
+  freshSession = true;
+  /** Restarts of the weather so far (`weatherRestarts`) */
+  restarts = 0;
+  /** Simulation realism for every car on the track (the player's choice applies to the AI field too) */
+  realism = FULL_REALISM;
+  realismApplied = /* @__PURE__ */ new WeakMap();
+  sampleBuf = createTrackSampleBuffer();
+  /** A fresh session: back to the baseline rubber, no marbles, and the weather back to its start */
+  reset() {
+    this.weather.reset();
+    this.restartTrack();
+  }
+  /** The track's half of a session restart, after the weather's: the conditions' rubber, its timescale and temperature */
+  restartTrack() {
+    this.trackEvolution.reset(this.weather.conditions.surfacePreset ?? "natural");
+    this.trackEvolution.timeScale = this.weather.conditions.surfaceTimeScale ?? 1;
+    this.trackEvolution.baseTrackTempC = this.weather.trackTempC;
+    this.freshSession = true;
+    this.lowGripDeclared = false;
+    this.restarts++;
+  }
+  /**
+   * Counts the weather's restarts (a new session, new conditions, a host's other conditions): what follows the weather
+   * on its own clock (the water on the windscreen, the wipers) starts over when it changes
+   */
+  get weatherRestarts() {
+    return this.restarts;
+  }
+  /** Race control's Low Grip Conditions now (FIA 2026 F1 Section B1.5.11) */
+  get lowGrip() {
+    return this.lowGripDeclared;
+  }
+  /** Simulation realism (tyre wear, temperature grip, fuel, wet severity): reaches each car on its next update */
+  setSimRealism(flags) {
+    this.realism = flags;
+  }
+  get simRealism() {
+    return this.realism;
+  }
+  /** New weather / time of day for the session (restarts the weather) */
+  setConditions(conditions) {
+    this.weather.reset(conditions);
+    this.restartTrack();
+  }
+  /**
+   * The host's weather, on a multiplayer guest: eased toward it while the conditions match; when the host's differ
+   * (another preset, forecast, seed, rubber preset or timescale), the same full restart as `setConditions`, taken from
+   * the host's state
+   */
+  applyWeatherSync(snap) {
+    if (this.weather.applySync(snap)) this.restartTrack();
+  }
+  /**
+   * A race with a pit lane makes its AI cars' tyre calls itself and brings them in for the tyres the weather calls for
+   * (pit/ai-weather-tyres.ts, the stop: pit/ai-pit.ts): true for a car whose calls the field makes. Unset or false, the
+   * change is made here, at once, once the weather has called for it `AI_TYRE_CHANGE_S`
+   */
+  aiTyresByField = null;
+  /**
+   * An AI car's tyres (an instant change, standing in for a pit stop where there is no pit lane): on a dry track it keeps its own slick; rain tyres
+   * go on, or come off again, once the weather has called for them for `AI_TYRE_CHANGE_S`. A new session, or a car
+   * new to the track, starts on the right tyre at once.
+   */
+  aiTyreCall(sim2, calledFor, fresh, dt) {
+    const current = sim2.tireCompound;
+    const onRain = isRainTyre(current);
+    let call = this.tyreCalls.get(sim2);
+    if (!call) {
+      fresh = true;
+      call = { target: current, waitedS: 0, slick: onRain ? "medium" : current };
+      this.tyreCalls.set(sim2, call);
+    }
+    if (!onRain) call.slick = current;
+    if (!fresh && this.aiTyresByField?.(sim2)) {
+      call.target = current;
+      call.waitedS = 0;
+      return;
+    }
+    const target = isRainTyre(calledFor) ? calledFor : onRain ? call.slick : current;
+    if (target === current) {
+      call.target = target;
+      call.waitedS = 0;
+      return;
+    }
+    if (target !== call.target) {
+      call.target = target;
+      call.waitedS = 0;
+    }
+    call.waitedS += dt;
+    if (fresh || call.waitedS >= AI_TYRE_CHANGE_S) {
+      call.waitedS = 0;
+      sim2.tireCompound = target;
+    }
+  }
+  /** What the last update found under `sim` (its water, wetness and spray), or null before its first update */
+  weatherSampleFor(sim2) {
+    return this.weatherSamples.get(sim2) ?? null;
+  }
+  /**
+   * Pace multiplier for an AI car in the conditions (1 in the dry on slicks): its tyres' grip on the water of the
+   * racing line here relative to dry slicks, with a little extra margin as the road gets wet. Corner speed goes
+   * between √μ (mechanical grip) and faster than μ (downforce), so the grip ratio is taken to the power 0.65.
+   * `offLineM`: the water this far off the racing line counts too where it is deeper than under the car (the field's
+   * drive plans: a car never holds the swept line exactly)
+   */
+  weatherPaceScale(sim2, offLineM = 0) {
+    const w = this.weather;
+    if (!(w.waterMm > 0) && sim2.tireCompound !== "intermediate" && sim2.tireCompound !== "wet") return 1;
+    const sample = this.track.getSampleAtDistance(sim2.sMeters);
+    const lineM = aiLineOffsetM(sample);
+    const under = w.waterAt(sim2.sMeters, sim2.lateralOffsetM, lineM);
+    const water = offLineM > 0 ? Math.max(under, w.waterAt(sim2.sMeters, lineM + offLineM, lineM)) : under;
+    const traits = WET_TYRE_TRAITS[sim2.tireCompound];
+    const gripCorner = traits.dryGrip * wetGripFactor(traits, water, AI_PACE_REF_MS, this.realism.wetSeverity);
+    const gripFast = water > 1 ? traits.dryGrip * wetGripFactor(traits, water, 65, this.realism.wetSeverity) : gripCorner;
+    const grip = Math.min(gripCorner, 0.5 * (gripCorner + gripFast));
+    const wet = wetnessFromWater(water);
+    const standingMargin = water > 1.2 ? 0.05 * Math.min(1, (water - 1.2) / 1.4) : 0;
+    if (typeof sim2.aiPlanGrip === "function") return 1 - 0.03 * wet - standingMargin;
+    return Math.min(1, Math.pow(Math.max(0.1, grip), 0.65) * (1 - 0.03 * wet - standingMargin));
+  }
+  /**
+   * Deposits rubber for and samples the road under each simulated car, then hands each the wake of every other car:
+   * the other simulated cars plus `others` (cars driven elsewhere, e.g. remote players, as wake emitters only).
+   */
+  update(dt, cars, others = []) {
+    const L = this.track.totalLengthM;
+    const emitters = this.emitters;
+    const n = cars.length + others.length;
+    while (emitters.length < n) emitters.push({ sMeters: 0, lateralOffsetM: 0, speedMs: 0 });
+    emitters.length = n;
+    for (let i = 0; i < cars.length; i++) {
+      emitters[i].sMeters = cars[i].sMeters;
+      emitters[i].lateralOffsetM = cars[i].lateralOffsetM;
+      emitters[i].speedMs = cars[i].vxMs;
+    }
+    for (let i = 0; i < others.length; i++) {
+      const e = emitters[cars.length + i];
+      e.sMeters = others[i].sMeters;
+      e.lateralOffsetM = others[i].lateralOffsetM;
+      e.speedMs = others[i].speedMs;
+    }
+    const weather = this.weather;
+    weather.step(dt);
+    this.trackEvolution.baseTrackTempC = weather.trackTempC;
+    this.trackEvolution.weatherWash(weather.rainIntensity, dt);
+    const fresh = this.freshSession;
+    this.freshSession = false;
+    const calledFor = recommendedCompound(weather.lineWaterMm);
+    this.lowGripDeclared = lowGripCall(weather.lineWaterMm, this.lowGripDeclared);
+    for (const o of others) {
+      if (o.speedMs <= MIN_ROLLING_MS) continue;
+      const lineLatM = aiLineOffsetM(this.track.getSampleAtDistance(o.sMeters));
+      weather.depositCarPass(o.sMeters, o.lateralOffsetM - lineLatM, o.speedMs, dt);
+    }
+    for (let i = 0; i < cars.length; i++) {
+      const sim2 = cars[i];
+      const sample = this.track.getSampleAtDistanceInto ? this.track.getSampleAtDistanceInto(sim2.sMeters, this.sampleBuf) : this.track.getSampleAtDistance(sim2.sMeters);
+      const racingLineLatM = aiLineOffsetM(sample, sim2.racingLineId);
+      if (Math.abs(sim2.vxMs) > MIN_ROLLING_MS) {
+        weather.depositCarPass(sim2.sMeters, sim2.lateralOffsetM - racingLineLatM, Math.abs(sim2.vxMs), dt);
+      }
+      let ws = this.weatherSamples.get(sim2);
+      if (!ws) {
+        ws = { waterMm: 0, lineWaterMm: 0, wheelWaterMm: [0, 0, 0, 0], wetness: 0, ambientC: weather.ambientC, rain: 0, sprayIntensity: 0 };
+        this.weatherSamples.set(sim2, ws);
+      }
+      ws.waterMm = weather.waterAt(sim2.sMeters, sim2.lateralOffsetM, racingLineLatM);
+      ws.lineWaterMm = weather.lineWaterMm;
+      ws.wetness = wetnessFromWater(ws.waterMm);
+      ws.ambientC = weather.ambientC;
+      ws.rain = weather.rainIntensity;
+      ws.humidityPct = weather.humidityPct;
+      ws.windVxMs = weather.windVxMs;
+      ws.windVzMs = weather.windVzMs;
+      ws.lowGrip = this.lowGripDeclared;
+      const fallbackHalfTrackM = sim2.contactBox ? sim2.contactBox.halfWidthM * 0.85 : 0.78;
+      projectWheelsToTrackSLat(
+        sim2.sMeters,
+        sim2.lateralOffsetM,
+        L,
+        sim2.worldPosition,
+        sample.tangent,
+        sample.binormal,
+        sim2.wheels,
+        sim2.wheelbaseM,
+        fallbackHalfTrackM,
+        this.wheelS,
+        this.wheelLat
+      );
+      const bankDeg = (sample.bankingRad ?? 0) * (180 / Math.PI);
+      const slopePct = (sample.slopeSin ?? 0) * 100;
+      const halfWidthM = (sample.width ?? 15) * 0.5;
+      ws.wheelWaterMm ??= [0, 0, 0, 0];
+      for (let w = 0; w < 4; w++) {
+        ws.wheelWaterMm[w] = weather.waterAtTopography(
+          this.wheelS[w],
+          this.wheelLat[w],
+          racingLineLatM,
+          bankDeg,
+          slopePct,
+          halfWidthM
+        );
+      }
+      const wake = evaluateAeroWakeDeficit(
+        sim2.sMeters,
+        sim2.lateralOffsetM,
+        sim2.vxMs,
+        emitters,
+        L,
+        sample.curvature,
+        i,
+        ws.wetness
+      );
+      ws.sprayIntensity = wake.sprayIntensity ?? 0;
+      sim2.setWeatherSample?.(ws);
+      if (this.realismApplied.get(sim2) !== this.realism) {
+        sim2.setSimRealism?.(this.realism);
+        this.realismApplied.set(sim2, this.realism);
+      }
+      if (sim2.aiAutoTyres && sim2.aiAutopilot) this.aiTyreCall(sim2, calledFor, fresh, dt);
+      const absVx = Math.abs(sim2.vxMs);
+      if (absVx > MIN_ROLLING_MS) {
+        for (let w = 0; w < 4; w++) {
+          const wh = sim2.wheels[w];
+          const wSlipPowerW = wh ? wh.fzN * wh.combinedSlipNorm * absVx * 0.12 : 0;
+          this.trackEvolution.depositWheelPass(this.wheelS[w], this.wheelLat[w], racingLineLatM, wSlipPowerW, dt);
+        }
+      }
+      let evo = this.evoSamples.get(sim2);
+      if (!evo) {
+        evo = {
+          ...DEFAULT_TRACK_EVOLUTION_SAMPLE,
+          wheelGripMultiplier: [1, 1, 1, 1],
+          wheelMarbleLevel: [0, 0, 0, 0]
+        };
+        this.evoSamples.set(sim2, evo);
+      }
+      this.trackEvolution.sampleInto(
+        sim2.sMeters,
+        sim2.lateralOffsetM,
+        racingLineLatM,
+        ws.wetness,
+        this.realism.wetSeverity,
+        evo
+      );
+      const wGrip = evo.wheelGripMultiplier ??= [1, 1, 1, 1];
+      const wMarbles = evo.wheelMarbleLevel ??= [0, 0, 0, 0];
+      for (let w = 0; w < 4; w++) {
+        const wWet = ws.wheelWaterMm[w] > 0 ? wetnessFromWater(ws.wheelWaterMm[w]) : ws.wetness;
+        this.trackEvolution.sampleInto(
+          this.wheelS[w],
+          this.wheelLat[w],
+          racingLineLatM,
+          wWet,
+          this.realism.wetSeverity,
+          this.wheelEvoTmp
+        );
+        wGrip[w] = this.wheelEvoTmp.gripMultiplier;
+        wMarbles[w] = this.wheelEvoTmp.marbleLevel;
+      }
+      sim2.setTrackEvolutionSample?.(evo);
+      sim2.setAeroWakeState?.(wake);
+    }
+  }
+};
+
+// src/lib/sim/race-rules.ts
+var isWetCompound = (c) => c === "intermediate" || c === "wet";
+function twoDryCompoundRuleSatisfied(used) {
+  const dry = /* @__PURE__ */ new Set();
+  for (const c of used) {
+    if (isWetCompound(c)) return true;
+    dry.add(c);
+  }
+  return dry.size >= 2;
+}
+function requiresTwoDryCompounds(twoDryCompounds, pitStopsRequired) {
+  return twoDryCompounds && pitStopsRequired >= 1;
+}
+
+// src/lib/sim/pit/pit-stop.ts
+function tyreChangeS(rng = Math.random) {
+  const r = rng();
+  const s = r < 0.75 ? 2.2 + rng() * 0.8 : r < 0.95 ? 3 + rng() * 1 : 4 + rng() * 1.2;
+  return Math.round(s * 10) / 10;
+}
+function repairS(damage, punctures) {
+  if (damage < 0.03 && punctures === 0) return 0;
+  return Math.round(Math.min(14, 1.5 + damage * 9 + punctures * 1.5) * 10) / 10;
+}
+var BASE_COMPOUNDS = TIRE_COMPOUNDS.filter((c) => c !== "supersoft");
+
+// src/lib/sim/pit/ai-pit.ts
+var AI_PIT_TAKEOVER_BEFORE_M = 35;
+var AI_PIT_MOVE_OVER_M = 400;
+var BLEND_IN_M = 45;
+var INTO_BOX_M = 22;
+var OUT_OF_BOX_M = 20;
+var INTO_BOX_PER_OFFSET_M = 2.4;
+var BOX_DECEL = 4.5;
+var PULL_AWAY = 4;
+var EXIT_ACCEL = 7;
+var ENTRY_DECEL_MIN = 2;
+var ENTRY_DECEL_MAX = 16;
+var RELEASE_PAST_M = 25;
+var EXIT_SPEED_MS = 33;
+var MAX_HOLD_S = 8;
+var WEAR_STOP = 1;
+var WEAR_STOP_LAPS_LEFT = 3;
+var DAMAGE_STOP = 0.35;
+var DAMAGE_STOP_LAPS_LEFT = 2;
+var smooth = (t) => {
+  const u = t < 0 ? 0 : t > 1 ? 1 : t;
+  return u * u * (3 - 2 * u);
+};
+function intoBoxRunM(box25) {
+  return Math.max(INTO_BOX_M, Math.abs(box25.offsetM) * INTO_BOX_PER_OFFSET_M);
+}
+function intoBoxOffsetM(box25, laneM) {
+  const into = intoBoxRunM(box25);
+  return laneM >= box25.laneM - into ? box25.offsetM * smooth((laneM - (box25.laneM - into)) / into) : 0;
+}
+var AiPitRun = class {
+  constructor(lane, box25, start, order, rng) {
+    this.lane = lane;
+    this.box = box25;
+    this.rng = rng;
+    this.order = order;
+    const near = lane.nearestLaneM(start.x, start.z, lane.leaveM + 60);
+    this.startLaneM = near.laneM;
+    this.startOffsetM = near.offsetM;
+    this.laneM = near.laneM;
+    this.speedMs = Math.max(0, start.speedMs);
+    this.limitMs = lane.limitKmh / 3.6 * 0.97;
+    const room = Math.max(8, lane.limitStartM - this.startLaneM - 5);
+    this.entryDecel = Math.min(
+      ENTRY_DECEL_MAX,
+      Math.max(ENTRY_DECEL_MIN, (this.speedMs * this.speedMs - this.limitMs * this.limitMs) / (2 * room))
+    );
+    this.releaseM = Math.min(lane.lengthM - 1, lane.rejoinM + RELEASE_PAST_M);
+  }
+  lane;
+  box;
+  rng;
+  phase = "in";
+  laneM;
+  speedMs;
+  serviceLeftS = 0;
+  serviceTotalS = 0;
+  holdS = 0;
+  order;
+  startLaneM;
+  startOffsetM;
+  entryDecel;
+  limitMs;
+  releaseM;
+  pt = { x: 0, y: 0, z: 0, tx: 0, tz: 1 };
+  pt2 = { x: 0, y: 0, z: 0, tx: 0, tz: 1 };
+  /** Sideways offset from the lane's centreline at `m` (m, + right) */
+  offsetAt(m) {
+    let o = this.startOffsetM * (1 - smooth((m - this.startLaneM) / BLEND_IN_M));
+    const b = this.box;
+    if (b) {
+      const out = Math.max(OUT_OF_BOX_M, Math.abs(b.offsetM) * 2.2);
+      if (this.phase === "out") {
+        if (m >= b.laneM - 1) o += b.offsetM * (1 - smooth((m - b.laneM) / out));
+      } else o += intoBoxOffsetM(b, m);
+    }
+    return o;
+  }
+  /** The pose at `m` along the lane: its point, offset sideways, facing the way the path goes */
+  poseAt(m) {
+    const off = this.offsetAt(m);
+    const p = this.lane.pointAt(m, this.pt);
+    const x = p.x - p.tz * off;
+    const z = p.z + p.tx * off;
+    const ahead = Math.min(this.lane.lengthM, m + 1.5);
+    const back = ahead - 1.5;
+    const q = this.lane.pointAt(ahead, this.pt2);
+    const offA = this.offsetAt(ahead);
+    const xa = q.x - q.tz * offA;
+    const za = q.z + q.tx * offA;
+    const pb = this.lane.pointAt(back, this.pt);
+    const offB = this.offsetAt(back);
+    const xb = pb.x - pb.tz * offB;
+    const zb = pb.z + pb.tx * offB;
+    return { x, z, yawRad: Math.atan2(xa - xb, za - zb), speedMs: this.speedMs, laneM: m, offsetM: off };
+  }
+  /**
+   * One step down the lane. `exitClear`: no traffic close behind at the rejoin point (else the car waits at the end of
+   * the zone). Returns the pose, `service` the frame the crew finishes (fit the tyres, repair), or `release` once the car
+   * is back on the road
+   */
+  step(dt, exitClear) {
+    const lane = this.lane;
+    let serviced = false;
+    if (this.phase === "service") {
+      this.serviceLeftS = Math.max(0, this.serviceLeftS - dt);
+      if (this.serviceLeftS <= 0) {
+        this.phase = "out";
+        serviced = true;
+      }
+      return { pose: this.poseAt(this.laneM), serviced, release: false };
+    }
+    let v = this.speedMs;
+    const m = this.laneM;
+    if (this.phase === "in") {
+      if (m < lane.limitStartM) v = Math.max(this.limitMs, v - this.entryDecel * dt);
+      else v = Math.min(v, this.limitMs);
+      const stopAt = this.box ? this.box.laneM : (lane.limitStartM + lane.limitEndM) / 2;
+      const toStop = stopAt - m;
+      v = Math.min(v, Math.sqrt(2 * BOX_DECEL * Math.max(0, toStop)));
+      if (toStop <= 0.3 && v < 0.6) {
+        this.laneM = stopAt;
+        this.speedMs = 0;
+        this.phase = "service";
+        this.serviceTotalS = this.serviceLeftS = Math.max(tyreChangeS(this.rng), this.order.repairS);
+        return { pose: this.poseAt(this.laneM), serviced, release: false };
+      }
+    } else {
+      const zoneEnd = lane.limitEndM;
+      if (m < zoneEnd - 5) v = Math.min(this.limitMs, v + PULL_AWAY * dt);
+      else if (!exitClear && this.holdS < MAX_HOLD_S && m < zoneEnd) {
+        this.holdS += dt;
+        v = Math.max(0, Math.min(v, Math.sqrt(2 * BOX_DECEL * Math.max(0, zoneEnd - m))));
+      } else v = Math.min(EXIT_SPEED_MS, v + EXIT_ACCEL * dt);
+    }
+    this.speedMs = v;
+    this.laneM = Math.min(lane.lengthM, m + v * dt);
+    const release = this.phase === "out" && this.laneM >= this.releaseM;
+    return { pose: this.poseAt(this.laneM), serviced, release };
+  }
+};
+function lanePassesLine(lane) {
+  return lane.rejoinTrackS < lane.leaveTrackS;
+}
+function plannedStopLaps(raceLaps, required, rng) {
+  if (required <= 0 || raceLaps < 3) return [];
+  const out = [];
+  const stint = raceLaps / (required + 1);
+  for (let i = 1; i <= required; i++) {
+    const jitter = Math.round((rng() - 0.5) * 0.5 * stint);
+    let lap = Math.round(i * stint) + jitter;
+    lap = Math.max(2, Math.min(raceLaps - 1, lap));
+    while (out.includes(lap) && lap < raceLaps - 1) lap++;
+    out.push(lap);
+  }
+  return out.sort((a, b) => a - b);
+}
+function ownStopWanted(wear, damage, lapsLeft, damageOn) {
+  if (damageOn && damage >= DAMAGE_STOP && lapsLeft >= DAMAGE_STOP_LAPS_LEFT) return "damage";
+  if (wear >= WEAR_STOP && lapsLeft >= WEAR_STOP_LAPS_LEFT) return "tyres";
+  return null;
+}
+function pitBoxIndex(lane, slot, cars) {
+  const n = lane.boxes.length;
+  if (n === 0) return 0;
+  const count = Math.max(1, cars);
+  const spots = [];
+  for (let j = 0; j < count; j++) spots.push(count > 1 ? Math.round(j * (n - 1) / (count - 1)) : Math.floor(n / 2));
+  const mid = Math.floor(count / 2);
+  const mine = spots[mid];
+  if (slot === 0) return mine;
+  const rest = spots.filter((v, j) => j !== mid && v !== mine);
+  if (!rest.length) return n > 1 ? (mine + 1) % n : 0;
+  return rest[(slot - 1) % rest.length];
+}
+
+// src/lib/sim/ai-tuning.ts
+var AI_TUNING_DEFAULTS = {
+  pace: 1,
+  brakeMargin: 0,
+  apexSpeedScale: 1,
+  intMarginM: 0,
+  extMarginM: 0,
+  steerGain: 1,
+  overtakeCaution: 0.3,
+  defend: 0.4,
+  bumpCaution: 0,
+  consistency: 0.85
+};
+var AI_PARAM_RANGES = {
+  pace: [0.8, 1.05],
+  brakeMargin: [0, 0.4],
+  apexSpeedScale: [0.85, 1.05],
+  intMarginM: [0, 4],
+  extMarginM: [0, 4],
+  steerGain: [0.6, 1.5],
+  overtakeCaution: [0, 1],
+  defend: [0, 1],
+  bumpCaution: [0, 1],
+  consistency: [0, 1]
+};
+var PARAM_KEYS = Object.keys(AI_PARAM_RANGES);
+var SECTION_KEYS = [
+  "brakeMargin",
+  "apexSpeedScale",
+  "intMarginM",
+  "extMarginM",
+  "steerGain",
+  "overtakeCaution",
+  "bumpCaution"
+];
+var clamp9 = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+var isNum2 = (v) => typeof v === "number" && Number.isFinite(v);
+function sanitizeParams(raw, keys = PARAM_KEYS) {
+  const out = {};
+  if (!raw || typeof raw !== "object") return out;
+  const r = raw;
+  for (const k of keys) {
+    const v = r[k];
+    if (isNum2(v)) out[k] = clamp9(v, AI_PARAM_RANGES[k][0], AI_PARAM_RANGES[k][1]);
+  }
+  return out;
+}
+function sanitizeSections(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const s of raw.slice(0, 64)) {
+    if (!s || typeof s !== "object") continue;
+    const r = s;
+    const turns = Array.isArray(r.turns) ? r.turns.filter(isNum2).map(Math.round) : void 0;
+    const hasRange = isNum2(r.fromM) && isNum2(r.toM);
+    if (!hasRange && !(turns && turns.length)) continue;
+    out.push({
+      label: typeof r.label === "string" ? r.label.slice(0, 64) : void 0,
+      fromM: hasRange ? r.fromM : void 0,
+      toM: hasRange ? r.toM : void 0,
+      turns: hasRange ? void 0 : turns,
+      leadInM: isNum2(r.leadInM) ? clamp9(r.leadInM, 0, 400) : void 0,
+      params: sanitizeParams(r.params, SECTION_KEYS)
+    });
+  }
+  return out;
+}
+function sanitizeTuningFile(raw) {
+  if (!raw || typeof raw !== "object") return {};
+  const r = raw;
+  const vehicles = {};
+  if (r.vehicles && typeof r.vehicles === "object") {
+    for (const [id, v] of Object.entries(r.vehicles).slice(0, 16)) vehicles[id] = sanitizeParams(v);
+  }
+  return {
+    description: typeof r.description === "string" ? r.description : void 0,
+    params: sanitizeParams(r.params),
+    vehicles,
+    sections: sanitizeSections(r.sections)
+  };
+}
+function resolveAiTuning(key, library) {
+  const params = { ...AI_TUNING_DEFAULTS };
+  const sources = ["defaults"];
+  const layer = (name, p) => {
+    if (!p || !Object.keys(p).length) return;
+    Object.assign(params, p);
+    sources.push(name);
+  };
+  const cls = library[key.classId];
+  layer(key.classId, cls?.params);
+  if (key.vehicleId) layer(`${key.classId}:${key.vehicleId}`, cls?.vehicles?.[key.vehicleId]);
+  const sections = [...cls?.sections ?? []];
+  if (key.trackId) {
+    const trk = library[`${key.classId}.${key.trackId}`];
+    layer(`${key.classId}.${key.trackId}`, trk?.params);
+    if (key.vehicleId) layer(`${key.classId}.${key.trackId}:${key.vehicleId}`, trk?.vehicles?.[key.vehicleId]);
+    if (trk?.sections?.length) {
+      sections.push(...trk.sections);
+      sources.push(`${key.classId}.${key.trackId}#sections(${trk.sections.length})`);
+    }
+  }
+  return { params, sections, sources };
+}
+var AI_SKILL_DEFAULT = 95;
+var SKILL_ANCHORS = [
+  [0, { paceMult: 0.94, brakeMarginAdd: 0.14, apexMult: 0.965, lapPaceSigma: 0.05, cornerBrakeSigma: 0.5, mistakesPerLap: 0.3, cautionAdd: 0.35, defendMult: 0.3, spread: 1, gripReach: 0 }],
+  [35, { paceMult: 0.97, brakeMarginAdd: 0.06, apexMult: 0.985, lapPaceSigma: 0.03, cornerBrakeSigma: 0.3, mistakesPerLap: 0.1, cautionAdd: 0.15, defendMult: 0.7, spread: 1, gripReach: 0 }],
+  [70, { paceMult: 1, brakeMarginAdd: 0, apexMult: 1, lapPaceSigma: 0.012, cornerBrakeSigma: 0.1, mistakesPerLap: 0, cautionAdd: 0, defendMult: 1, spread: 1, gripReach: 0 }],
+  [100, { paceMult: 1.022, brakeMarginAdd: 0, apexMult: 1.02, lapPaceSigma: 25e-4, cornerBrakeSigma: 0.015, mistakesPerLap: 0, cautionAdd: -0.15, defendMult: 1.4, spread: 0.65, gripReach: 1 }]
+];
+function aiSkillModifiers(skill) {
+  const s = clamp9(isNum2(skill) ? skill : AI_SKILL_DEFAULT, 0, 100);
+  let i = 0;
+  while (i < SKILL_ANCHORS.length - 2 && s > SKILL_ANCHORS[i + 1][0]) i++;
+  const [s0, a] = SKILL_ANCHORS[i];
+  const [s1, b] = SKILL_ANCHORS[i + 1];
+  const u = clamp9((s - s0) / (s1 - s0), 0, 1);
+  const out = {};
+  for (const k of Object.keys(a)) out[k] = a[k] + (b[k] - a[k]) * u;
+  return out;
+}
+function seededRng(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = a + 1831565813 >>> 0;
+    let t = a;
+    t = Math.imul(t ^ t >>> 15, t | 1);
+    t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function gaussian(rng) {
+  const u = Math.max(1e-12, rng());
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * rng());
+}
+function hashString(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+var wrapS = (s, L) => (s % L + L) % L;
+function inSection(s, fromM, toM, L) {
+  const x = wrapS(s, L);
+  const a = wrapS(fromM, L);
+  const b = wrapS(toM, L);
+  return a <= b ? x >= a && x < b : x >= a || x < b;
+}
+function turnRanges(track2) {
+  const out = /* @__PURE__ */ new Map();
+  const n = track2.samples.length;
+  const L = track2.totalLengthM;
+  const ds = L / n;
+  for (let i = 0; i < n; i++) {
+    const t = track2.samples[i].turnNumber;
+    if (!t) continue;
+    const s = i * ds;
+    const r = out.get(t);
+    if (!r) out.set(t, { fromM: s, toM: s + ds });
+    else r.toM = s + ds;
+  }
+  return out;
+}
+function resolveSectionRanges(track2, sections) {
+  const ranges = turnRanges(track2);
+  const out = [];
+  for (const sec of sections) {
+    if (isNum2(sec.fromM) && isNum2(sec.toM)) {
+      out.push({ ...sec, fromM: sec.fromM, toM: sec.toM });
+      continue;
+    }
+    const rs = (sec.turns ?? []).map((t) => ranges.get(t)).filter((r) => Boolean(r));
+    if (!rs.length) continue;
+    const fromM = Math.min(...rs.map((r) => r.fromM)) - (sec.leadInM ?? 120);
+    const toM = Math.max(...rs.map((r) => r.toM));
+    out.push({ ...sec, fromM: wrapS(fromM, track2.totalLengthM), toM });
+  }
+  return out;
+}
+function cornerSections(track2) {
+  const L = track2.totalLengthM;
+  const ranges = [...turnRanges(track2).entries()].sort((a, b) => a[1].fromM - b[1].fromM);
+  if (ranges.length < 2) {
+    const n = Math.max(1, Math.round(L / 400));
+    return Array.from({ length: n }, (_, i) => ({ fromM: i * L / n, toM: (i + 1) * L / n, label: `S${i + 1}` }));
+  }
+  const merged = [];
+  for (const [t, r] of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && r.fromM - last.toM < 40) {
+      last.toM = r.toM;
+      last.label += `-${t}`;
+    } else merged.push({ fromM: r.fromM, toM: r.toM, label: `T${t}` });
+  }
+  return merged.map((m, i) => ({
+    fromM: i === 0 ? merged[merged.length - 1].toM - L : merged[i - 1].toM,
+    toM: m.toM,
+    label: m.label
+  })).map((m) => ({ ...m, fromM: wrapS(m.fromM, L) }));
+}
+var AI_TUNING_STEP_M = 5;
+var AiTrackTuning = class {
+  constructor(track2, resolved) {
+    this.resolved = resolved;
+    this.L = track2.totalLengthM;
+    this.n = Math.max(8, Math.ceil(this.L / AI_TUNING_STEP_M));
+    this.sections = resolveSectionRanges(track2, resolved.sections);
+    const values = {};
+    for (const k of SECTION_KEYS) values[k] = new Float32Array(this.n).fill(resolved.params[k]);
+    for (const sec of this.sections) {
+      for (let i = 0; i < this.n; i++) {
+        if (!inSection(i * this.L / this.n, sec.fromM, sec.toM, this.L)) continue;
+        for (const k of SECTION_KEYS) {
+          const v = sec.params[k];
+          if (v !== void 0) values[k][i] = v;
+        }
+      }
+    }
+    this.values = values;
+  }
+  resolved;
+  n;
+  L;
+  values;
+  sections;
+  get params() {
+    return this.resolved.params;
+  }
+  at(key, s) {
+    const arr = this.values[key];
+    return arr[Math.floor(wrapS(s, this.L) / this.L * this.n) % this.n];
+  }
+};
+var G8 = 9.81;
+function decelEnvelope(base5, L) {
+  const n = base5.length;
+  const ds = L / n;
+  const env = new Float32Array(130);
+  for (let i = 0; i < n; i++) {
+    const v0 = base5[i];
+    const v1 = base5[(i + 1) % n];
+    if (v1 >= v0) continue;
+    const a = (v0 * v0 - v1 * v1) / (2 * ds);
+    const b = Math.min(env.length - 1, Math.max(0, Math.floor(v1)));
+    if (a > env[b]) env[b] = a;
+  }
+  let run = 8;
+  for (let b = 0; b < env.length; b++) {
+    run = Math.max(run, env[b]);
+    env[b] = run;
+  }
+  return env;
+}
+function buildTargetSpeedProfile(base5, track2, tuneAt, env = decelEnvelope(base5, track2.totalLengthM)) {
+  const n = base5.length;
+  const L = track2.totalLengthM;
+  const ds = L / n;
+  const v = new Float64Array(n);
+  const margin = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const s = i * ds;
+    const t = tuneAt(s, i);
+    const b = base5[i];
+    const smp = track2.getSampleAtDistance(s);
+    const braking = base5[(i + 1) % n] <= b + 0.05 || Math.abs(smp.curvature) > 4e-3;
+    let x = braking ? b * t.apexScale : b;
+    if (t.bumpCaution > 0 && smp.verticalCurvature < 0) {
+      x *= 1 - 0.08 * t.bumpCaution * clamp9(-smp.verticalCurvature * b * b / (2 * G8), 0, 1);
+    }
+    v[i] = Math.max(6, x);
+    margin[i] = clamp9(t.brakeMargin, 0, 0.9);
+  }
+  for (let pass = 0; pass < 2 * n; pass++) {
+    const i = n - 1 - pass % n;
+    const j = (i + 1) % n;
+    const vj = v[j];
+    const m = Math.max(0, margin[i]);
+    const a = (1 - m) * env[Math.min(env.length - 1, Math.max(0, Math.floor(vj)))];
+    const lim = Math.sqrt(vj * vj + 2 * a * ds);
+    if (lim < v[i]) v[i] = lim;
+  }
+  return v;
+}
+
+// src/lib/sim/pit/ai-weather-tyres.ts
+var INTER_ON_MM = LOW_GRIP_DECLARED_MM;
+var INTER_OFF_MM = 0.13;
+var WET_ON_MM = FULL_WETS_MM;
+var WET_OFF_MM = 0.8;
+var NERVE_SPREAD = 0.12;
+var CALL_CONFIRM_S = 6;
+var POSITION_STAGGER_S = 3;
+var CALL_JITTER_S = 2;
+var ENTRY_GAP_S = 3;
+var ENTRY_MIN_S = 0.6;
+var WAITED_AFTER_S = 10;
+var MIN_STINT_LAPS = 2;
+var MIN_STINT_S = 150;
+var MIN_LAPS_LEFT = 2;
+var tyreKind = (c) => c === "intermediate" || c === "wet" ? c : "slick";
+var clamp10 = (v, lo, hi) => v < lo ? lo : v > hi ? hi : v;
+function weatherTyreThresholds(nerve = 0) {
+  const k = 1 + NERVE_SPREAD * clamp10(Number.isFinite(nerve) ? nerve : 0, -1, 1);
+  return { interOnMm: INTER_ON_MM * k, interOffMm: INTER_OFF_MM * k, wetOnMm: WET_ON_MM * k, wetOffMm: WET_OFF_MM * k };
+}
+function weatherTyreKind(lineWaterMm, from, th = weatherTyreThresholds()) {
+  const w = lineWaterMm > 0 ? lineWaterMm : 0;
+  if (from === "slick") return w > th.wetOnMm ? "wet" : w > th.interOnMm ? "intermediate" : "slick";
+  if (from === "intermediate") return w > th.wetOnMm ? "wet" : w < th.interOffMm ? "slick" : "intermediate";
+  return w < th.interOffMm ? "slick" : w < th.wetOffMm ? "intermediate" : "wet";
+}
+function weatherCallDelayS(rank, jitter01) {
+  return CALL_CONFIRM_S + Math.max(0, rank) * POSITION_STAGGER_S + clamp10(jitter01, 0, 1) * CALL_JITTER_S;
+}
+function stintLongEnough(sinceStopS, lapsSinceStop) {
+  return lapsSinceStop >= MIN_STINT_LAPS || sinceStopS >= MIN_STINT_S;
+}
+function pitEntryOpen(nowS, lastEntryS, waited = false, lastChance = false) {
+  return lastChance || !(nowS - lastEntryS < (waited ? ENTRY_MIN_S : ENTRY_GAP_S));
+}
+var compoundOf = (kind, slick4) => kind === "slick" ? slick4 : kind;
+var AiWeatherTyres = class {
+  cars = /* @__PURE__ */ new Map();
+  seed = 0;
+  /** Race time the last car turned into the pit lane (s), and when each car turned away since was first turned away */
+  lastEntryS = -Infinity;
+  waited = /* @__PURE__ */ new Map();
+  /** A new race: every driver's spread drawn afresh from the race's seed */
+  reset(seed) {
+    this.seed = seed >>> 0;
+    this.cars.clear();
+    this.lastEntryS = -Infinity;
+    this.waited.clear();
+  }
+  state(id, fitted) {
+    let s = this.cars.get(id);
+    if (!s) {
+      const rng = seededRng((this.seed ^ hashString(id) ^ 795581715) >>> 0);
+      const nerve = rng() * 2 - 1;
+      s = {
+        nerve,
+        jitter: rng(),
+        th: weatherTyreThresholds(nerve),
+        kind: null,
+        sinceS: 0,
+        slick: tyreKind(fitted) === "slick" ? fitted : "medium",
+        stopS: -Infinity,
+        stopLaps: -Infinity
+      };
+      this.cars.set(id, s);
+    }
+    return s;
+  }
+  /** A driver's nerve (-1 cautious … 1 bold) */
+  nerveOf(id) {
+    return this.state(id, "medium").nerve;
+  }
+  /** The call for one car now, `lineWaterMm` the racing line's water */
+  update(nowS, lineWaterMm, car) {
+    const s = this.state(car.id, car.compound);
+    const fitted = tyreKind(car.compound);
+    if (fitted === "slick") s.slick = car.compound;
+    if (s.kind === null) {
+      s.kind = fitted;
+      s.sinceS = nowS;
+    }
+    const next = weatherTyreKind(lineWaterMm, s.kind, s.th);
+    if (next !== s.kind) {
+      s.kind = next;
+      s.sinceS = nowS;
+    }
+    const change = s.kind !== fitted;
+    const due = change && car.racing && car.lapsLeft >= MIN_LAPS_LEFT && nowS - s.sinceS >= weatherCallDelayS(car.rank, s.jitter) && stintLongEnough(nowS - s.stopS, car.lapsDone - s.stopLaps);
+    return { compound: compoundOf(s.kind, s.slick), change, due };
+  }
+  /**
+   * The tyres a car fits at any stop: the kind it has settled on for the conditions; null while it has none (it has
+   * not been seen yet, or the conditions ask for the kind it has on: the stop's own choice of slick stands)
+   */
+  stopCompound(id, fitted) {
+    const s = this.cars.get(id);
+    if (!s || s.kind === null || s.kind === tyreKind(fitted)) return null;
+    return compoundOf(s.kind, s.slick);
+  }
+  /** A car's stop was made (`fitted` the tyres it left on): no weather stop again for a while */
+  noteStop(id, nowS, lapsDone, fitted) {
+    const s = this.state(id, fitted);
+    s.stopS = nowS;
+    s.stopLaps = lapsDone;
+    if (s.kind !== tyreKind(fitted)) {
+      s.kind = tyreKind(fitted);
+      s.sinceS = nowS;
+    }
+    if (tyreKind(fitted) === "slick") s.slick = fitted;
+  }
+  /** Whether car `id` may turn into the pit lane at `nowS` (`pitEntryOpen`) */
+  entryOpen(id, nowS, lastChance = false) {
+    const turnedAt = this.waited.get(id);
+    const waited = turnedAt !== void 0 && nowS - turnedAt > WAITED_AFTER_S;
+    return pitEntryOpen(nowS, this.lastEntryS, waited, lastChance);
+  }
+  /** Car `id` reached the pit entry and was turned away (`entryOpen` false): next time round it goes in */
+  turnedAway(id, nowS) {
+    if (!this.waited.has(id)) this.waited.set(id, nowS);
+  }
+  /** Car `id` turned into the pit lane */
+  noteEntry(id, nowS) {
+    this.lastEntryS = nowS;
+    this.waited.delete(id);
+  }
+  /** The race went back to `nowS` (a flashback): nothing it recorded lies after it */
+  rewind(nowS) {
+    if (this.lastEntryS > nowS) this.lastEntryS = -Infinity;
+    for (const s of this.cars.values()) {
+      if (s.stopS > nowS) {
+        s.stopS = -Infinity;
+        s.stopLaps = -Infinity;
+      }
+      if (s.sinceS > nowS) s.sinceS = nowS;
+    }
+    for (const [id, t] of this.waited) if (t > nowS) this.waited.delete(id);
+  }
+};
+
+// public/ai/f1-2026.json
+var f1_2026_default = {
+  description: "AI defaults for the F1 2026 class (LC26 and f12026-car). Loaded by src/lib/sim/ai-tuning-data.ts; ranges in AI_PARAM_RANGES (src/lib/sim/ai-tuning.ts). Per-track files are public/ai/f1-2026.<track>.json.",
+  params: {
+    pace: 1,
+    brakeMargin: 0,
+    apexSpeedScale: 1,
+    intMarginM: 0,
+    extMarginM: 0,
+    steerGain: 1,
+    overtakeCaution: 0.3,
+    defend: 0.4,
+    bumpCaution: 0,
+    consistency: 0.85
+  },
+  vehicles: {
+    "f12026-car": {}
+  }
+};
+
+// public/ai/gt3.json
+var gt3_default = {
+  description: "AI defaults for the GT3 class (Mercedes-AMG GT3). Heavier cars on less downforce: a little more racing room accepted, a little more care over crests.",
+  params: {
+    pace: 1,
+    brakeMargin: 0,
+    apexSpeedScale: 1,
+    intMarginM: 0,
+    extMarginM: 0,
+    steerGain: 1,
+    overtakeCaution: 0.25,
+    defend: 0.5,
+    bumpCaution: 0.2,
+    consistency: 0.88
+  }
+};
+
+// src/lib/sim/ai-tuning-data.ts
+var RAW = {
+  "f1-2026": f1_2026_default,
+  gt3: gt3_default
+};
+var AI_TUNING_LIBRARY = Object.fromEntries(
+  Object.entries(RAW).map(([k, v]) => [k, sanitizeTuningFile(v)])
+);
+
+// src/lib/sim/ai-learning.ts
+var LEARN_BOUNDS = {
+  brakeMargin: [0, 0.15],
+  apex: [-0.05, 0.015]
+};
+var STEP = {
+  /** after an incident */
+  brakeUp: 0.03,
+  apexDown: 0.012,
+  /** after a clean corner */
+  brakeDown: 6e-3,
+  apexUp: 3e-3
+};
+var AiSectionLearner = class {
+  constructor(sections, lapLengthM, initial) {
+    this.sections = sections;
+    this.lapLengthM = lapLengthM;
+    this.state = sections.map((_, i) => ({
+      brakeMargin: clampTo(initial?.[i]?.brakeMargin ?? 0, LEARN_BOUNDS.brakeMargin),
+      apex: clampTo(initial?.[i]?.apex ?? 0, LEARN_BOUNDS.apex),
+      off: false,
+      maxErr: 0,
+      maxSlip: 0,
+      lock: false,
+      disturbed: false,
+      frames: 0,
+      incidents: 0,
+      clean: 0
+    }));
+  }
+  sections;
+  lapLengthM;
+  state;
+  current = -1;
+  /**
+   * True until the next frame after the car was placed (the grid at the start, then every `interrupt()`): the
+   * section it is in on that frame was only partly seen, so it teaches nothing
+   */
+  placed = true;
+  /** Index of the section containing s (-1 when none) */
+  sectionAt(s) {
+    for (let i = 0; i < this.sections.length; i++) {
+      if (inSection(s, this.sections[i].fromM, this.sections[i].toM, this.lapLengthM)) return i;
+    }
+    return -1;
+  }
+  /** Learnt brake-margin and apex-speed offsets at s */
+  offsetsAt(s) {
+    const i = this.sectionAt(s);
+    return i < 0 ? { brakeMargin: 0, apex: 0 } : { brakeMargin: this.state[i].brakeMargin, apex: this.state[i].apex };
+  }
+  /** Feed one frame; returns true when a corner was just evaluated (its parameters may have changed) */
+  observe(f) {
+    const i = this.sectionAt(f.s);
+    const partialPass = this.placed;
+    this.placed = false;
+    let evaluated = false;
+    if (i !== this.current) {
+      if (this.current >= 0) evaluated = this.evaluate(this.state[this.current]);
+      this.current = i;
+      if (i >= 0) {
+        const st2 = this.state[i];
+        st2.off = st2.lock = false;
+        st2.disturbed = partialPass;
+        st2.maxErr = st2.maxSlip = 0;
+        st2.frames = 0;
+      }
+    }
+    if (i < 0) return evaluated;
+    const st = this.state[i];
+    st.frames++;
+    st.off ||= f.offTrack;
+    st.lock ||= f.lockup;
+    st.maxErr = Math.max(st.maxErr, f.lineErrorM);
+    st.maxSlip = Math.max(st.maxSlip, f.maxSlip);
+    st.disturbed ||= f.contact || Math.abs(f.trafficBiasM) > 0.8;
+    return evaluated;
+  }
+  /**
+   * The car was put back on track (stuck recovery): the corner it was in teaches nothing, nor does the one it is put
+   * into, entered part-way
+   */
+  interrupt() {
+    if (this.current >= 0) this.state[this.current].disturbed = true;
+    this.placed = true;
+  }
+  evaluate(st) {
+    if (st.disturbed || st.frames < 10) return false;
+    if (st.off || st.maxErr > 2.5 || st.lock) {
+      st.incidents++;
+      st.brakeMargin = clampTo(st.brakeMargin + STEP.brakeUp, LEARN_BOUNDS.brakeMargin);
+      st.apex = clampTo(st.apex - STEP.apexDown, LEARN_BOUNDS.apex);
+      return true;
+    }
+    if (st.maxErr < 1 && st.maxSlip < 1) {
+      st.clean++;
+      st.brakeMargin = clampTo(st.brakeMargin - STEP.brakeDown, LEARN_BOUNDS.brakeMargin);
+      st.apex = clampTo(st.apex + STEP.apexUp, LEARN_BOUNDS.apex);
+      return true;
+    }
+    return false;
+  }
+  snapshot() {
+    return this.sections.map((sec, i) => ({
+      label: sec.label,
+      brakeMargin: this.state[i].brakeMargin,
+      apex: this.state[i].apex,
+      incidents: this.state[i].incidents,
+      clean: this.state[i].clean
+    }));
+  }
+};
+var clampTo = (v, [lo, hi]) => Math.min(hi, Math.max(lo, v));
+var storageKey = (trackId, classId, code) => `librecorsa.ai-learn.v1.${trackId}.${classId}.${code}`;
+function loadLearnedCorners(trackId, classId, code, count) {
+  try {
+    const raw = globalThis.localStorage?.getItem(storageKey(trackId, classId, code));
+    if (!raw) return void 0;
+    const arr = JSON.parse(raw);
+    if (!Array.isArray(arr) || arr.length !== count) return void 0;
+    return arr.map((e) => ({
+      brakeMargin: typeof e?.b === "number" ? e.b : 0,
+      apex: typeof e?.a === "number" ? e.a : 0
+    }));
+  } catch {
+    return void 0;
+  }
+}
+function saveLearnedCorners(trackId, classId, code, corners) {
+  try {
+    globalThis.localStorage?.setItem(
+      storageKey(trackId, classId, code),
+      JSON.stringify(corners.map((c) => ({ b: Math.round(c.brakeMargin * 1e4) / 1e4, a: Math.round(c.apex * 1e4) / 1e4 })))
+    );
+  } catch {
+  }
+}
+
+// src/lib/sim/ai-car-control.ts
+var KNOCK_YAW_RADS = 0.18;
+var KNOCK_LATERAL_MS = 0.9;
+var KNOCK_WALL_MS = 4;
+var SPIN_SLIP_RAD = 0.42;
+var SPIN_YAW_ERR_RADS = 1.6;
+var STOPPED_MS = 3;
+var MIN_STOP_S = 1.2;
+var REJOIN_CAP_MS = 12;
+var REJOIN_RAMP_S = 5;
+var WRONG_WAY_RAD = 1.22;
+var TURN_DONE_RAD = 0.6;
+var TURN_CAP_MS = 6;
+var MARSHAL_AFTER_S = 9;
+var RESETTLE_S = 0.4;
+var AiCarControl = class {
+  constructor(reactionS = 0.25, catchSlipRad = 0.24) {
+    this.reactionS = reactionS;
+    this.catchSlipRad = catchSlipRad;
+  }
+  reactionS;
+  catchSlipRad;
+  mode = "racing";
+  timerS = 0;
+  /** Inputs held through the reaction time */
+  heldSteer = 0;
+  heldThrottle = 0;
+  heldBrake = 0;
+  /** Seconds since the car last made progress in a stop / rejoin */
+  stuckS = 0;
+  /** Turning round on the spot: from facing the wrong way until the car points down the road again */
+  turning = false;
+  /** The lock it turns round on (−1 left, + 1 right), held for the whole turn; 0: not turning */
+  turnSteer = 0;
+  /** The marshals are needed (the field moves the car when the road behind is clear) */
+  needsMarshal = false;
+  /** Spins since the start */
+  spins = 0;
+  /** Seconds since the driver last took the car back (a new knock within the settle time doesn't startle again) */
+  sinceRecoveredS = Infinity;
+  out = { autopilot: true, inputs: {}, speedCapMs: Infinity };
+  reset() {
+    this.mode = "racing";
+    this.timerS = 0;
+    this.stuckS = 0;
+    this.turning = false;
+    this.turnSteer = 0;
+    this.needsMarshal = false;
+    this.spins = 0;
+    this.sinceRecoveredS = Infinity;
+  }
+  /** In the race, not out of it */
+  get racing() {
+    return this.mode === "racing";
+  }
+  /** The driver is not in control of the car: a spin or a stop (race control may wave a yellow) */
+  get incident() {
+    return this.mode === "spinning" || this.mode === "stopped" || this.mode === "rejoining" && this.timerS < 2;
+  }
+  /** A knock: a contact or a barrier hit. Starts the reaction time if the driver is racing; `strong`: a big one */
+  knock(state, strong = false) {
+    if (this.mode !== "racing" || this.sinceRecoveredS < RESETTLE_S && !strong) return;
+    this.mode = "startled";
+    this.timerS = this.reactionS;
+    this.heldSteer = state.steer;
+    this.heldThrottle = Math.min(state.throttle, 0.3);
+    this.heldBrake = state.brake;
+  }
+  /** Out of the race (terminal damage): the car is braked to a stop and stays */
+  retire() {
+    this.mode = "retired";
+  }
+  /** Stalled while racing (pinned, beached): wait at a standstill, then rejoin as after a spin */
+  stall() {
+    if (this.mode !== "racing") return;
+    this.mode = "stopped";
+    this.timerS = 0;
+    this.stuckS = 0;
+  }
+  /** Called once the marshals moved the car: it rejoins from where it was put */
+  marshalled() {
+    this.needsMarshal = false;
+    this.mode = "rejoining";
+    this.timerS = 0;
+    this.stuckS = 0;
+  }
+  /**
+   * One frame. `clearBehind`: no car is coming up on this stretch within a few seconds (the field's call), so a
+   * stopped car may go.
+   */
+  update(dt, s, clearBehind) {
+    const out = this.out;
+    out.autopilot = true;
+    out.speedCapMs = Infinity;
+    const speed = Math.hypot(s.vxMs, s.vyMs);
+    const slip = speed > 5 ? Math.abs(Math.atan2(s.vyMs, Math.max(0.1, Math.abs(s.vxMs)))) + (s.vxMs < 0 ? Math.PI / 2 : 0) : 0;
+    const yawErr = Math.abs(s.yawRateRadS - s.roadYawRateRadS);
+    this.sinceRecoveredS += dt;
+    switch (this.mode) {
+      case "racing":
+        if (speed > 12 && (slip > SPIN_SLIP_RAD || yawErr > SPIN_YAW_ERR_RADS)) this.startSpin();
+        break;
+      case "startled":
+        this.timerS -= dt;
+        if (this.timerS <= 0) {
+          if (slip < this.catchSlipRad && yawErr < 0.9 * SPIN_YAW_ERR_RADS) {
+            this.mode = "racing";
+            this.sinceRecoveredS = 0;
+          } else this.startSpin();
+        } else if (slip > SPIN_SLIP_RAD * 1.3) {
+          this.startSpin();
+        }
+        break;
+      case "spinning":
+        if (speed > 15 && slip < 0.12 && Math.abs(s.headingErrRad) < 0.5 && yawErr < 0.4) {
+          this.mode = "racing";
+          break;
+        }
+        if (speed < STOPPED_MS) {
+          this.mode = "stopped";
+          this.timerS = 0;
+          this.stuckS = 0;
+        }
+        break;
+      case "stopped":
+        this.timerS += dt;
+        if (this.timerS >= MIN_STOP_S && clearBehind) {
+          this.mode = "rejoining";
+          this.timerS = 0;
+          this.stuckS = 0;
+        }
+        break;
+      case "rejoining": {
+        this.timerS += dt;
+        const headingErr = Math.abs(s.headingErrRad);
+        this.turning = headingErr > WRONG_WAY_RAD || this.turning && headingErr > TURN_DONE_RAD;
+        if (!this.turning) this.turnSteer = 0;
+        const wrongWay = this.turning;
+        this.stuckS = speed < 1.5 || wrongWay ? this.stuckS + dt : 0;
+        if (this.stuckS > MARSHAL_AFTER_S) this.needsMarshal = true;
+        if (wrongWay) {
+          this.timerS = 0;
+          if (this.turnSteer === 0) {
+            const backwards = headingErr > Math.PI / 2;
+            this.turnSteer = backwards ? s.lateralM > 0 ? 1 : -1 : s.headingErrRad > 0 ? 1 : -1;
+          }
+          out.autopilot = false;
+          out.inputs = { throttle: speed < TURN_CAP_MS ? 1 : 0, brake: 0, analogSteer: this.turnSteer };
+        } else {
+          out.speedCapMs = REJOIN_CAP_MS + this.timerS / REJOIN_RAMP_S * 80;
+          if (this.timerS > REJOIN_RAMP_S && speed > 20) {
+            this.mode = "racing";
+            this.needsMarshal = false;
+          }
+        }
+        break;
+      }
+      case "retired":
+        break;
+    }
+    if (this.mode === "startled") {
+      out.autopilot = false;
+      out.inputs = { throttle: this.heldThrottle, brake: this.heldBrake, analogSteer: this.heldSteer };
+    } else if (this.mode === "spinning" || this.mode === "retired") {
+      out.autopilot = false;
+      out.inputs = { throttle: 0, brake: 1, analogSteer: 0 };
+    } else if (this.mode === "stopped") {
+      out.autopilot = false;
+      out.inputs = { throttle: 0, brake: 1, analogSteer: 0 };
+    }
+    return out;
+  }
+  startSpin() {
+    this.mode = "spinning";
+    this.spins++;
+  }
+};
+function aiControlTraits(skill, draw) {
+  const k = Math.min(1, Math.max(0, skill / 100));
+  return {
+    // 0.36 s for a rookie to 0.17 s for an alien, ± 0.04 s per driver
+    reactionS: 0.36 - 0.19 * k + (draw - 0.5) * 0.08,
+    // ~10° to ~16°
+    catchSlipRad: 0.17 + 0.11 * k
+  };
+}
+
+// src/lib/sim/penalty-ledger.ts
+var PenaltyLedger = class {
+  byCar = /* @__PURE__ */ new Map();
+  nextId = 1;
+  clear() {
+    this.byCar.clear();
+  }
+  add(code, entry) {
+    const e = { ...entry, id: this.nextId++ };
+    const list = this.byCar.get(code);
+    if (list) list.push(e);
+    else this.byCar.set(code, [e]);
+    return e;
+  }
+  /** The time penalties of a car, summed (s) */
+  secondsOf(code) {
+    let s = 0;
+    for (const e of this.byCar.get(code) ?? []) if (e.kind === "time_penalty") s += e.seconds;
+    return s;
+  }
+  disqualified(code) {
+    return (this.byCar.get(code) ?? []).some((e) => e.kind === "disqualification");
+  }
+  entriesOf(code) {
+    return this.byCar.get(code) ?? [];
+  }
+};
+
+// src/lib/sim/race-incidents.ts
+var MOVE_ACROSS_MS = 0.7;
+function judgeContact(c, carLengthM = 5, carWidthM = 1.95) {
+  const latGap = c.bLatM - c.aLatM;
+  const dir = Math.sign(latGap) || 1;
+  const aToward = c.aLatSpeedMs * dir;
+  const bToward = -c.bLatSpeedMs * dir;
+  if (Math.abs(latGap) < 0.65 * carWidthM && c.dsM > 0.55 * carLengthM) {
+    return { atFault: "a", reason: "Hit the car ahead" };
+  }
+  const closing2 = aToward + bToward;
+  if (closing2 > MOVE_ACROSS_MS) {
+    if (aToward > MOVE_ACROSS_MS && aToward > 2 * Math.max(0, bToward)) return { atFault: "a", reason: "Moved into a car alongside" };
+    if (bToward > MOVE_ACROSS_MS && bToward > 2 * Math.max(0, aToward)) return { atFault: "b", reason: "Moved into a car alongside" };
+  }
+  return { atFault: null, reason: "Racing incident" };
+}
+var INVESTIGATION_S = 3;
+var PAIR_DEDUPE_S = 4;
+var MIN_IMPACT_MS = 1.5;
+var COLLISION_PENALTY_S = 5;
+var COLLISION_RETIRED_PENALTY_S = 10;
+var AT_FAULT_COOLDOWN_S = 20;
+var MESSAGE_LIFE_S = 6;
+var YELLOW_ON_DEBOUNCE_S = 0.35;
+var RaceIncidents = class {
+  constructor(playerCode = "YOU", labelOf = (code) => code) {
+    this.playerCode = playerCode;
+    this.labelOf = labelOf;
+  }
+  playerCode;
+  labelOf;
+  messages = [];
+  /** Every penalty handed out, per car code; the time penalties are served at the flag */
+  ledger = new PenaltyLedger();
+  /** Race time until which each AI driver races with extra caution after an at-fault contact */
+  cautionUntilS = /* @__PURE__ */ new Map();
+  /** Collisions the player caused (penalised) and warnings for contact */
+  playerCollisions = 0;
+  playerContactWarnings = 0;
+  /**
+   * Every call on the player in the race, by lap (the career's clean laps and incidents, career/round-tally.ts): the
+   * penalties in the ledger under the player's code, and the warnings for contact. Read only; nothing is judged on it
+   */
+  playerCalls = [];
+  /** The player's lap now (the field sets it each frame): the lap a call is put on */
+  playerLap = 1;
+  open = [];
+  pairAt = /* @__PURE__ */ new Map();
+  nextId = 1;
+  yellowShown = 0;
+  yellowPendingS = 0;
+  lastUpdateS = -Infinity;
+  reset() {
+    this.messages.length = 0;
+    this.ledger.clear();
+    this.cautionUntilS.clear();
+    this.playerCollisions = 0;
+    this.playerContactWarnings = 0;
+    this.playerCalls.length = 0;
+    this.playerLap = 1;
+    this.open.length = 0;
+    this.pairAt.clear();
+    this.yellowShown = 0;
+    this.yellowPendingS = 0;
+    this.lastUpdateS = -Infinity;
+  }
+  /** Time penalties of a car (s) */
+  penaltyOf(code) {
+    return this.ledger.secondsOf(code);
+  }
+  /** A time penalty from a call made outside the contact judging (a pass under yellow), with its message */
+  penalise(atS, code, seconds, reason, detail, player) {
+    this.ledger.add(code, { kind: "time_penalty", reason, seconds, atS, label: detail });
+    if (code === this.playerCode) this.playerCalls.push({ lap: this.playerLap, reason });
+    this.post(atS, "penalty", player ? `${seconds} s time penalty` : `${this.labelOf(code)} \xB7 ${seconds} s penalty`, detail, player);
+  }
+  /** Extra overtaking caution (0..1) of an AI driver now */
+  cautionOf(code, raceTimeS) {
+    const until = this.cautionUntilS.get(code);
+    return until !== void 0 && raceTimeS < until ? 0.35 : 0;
+  }
+  /** The messages still on the feed, newest first */
+  live(raceTimeS) {
+    return this.messages.filter((m) => raceTimeS - m.atS < MESSAGE_LIFE_S).reverse();
+  }
+  /**
+   * One frame: the field's incidents, and whether the player is approaching a yellow flag (a car stopped or
+   * spinning on the road ahead, within the yellow zone)
+   */
+  update(raceTimeS, incidents, playerYellow) {
+    const level = playerYellow === true ? 1 : playerYellow === false ? 0 : playerYellow;
+    for (const inc of incidents) {
+      switch (inc.kind) {
+        case "contact":
+          this.onContact(inc, raceTimeS);
+          break;
+        case "damage":
+          this.onDamage(inc.code, inc.report);
+          break;
+        case "spin":
+          for (const o of this.open) if (o.victim === inc.code) o.victimSpun = true;
+          break;
+        case "retired":
+          for (const o of this.open) if (o.victim === inc.code) o.victimRetired = true;
+          this.post(raceTimeS, "retired", inc.isPlayer ? "You are out of the race" : `${this.labelOf(inc.code)} is out of the race`, inc.isPlayer ? "Damage" : void 0, inc.isPlayer);
+          break;
+      }
+    }
+    for (let i = this.open.length - 1; i >= 0; i--) {
+      const o = this.open[i];
+      if (raceTimeS - o.openedS < INVESTIGATION_S && !o.victimRetired) continue;
+      this.open.splice(i, 1);
+      this.decide(o, raceTimeS);
+    }
+    const dt = this.lastUpdateS > -Infinity ? raceTimeS - this.lastUpdateS : Infinity;
+    this.lastUpdateS = raceTimeS;
+    const ticking = dt > 0 && dt < 0.25;
+    if (level > this.yellowShown) {
+      if (this.yellowShown === 0 && ticking) {
+        this.yellowPendingS += dt;
+        if (this.yellowPendingS < YELLOW_ON_DEBOUNCE_S) return;
+      }
+      this.yellowPendingS = 0;
+      if (level === 2) this.post(raceTimeS, "yellow", "Double yellow", "Car stopped ahead \xB7 slow down, no overtaking", true);
+      else this.post(raceTimeS, "yellow", "Yellow flag", "Incident ahead \xB7 no overtaking", true);
+      this.yellowShown = level;
+    } else if (level === 0) {
+      this.yellowPendingS = 0;
+      if (this.yellowShown > 0) this.post(raceTimeS, "green", "Track clear", void 0, true);
+      this.yellowShown = 0;
+    } else {
+      this.yellowPendingS = 0;
+      this.yellowShown = level;
+    }
+  }
+  onContact(c, raceTimeS) {
+    if (c.impactMs < MIN_IMPACT_MS) return;
+    const key = c.a < c.b ? `${c.a}|${c.b}` : `${c.b}|${c.a}`;
+    const last = this.pairAt.get(key);
+    this.pairAt.set(key, raceTimeS);
+    if (last !== void 0 && raceTimeS - last < PAIR_DEDUPE_S) {
+      const o = this.open.find((x) => x.carA === c.a && x.carB === c.b || x.carA === c.b && x.carB === c.a);
+      if (o) o.impactMs = Math.max(o.impactMs, c.impactMs);
+      return;
+    }
+    const verdict = judgeContact(c);
+    const at4 = verdict.atFault === "a" ? c.a : verdict.atFault === "b" ? c.b : "";
+    const victim = verdict.atFault === "a" ? c.b : verdict.atFault === "b" ? c.a : null;
+    const playerInvolved = c.aIsPlayer || c.bIsPlayer;
+    this.open.push({
+      at: at4,
+      victim,
+      atIsPlayer: at4 === this.playerCode,
+      victimIsPlayer: victim === this.playerCode,
+      carA: c.a,
+      carB: c.b,
+      playerInvolved,
+      reason: verdict.reason,
+      openedS: raceTimeS,
+      impactMs: c.impactMs,
+      victimSpun: false,
+      victimDamage: 0,
+      victimRetired: false,
+      playerLap: this.playerLap
+    });
+    if (playerInvolved && c.impactMs > 3) {
+      const other = c.aIsPlayer ? c.b : c.a;
+      this.post(raceTimeS, "investigation", `Contact with ${this.labelOf(other)}`, "Under investigation", true);
+    }
+  }
+  onDamage(code, report) {
+    for (const o of this.open) if (o.victim === code) o.victimDamage = Math.max(o.victimDamage, report.severity);
+  }
+  decide(o, raceTimeS) {
+    const consequence = o.victimSpun || o.victimRetired || o.victimDamage >= 0.15;
+    if (o.at && consequence) {
+      const penalty = o.victimRetired ? COLLISION_RETIRED_PENALTY_S : COLLISION_PENALTY_S;
+      this.ledger.add(o.at, { kind: "time_penalty", reason: "collision", seconds: penalty, atS: raceTimeS, label: "Causing a collision" });
+      if (o.atIsPlayer) {
+        this.playerCollisions++;
+        this.playerCalls.push({ lap: o.playerLap, reason: "collision" });
+      } else this.cautionUntilS.set(o.at, raceTimeS + AT_FAULT_COOLDOWN_S);
+      this.post(
+        raceTimeS,
+        "penalty",
+        o.atIsPlayer ? `${penalty} s time penalty` : `${this.labelOf(o.at)} \xB7 ${penalty} s penalty`,
+        `Causing a collision${o.victim ? ` with ${this.labelOf(o.victim)}` : ""}`,
+        o.atIsPlayer || o.victimIsPlayer
+      );
+      return;
+    }
+    if (o.at) {
+      if (!o.atIsPlayer) this.cautionUntilS.set(o.at, raceTimeS + AT_FAULT_COOLDOWN_S / 2);
+      if (o.atIsPlayer && o.impactMs > 3) {
+        this.playerContactWarnings++;
+        this.playerCalls.push({ lap: o.playerLap, reason: "contact_warning" });
+        this.post(raceTimeS, "warning", "Warning", `Contact with ${this.labelOf(o.victim ?? "")} \xB7 ${o.reason.toLowerCase()}`, true);
+      } else if (o.victimIsPlayer && o.impactMs > 3) {
+        this.post(raceTimeS, "warning", `${this.labelOf(o.at)} \xB7 Warning`, `Contact with ${this.labelOf(o.victim ?? "")} \xB7 ${o.reason.toLowerCase()}`, true);
+      }
+      return;
+    }
+    if (o.playerInvolved && (consequence || o.impactMs > 3)) this.post(raceTimeS, "nfa", "Racing incident", "No further action", true);
+  }
+  /** A call race control makes outside its own judging (the player's track-limits disqualification) */
+  announce(atS, kind, text2, detail, player = true) {
+    this.post(atS, kind, text2, detail, player);
+  }
+  post(atS, kind, text2, detail, player) {
+    this.messages.push({ id: this.nextId++, kind, text: text2, detail, atS, player });
+    if (this.messages.length > 40) this.messages.splice(0, this.messages.length - 40);
+  }
+};
+
+// src/lib/sim/yellow-passes.ts
+var PASS_MONITOR_S = 3;
+var GIVE_BACK_S = 15;
+var RETURNED_GAP_M = 1.5;
+var RETURNED_HOLD_S = 0.6;
+var YELLOW_PASS_PENALTY_S = 5;
+var DOUBLE_YELLOW_PASS_PENALTY_S = 10;
+var YellowPassJudge = class {
+  ahead = /* @__PURE__ */ new Set();
+  orders = [];
+  seeded = false;
+  /** The cars by code and the calls made: kept and refilled, never built again (this runs every tick) */
+  byCodeBuf = /* @__PURE__ */ new Map();
+  eventsBuf = [];
+  reset() {
+    this.ahead.clear();
+    this.orders.length = 0;
+    this.seeded = false;
+    this.byCodeBuf.clear();
+    this.eventsBuf.length = 0;
+  }
+  /** Whether a place is still owed back (nothing to judge under a green flag until there is) */
+  get hasOrders() {
+    return this.orders.length > 0;
+  }
+  /**
+   * Flashback rewind: drops hand-back orders triggered inside the rewound window (`ageS <= rewindS`) while keeping
+   * orders that were already pending before the restored moment, and re-seeds `ahead` on the next frame so the
+   * teleport itself never invents a pass.
+   */
+  rewind(rewindS) {
+    const dt = Math.max(0, rewindS);
+    for (let i = this.orders.length - 1; i >= 0; i--) {
+      const o = this.orders[i];
+      if (o.ageS <= dt) {
+        this.orders.splice(i, 1);
+      } else {
+        o.ageS = Math.max(0, o.ageS - dt);
+        o.behindS = 0;
+      }
+    }
+    this.ahead.clear();
+    this.seeded = false;
+  }
+  /** Whether a place is owed back to the car `code` */
+  owes(code) {
+    for (let i = 0; i < this.orders.length; i++) if (this.orders[i].code === code) return true;
+    return false;
+  }
+  /** The place owed first, if any */
+  get owed() {
+    const o = this.orders[0];
+    if (!o) return null;
+    const remainingS = Math.min(GIVE_BACK_S, Math.max(0, PASS_MONITOR_S + GIVE_BACK_S - o.ageS));
+    return { code: o.code, double: o.double, remainingS, progress: remainingS / GIVE_BACK_S };
+  }
+  /**
+   * One frame. `active`: the player is racing (not on the lights, the autopilot or after the flag): the cars ahead
+   * are only followed meanwhile. Returns the calls made this frame
+   */
+  update(dtS, meDistM, cars, level, active) {
+    const events = this.eventsBuf;
+    events.length = 0;
+    if (level === 0 && this.orders.length === 0) {
+      this.ahead.clear();
+      for (const c of cars) if (c.distM > meDistM) this.ahead.add(c.code);
+      this.seeded = true;
+      return events;
+    }
+    if (active && this.seeded && level > 0) {
+      for (const c of cars) {
+        if (!this.ahead.has(c.code) || c.distM >= meDistM || c.exempt) continue;
+        let ordered = false;
+        for (let i = 0; i < this.orders.length; i++) {
+          if (this.orders[i].code === c.code) {
+            ordered = true;
+            break;
+          }
+        }
+        if (ordered) continue;
+        this.orders.push({ code: c.code, double: level === 2, ageS: 0, behindS: 0 });
+        events.push({ kind: "order", code: c.code, double: level === 2 });
+      }
+    }
+    const byCode = this.byCodeBuf;
+    byCode.clear();
+    if (this.orders.length > 0) for (const c of cars) byCode.set(c.code, c);
+    for (let i = this.orders.length - 1; i >= 0; i--) {
+      const o = this.orders[i];
+      const c = byCode.get(o.code);
+      if (!c || c.gone) {
+        this.orders.splice(i, 1);
+        events.push({ kind: "dropped", code: o.code, double: o.double });
+        continue;
+      }
+      if (!active) continue;
+      o.ageS += dtS;
+      o.behindS = c.distM >= meDistM + RETURNED_GAP_M ? o.behindS + dtS : 0;
+      if (o.behindS >= RETURNED_HOLD_S) {
+        this.orders.splice(i, 1);
+        events.push({ kind: "returned", code: o.code, double: o.double });
+      } else if (o.ageS >= PASS_MONITOR_S + GIVE_BACK_S) {
+        const many = this.orders.length > 1;
+        this.orders.splice(i, 1);
+        const seconds = o.double || many ? DOUBLE_YELLOW_PASS_PENALTY_S : YELLOW_PASS_PENALTY_S;
+        events.push({ kind: "penalty", code: o.code, double: o.double, seconds });
+      }
+    }
+    this.ahead.clear();
+    for (const c of cars) if (c.distM > meDistM) this.ahead.add(c.code);
+    this.seeded = true;
+    return events;
+  }
+};
+
+// src/lib/sim/blue-flags.ts
+var BLUE_FLAG_SHOW_S = 1.2;
+var BLUE_FLAG_SHOW_M = 90;
+var BLUE_FLAG_CLEAR_S = 1.8;
+var BLUE_FLAG_CLEAR_M = 125;
+var BLUE_FLAG_WARN_S = 6;
+var BLUE_FLAG_PENALTY_S = 14;
+var BLUE_FLAG_REPEAT_PENALTY_S = 10;
+var BLUE_FLAG_PENALTY_SECONDS = 5;
+var BLUE_FLAG_PASSED_M = 2;
+var BlueFlagJudge = class {
+  tracked = /* @__PURE__ */ new Map();
+  current = null;
+  /** The lappers seen this tick, and the calls made: kept and refilled, never built again (this runs every tick) */
+  seenBuf = /* @__PURE__ */ new Set();
+  eventsBuf = [];
+  reset() {
+    this.tracked.clear();
+    this.current = null;
+    this.seenBuf.clear();
+    this.eventsBuf.length = 0;
+  }
+  /** Active blue flag for the HUD, or null when no lapping car is close behind */
+  get active() {
+    return this.current;
+  }
+  update(dt, playerDistM, trackLengthM, cars, active) {
+    const events = this.eventsBuf;
+    events.length = 0;
+    if (!active || trackLengthM <= 0) {
+      this.tracked.clear();
+      this.current = null;
+      return events;
+    }
+    const seen = this.seenBuf;
+    seen.clear();
+    let closestBehindM = 0;
+    let closestEntry = null;
+    for (const c of cars) {
+      if (c.exempt || c.distM - playerDistM < 0.5 * trackLengthM) continue;
+      const existing = this.tracked.get(c.code);
+      const speed = Math.max(5, c.speedMs);
+      const aheadM = c.behindM > trackLengthM * 0.5 ? trackLengthM - c.behindM : -1;
+      if (aheadM >= BLUE_FLAG_PASSED_M) {
+        this.tracked.delete(c.code);
+        continue;
+      }
+      const inShow = c.behindM > 0 && c.behindM <= BLUE_FLAG_SHOW_M && c.behindM / speed <= BLUE_FLAG_SHOW_S;
+      const inKeep = existing !== void 0 && c.behindM > 0 && c.behindM <= BLUE_FLAG_CLEAR_M && c.behindM / speed <= BLUE_FLAG_CLEAR_S;
+      if (!inShow && !inKeep) {
+        if (existing) this.tracked.delete(c.code);
+        continue;
+      }
+      seen.add(c.code);
+      const entry = existing ?? {
+        code: c.code,
+        heldS: 0,
+        warned: false,
+        nextPenaltyS: BLUE_FLAG_PENALTY_S
+      };
+      if (inShow) {
+        entry.heldS += dt;
+        if (!entry.warned && entry.heldS >= BLUE_FLAG_WARN_S) {
+          entry.warned = true;
+          events.push({ kind: "warning", code: c.code });
+        }
+        if (entry.heldS >= entry.nextPenaltyS) {
+          entry.nextPenaltyS += BLUE_FLAG_REPEAT_PENALTY_S;
+          events.push({ kind: "penalty", code: c.code, seconds: BLUE_FLAG_PENALTY_SECONDS });
+        }
+      }
+      this.tracked.set(c.code, entry);
+      if (closestEntry === null || c.behindM < closestBehindM) {
+        closestBehindM = c.behindM;
+        closestEntry = entry;
+      }
+    }
+    for (const code of this.tracked.keys()) {
+      if (!seen.has(code)) this.tracked.delete(code);
+    }
+    this.current = closestEntry ? {
+      code: closestEntry.code,
+      warned: closestEntry.warned,
+      remainingS: Math.max(0, closestEntry.nextPenaltyS - closestEntry.heldS)
+    } : null;
+    return events;
+  }
+};
+function blueFlagYieldTarget(inp) {
+  const carW = inp.carWidthM ?? 1.95;
+  const edge = Math.max(0.5, inp.halfRoadM - 0.35);
+  let side;
+  if (inp.insideSign !== 0) {
+    side = -Math.sign(inp.insideSign);
+  } else {
+    const dLat = inp.myLatM - inp.lapperLatM;
+    if (Math.abs(dLat) > 0.7) {
+      side = Math.sign(dLat);
+    } else {
+      const roomRight = edge - inp.lineLatM;
+      const roomLeft = inp.lineLatM + edge;
+      side = roomRight >= roomLeft ? 1 : -1;
+    }
+  }
+  const shiftM = inp.insideSign !== 0 ? 2.6 : 2.9;
+  const targetLatM = Math.max(-edge, Math.min(edge, inp.lineLatM + side * shiftM));
+  const paceScale = inp.gapM <= 28 ? 0.86 : inp.gapM <= 55 ? 0.91 : 0.96;
+  const inLapperPath = Math.abs(inp.myLatM - inp.lapperLatM) < carW + 0.5;
+  const speedCapMs = inp.gapM <= 26 && !inLapperPath ? Math.max(15, inp.lapperSpeedMs - 3) : Infinity;
+  return { targetLatM, paceScale, speedCapMs };
+}
+
+// src/lib/sim/vsc.ts
+var VSC_PACE_SHARE = 0.65;
+var VSC_MIN_SPEED_MS = 18;
+var VSC_MAX_SPEED_MS = 60;
+var VSC_EARLIEST_RACE_S = 15;
+var VSC_TRIGGER_S = 6.5;
+var VSC_MIN_DURATION_S = 14;
+var VSC_MAX_DURATION_S = 30;
+var VSC_ENDING_MIN_S = 10;
+var VSC_ENDING_MAX_S = 15;
+var VSC_COOLDOWN_S = 90;
+var VSC_GRACE_S = 4;
+var VSC_INITIAL_DELTA_S = 1.2;
+var VSC_VIOLATION_MARGIN_S = 0.5;
+var VSC_VIOLATION_HOLD_S = 3;
+var VSC_PENALTY_COOLDOWN_S = 10;
+var VSC_PENALTY_SECONDS = 5;
+function vscReferenceSpeedMs(optimalSpeedKmh) {
+  const raw = Math.max(0, optimalSpeedKmh) / 3.6 * VSC_PACE_SHARE;
+  return Math.max(VSC_MIN_SPEED_MS, Math.min(VSC_MAX_SPEED_MS, raw));
+}
+var VscController = class {
+  _phase = "none";
+  phaseAgeS = 0;
+  endingDurationS = VSC_ENDING_MIN_S;
+  triggerAccumS = 0;
+  cooldownUntilS = 0;
+  deltaS = VSC_INITIAL_DELTA_S;
+  graceS = 0;
+  violationS = 0;
+  penaltyCooldownS = 0;
+  lastSpeedKmh = 120;
+  /** Race time when racing became active (e.g. rolling-start green flag), so Lap 1 T1 grace applies after formation too */
+  seenInactive = false;
+  greenAtRaceTimeS = 0;
+  reset() {
+    this._phase = "none";
+    this.phaseAgeS = 0;
+    this.endingDurationS = VSC_ENDING_MIN_S;
+    this.triggerAccumS = 0;
+    this.cooldownUntilS = 0;
+    this.deltaS = VSC_INITIAL_DELTA_S;
+    this.graceS = 0;
+    this.violationS = 0;
+    this.penaltyCooldownS = 0;
+    this.lastSpeedKmh = 120;
+    this.seenInactive = false;
+    this.greenAtRaceTimeS = 0;
+  }
+  get phase() {
+    return this._phase;
+  }
+  get active() {
+    return this._phase !== "none";
+  }
+  status() {
+    if (this._phase === "none") return void 0;
+    return {
+      phase: this._phase,
+      deltaS: Math.round(this.deltaS * 100) / 100,
+      graceS: Math.max(0, Math.round(this.graceS * 10) / 10),
+      speedKmh: Math.round(this.lastSpeedKmh)
+    };
+  }
+  /** Manually deploy a VSC (useful for tests or race director triggers) */
+  deploy(raceTimeS) {
+    this._phase = "deployed";
+    this.phaseAgeS = 0;
+    this.triggerAccumS = 0;
+    this.deltaS = VSC_INITIAL_DELTA_S;
+    this.graceS = VSC_GRACE_S;
+    this.violationS = 0;
+    this.penaltyCooldownS = 0;
+    this.cooldownUntilS = raceTimeS + VSC_COOLDOWN_S;
+    return { kind: "deployed", detail: "Maintain positive delta \xB7 no overtaking" };
+  }
+  update(inp) {
+    const events = [];
+    if (!inp.racing) {
+      this.triggerAccumS = 0;
+      this.seenInactive = true;
+      this.greenAtRaceTimeS = inp.raceTimeS;
+      if (this._phase !== "none") {
+        this._phase = "none";
+        this.phaseAgeS = 0;
+        this.graceS = 0;
+        this.violationS = 0;
+      }
+      return events;
+    }
+    const vRef = vscReferenceSpeedMs(inp.playerOptimalKmh);
+    this.lastSpeedKmh = vRef * 3.6;
+    if (this._phase === "none") {
+      const sinceGreenS = this.seenInactive ? Math.max(0, inp.raceTimeS - this.greenAtRaceTimeS) : inp.raceTimeS;
+      const eligible = sinceGreenS >= VSC_EARLIEST_RACE_S && inp.raceTimeS >= this.cooldownUntilS && !inp.finalLapClosing;
+      if (!eligible) {
+        this.triggerAccumS = 0;
+        return events;
+      }
+      if (inp.hasRetiredOnTrack) {
+        events.push(this.deploy(inp.raceTimeS));
+        return events;
+      }
+      if (inp.hasDoubleYellow) {
+        this.triggerAccumS += inp.dt;
+        if (this.triggerAccumS >= VSC_TRIGGER_S) {
+          events.push(this.deploy(inp.raceTimeS));
+        }
+      } else {
+        this.triggerAccumS = Math.max(0, this.triggerAccumS - inp.dt * 3);
+      }
+      return events;
+    }
+    this.phaseAgeS += inp.dt;
+    if (this.graceS > 0) this.graceS = Math.max(0, this.graceS - inp.dt);
+    if (this.penaltyCooldownS > 0) this.penaltyCooldownS = Math.max(0, this.penaltyCooldownS - inp.dt);
+    if (inp.judgePlayer) {
+      const playerV = Math.max(0, inp.playerSpeedMs);
+      this.deltaS = Math.max(-10, Math.min(15, this.deltaS + (1 - playerV / vRef) * inp.dt));
+      if (this.graceS <= 0 && this.deltaS < -VSC_VIOLATION_MARGIN_S) {
+        this.violationS += inp.dt;
+        if (this.violationS >= VSC_VIOLATION_HOLD_S && this.penaltyCooldownS <= 0) {
+          this.violationS = 0;
+          this.penaltyCooldownS = VSC_PENALTY_COOLDOWN_S;
+          events.push({
+            kind: "penalty",
+            seconds: VSC_PENALTY_SECONDS,
+            detail: "VSC delta infringement"
+          });
+        }
+      } else {
+        this.violationS = Math.max(0, this.violationS - inp.dt * 1.5);
+      }
+    }
+    if (this._phase === "deployed") {
+      const incidentActive = inp.hasRetiredOnTrack || inp.hasDoubleYellow;
+      const canEnd = this.phaseAgeS >= VSC_MIN_DURATION_S && !incidentActive || this.phaseAgeS >= VSC_MAX_DURATION_S || inp.finalLapClosing;
+      if (canEnd) {
+        this._phase = "ending";
+        this.phaseAgeS = 0;
+        const r = inp.rng ? inp.rng() : 0.5;
+        this.endingDurationS = VSC_ENDING_MIN_S + Math.max(0, Math.min(1, r)) * (VSC_ENDING_MAX_S - VSC_ENDING_MIN_S);
+        events.push({ kind: "ending", detail: "Hold positive delta \xB7 prepare for green" });
+      }
+    } else if (this._phase === "ending") {
+      if (this.phaseAgeS >= this.endingDurationS) {
+        if (inp.judgePlayer && this.deltaS < -VSC_VIOLATION_MARGIN_S && this.penaltyCooldownS <= 0) {
+          events.push({
+            kind: "penalty",
+            seconds: VSC_PENALTY_SECONDS,
+            detail: "VSC delta negative at green flag"
+          });
+        }
+        this._phase = "none";
+        this.phaseAgeS = 0;
+        this.cooldownUntilS = inp.raceTimeS + VSC_COOLDOWN_S;
+        events.push({ kind: "green", detail: "Track clear \xB7 racing resumes" });
+      }
+    }
+    return events;
+  }
+};
+
+// src/lib/sim/race-length.ts
+var MIN_RACE_MINUTES = 5;
+var MAX_RACE_MINUTES = 90;
+var TIMED_RACE_MAX_LAPS = 99;
+var isRaceMinutes = (v) => typeof v === "number" && Number.isInteger(v) && v >= MIN_RACE_MINUTES && v <= MAX_RACE_MINUTES;
+var raceTimeLimitS = (len) => isRaceMinutes(len.raceMinutes) ? len.raceMinutes * 60 : null;
+function timedRaceLapEstimate(minutes, lapS) {
+  if (!(lapS > 0) || !Number.isFinite(lapS)) return 1;
+  return Math.max(1, Math.min(TIMED_RACE_MAX_LAPS, Math.floor(minutes * 60 / lapS) + 1));
+}
+function finalLapsAt(lapsAtTimeUp) {
+  let most = 0;
+  for (const n of lapsAtTimeUp) if (Number.isFinite(n) && n > most) most = n;
+  return Math.max(1, Math.min(TIMED_RACE_MAX_LAPS, Math.floor(most) + 1));
+}
+var MIN_CLOSE_S = 90;
+var timedCloseS = (winnerBestLapMs, fallbackLapS = 0) => Math.max(MIN_CLOSE_S, 1.5 * (winnerBestLapMs ? winnerBestLapMs / 1e3 : fallbackLapS));
+
+// src/lib/sim/qualifying.ts
+function qualifyingOrder(entries) {
+  const indexed = entries.map((e, i) => ({ e, i }));
+  indexed.sort((a, b) => {
+    const am = a.e.lapMs;
+    const bm = b.e.lapMs;
+    if (am !== null && bm !== null) return am - bm || a.i - b.i;
+    if (am !== null) return -1;
+    if (bm !== null) return 1;
+    return a.i - b.i;
+  });
+  return indexed.map((x) => x.e);
+}
+var AI_QUALI_SLOPE = 0.65;
+function aiQualifyingMs(refLapMs, refBase, pace) {
+  return Math.round(refLapMs * (refBase + AI_QUALI_SLOPE * (1 - pace)));
+}
+
+// src/lib/sim/ai/side-lanes.ts
+function buildSideLanes(t, line, rangeAt, limits, laneLimits, opts = {}) {
+  const N = t.n;
+  const lo = new Float64Array(N), hi = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    const [a, b] = rangeAt(i * t.ds);
+    lo[i] = a;
+    hi[i] = b;
+  }
+  const inner = (opts.gapM ?? 0.5) + 0.5 * (opts.carWidthM ?? 1.95);
+  const lineV = planSpeeds(t, line, limits).vLimit;
+  const lane = (side) => {
+    const blo = new Float64Array(N), bhi = new Float64Array(N);
+    const ok = new Uint8Array(N);
+    for (let i = 0; i < N; i++) {
+      if (side < 0) {
+        blo[i] = lo[i];
+        bhi[i] = Math.min(hi[i], -inner);
+      } else {
+        blo[i] = Math.max(lo[i], inner);
+        bhi[i] = hi[i];
+      }
+      ok[i] = blo[i] <= bhi[i] ? 1 : 0;
+      if (!ok[i]) blo[i] = bhi[i] = side < 0 ? Math.min(hi[i], Math.max(lo[i], -inner)) : Math.max(lo[i], Math.min(hi[i], inner));
+    }
+    const n = new Float64Array(N);
+    for (let i = 0; i < N; i++) n[i] = Math.min(bhi[i], Math.max(blo[i], line[i]));
+    const iters = opts.iters ?? 120;
+    for (const stride of [8, 4, 2, 1]) {
+      const M2 = Math.floor(N / stride);
+      if (M2 < 8) continue;
+      const at4 = (k) => (k % M2 + M2) % M2 * stride;
+      const px2 = (k) => {
+        const i = at4(k);
+        return t.x[i] + t.rx[i] * n[i];
+      };
+      const pz2 = (k) => {
+        const i = at4(k);
+        return t.z[i] + t.rz[i] * n[i];
+      };
+      for (let it = 0; it < iters; it++) {
+        for (let k = 0; k < M2; k++) {
+          const i = at4(k);
+          const x = (-px2(k - 2) + 4 * px2(k - 1) + 4 * px2(k + 1) - px2(k + 2)) / 6;
+          const z = (-pz2(k - 2) + 4 * pz2(k - 1) + 4 * pz2(k + 1) - pz2(k + 2)) / 6;
+          const off = (x - t.x[i]) * t.rx[i] + (z - t.z[i]) * t.rz[i];
+          n[i] = Math.min(bhi[i], Math.max(blo[i], off));
+        }
+      }
+      if (stride > 1) {
+        for (let k = 0; k < M2; k++) {
+          const i0 = at4(k), i1 = at4(k + 1);
+          const span = k === M2 - 1 ? N - i0 : stride;
+          for (let j = 1; j < span; j++) {
+            const i = (i0 + j) % N;
+            const u = j / span;
+            n[i] = Math.min(bhi[i], Math.max(blo[i], n[i0] * (1 - u) + n[i1] * u));
+          }
+        }
+      }
+    }
+    const geo = pathGeometry(t, n);
+    for (let i = 0; i < N; i++) if (Math.abs(geo.kappa[i]) > limits.maxKappa) ok[i] = 0;
+    const laneV = planSpeeds(t, n, laneLimits, geo).vLimit;
+    const ratio = new Float32Array(N);
+    for (let i = 0; i < N; i++) ratio[i] = Math.min(1, laneV[i] / Math.max(1, lineV[i]));
+    return { n, ratio, ok };
+  };
+  return { left: lane(-1), right: lane(1) };
+}
+
+// src/lib/sim/ai/plan-bias.ts
+function stepBias(bias, vel, goal, rateMs, accelMs2, dt) {
+  if (!Number.isFinite(accelMs2)) {
+    const step2 = Math.max(-rateMs * dt, Math.min(rateMs * dt, goal - bias));
+    return { bias: bias + step2, vel: dt > 0 ? step2 / dt : 0 };
+  }
+  const e = goal - bias;
+  if (Math.abs(e) < 1e-6 && Math.abs(vel) <= accelMs2 * dt) return { bias: goal, vel: 0 };
+  const room = Math.max(0, Math.abs(e) - Math.abs(vel) * dt);
+  const want = Math.sign(e) * Math.min(rateMs, Math.sqrt(2 * accelMs2 * room), Math.abs(e) / dt);
+  const v = vel + Math.max(-accelMs2 * dt, Math.min(accelMs2 * dt, want - vel));
+  return { bias: bias + v * dt, vel: v };
+}
+function biasAccelMs2(latLimitMs2, speedMs, kappaPath, share, floorMs2) {
+  const margin = latLimitMs2 - speedMs * speedMs * Math.abs(kappaPath);
+  return Math.max(floorMs2, Math.min(share * latLimitMs2, margin));
+}
+var FIELD_CORNER_K = 6e-3;
+function ownCornerK(kc, kPlan, vMs, latLimitMs2, share) {
+  const k = FIELD_CORNER_K * vMs * vMs * Math.abs(kPlan) / (share * latLimitMs2);
+  return k > Math.abs(kc) ? (Math.sign(Math.abs(kc) > 1e-4 ? kc : kPlan) || 1) * k : kc;
+}
+
+// src/lib/sim/ai/local-planner.ts
+var PLAN_STEPS = 15;
+var PLAN_DT = 0.2;
+var CONFIDENCE_S = 1.5;
+var DEFAULT_PLANNER_WEIGHTS = {
+  progress: 1,
+  // The behaviour's intent (attack on this side, defend, give room) is honoured unless it collides or loses a lot:
+  // over a 3 s horizon a pass buys little progress, so a weak intent term left the car following for ever
+  intent: 4,
+  line: 0.03,
+  consistency: 0.4,
+  proximity: 25,
+  effort: 0.02
+};
+function quintic(d0, v0, d1, T, t) {
+  if (t >= T) return d1;
+  const tau = t / T;
+  const D = d1 - d0;
+  const vT = v0 * T;
+  return d0 + vT * tau + (10 * D - 6 * vT) * tau ** 3 + (-15 * D + 8 * vT) * tau ** 4 + (6 * D - 3 * vT) * tau ** 5;
+}
+var LAT_TIMES = [1.2, 2, 3];
+var SPEED_SCALES = [1, 0.96, 0.9, 0];
+var FOLLOW_GAP_M = 2;
+var FOLLOW_GAP_S = 0.12;
+function planLocal(inp) {
+  const t = inp.track;
+  const w = inp.weights ?? DEFAULT_PLANNER_WEIGHTS;
+  const lineAt = (s2) => sampleGrid(inp.line, s2, t.ds);
+  const d0 = inp.n - lineAt(inp.s);
+  const lineRate = (lineAt(inp.s + 1) - lineAt(inp.s - 1)) / 2 * inp.v;
+  const d0Dot = inp.nDot - lineRate;
+  const loHere = sampleGrid(inp.lo, inp.s + inp.v * 2, t.ds) - lineAt(inp.s + inp.v * 2);
+  const hiHere = sampleGrid(inp.hi, inp.s + inp.v * 2, t.ds) - lineAt(inp.s + inp.v * 2);
+  const ends = /* @__PURE__ */ new Set([0, Math.round(d0 * 4) / 4, Math.round(inp.prevEndD * 4) / 4]);
+  if (inp.intentD !== null) ends.add(Math.round(inp.intentD * 4) / 4);
+  for (const o of inp.others) {
+    const sO = o.s[Math.min(PLAN_STEPS - 1, 7)];
+    const dO = o.n[Math.min(PLAN_STEPS - 1, 7)] - lineAt(sO);
+    const gap = inp.halfWidM + o.halfWidM + 0.9;
+    for (const side of [-1, 1]) {
+      const e = Math.round((dO + side * gap) * 4) / 4;
+      if (e >= loHere && e <= hiHere) ends.add(e);
+    }
+  }
+  let best = null;
+  let bestBoxed = null;
+  let boxedHit = 0;
+  const nArr = new Float64Array(PLAN_STEPS), sArr = new Float64Array(PLAN_STEPS), vArr = new Float64Array(PLAN_STEPS);
+  const aimArr = new Float64Array(PLAN_STEPS);
+  const dArr = new Float64Array(PLAN_STEPS + 1);
+  for (const endD of ends) {
+    for (const T of LAT_TIMES) {
+      dArr[0] = d0;
+      for (let k = 1; k <= PLAN_STEPS; k++) dArr[k] = quintic(d0, d0Dot, endD, T, k * PLAN_DT);
+      for (const scale2 of SPEED_SCALES) {
+        let s2 = inp.s, v2 = inp.v, edge = 0, effort = 0, prox = 0, collided = false, firstHit = PLAN_STEPS + 1;
+        for (let k = 1; k <= PLAN_STEPS; k++) {
+          const dPrev = dArr[k - 1], d = dArr[k], dNext = dArr[Math.min(PLAN_STEPS, k + 1)];
+          const ds = Math.max(0.5, v2 * PLAN_DT);
+          const kLine = sampleGrid(inp.lineKappa, s2, t.ds);
+          const dss = (dNext - 2 * d + dPrev) / (ds * ds);
+          const kPath = kLine / Math.max(0.3, 1 - kLine * d) + dss;
+          const vCornerLimit = Math.sqrt(inp.limits.lateral(v2) / Math.max(1e-4, Math.abs(kPath)));
+          const tighter = Math.abs(kPath) > Math.abs(kLine) + 1e-4 ? Math.sqrt(Math.max(1e-4, Math.abs(kLine)) / Math.abs(kPath)) : 1;
+          const vEnv = sampleGrid(inp.vLimit, s2 + ds, t.ds) * Math.max(0.6, tighter) * (1 - 5e-3 * Math.abs(d));
+          let vTarget = Math.min(inp.speedCapMs, (scale2 || 1) * Math.min(vCornerLimit, vEnv));
+          if (scale2 === 0) {
+            const L = t.lengthM;
+            for (const o of inp.others) {
+              const nHere = lineAt(s2) + d;
+              const dsO = (o.s[k - 1] - s2 + 1.5 * L) % L - L / 2;
+              if (dsO <= 0 || dsO > 120 || Math.abs(o.n[k - 1] - nHere) > inp.halfWidM + o.halfWidM + 0.4) continue;
+              const oPrev = k >= 2 ? o.s[k - 2] : o.s[0] - (o.s[1] - o.s[0]);
+              const vO = Math.max(0, ((o.s[k - 1] - oPrev + 1.5 * L) % L - L / 2) / PLAN_DT);
+              const gapNeed = inp.halfLenM + o.halfLenM + FOLLOW_GAP_M + FOLLOW_GAP_S * vO;
+              vTarget = Math.min(vTarget, Math.max(0, vO + 0.5 * (dsO - gapNeed)));
+            }
+          }
+          aimArr[k - 1] = vTarget;
+          const aUp = inp.limits.traction(v2), aDown = inp.limits.braking(v2);
+          v2 = vTarget > v2 ? Math.min(vTarget, v2 + aUp * PLAN_DT) : Math.max(vTarget, v2 - aDown * PLAN_DT);
+          s2 += 0.5 * (ds + v2 * PLAN_DT);
+          const lo = sampleGrid(inp.lo, s2, t.ds), hi = sampleGrid(inp.hi, s2, t.ds);
+          const nRaw = lineAt(s2) + d;
+          const n2 = Math.min(hi, Math.max(lo, nRaw));
+          nArr[k - 1] = n2;
+          sArr[k - 1] = s2;
+          vArr[k - 1] = v2;
+          edge += Math.abs(nRaw - n2);
+          effort += dss * dss * ds;
+          for (const o of inp.others) {
+            const L = t.lengthM;
+            const dsO = (o.s[k - 1] - s2 + 1.5 * L) % L - L / 2;
+            const dn = o.n[k - 1] - n2;
+            const marginN = o.hazard ? 1 : 0.5;
+            const marginS = o.hazard ? 2 : 1.5;
+            const overlapS = Math.abs(dsO) < inp.halfLenM + o.halfLenM + marginS;
+            const overlapN = Math.abs(dn) < inp.halfWidM + o.halfWidM + marginN;
+            if (overlapS && overlapN && k * PLAN_DT <= CONFIDENCE_S && (dsO > 0 || o.hazard)) {
+              collided = true;
+              firstHit = Math.min(firstHit, k);
+            }
+            prox += Math.exp(-((dsO / 8) ** 2) - (dn / 1.4) ** 2) * PLAN_DT;
+          }
+        }
+        const progress = (s2 - inp.s + 1.5 * t.lengthM) % t.lengthM - 0.5 * t.lengthM;
+        let lineDev = 0;
+        for (let k = 1; k <= PLAN_STEPS; k++) lineDev += dArr[k] * dArr[k] * PLAN_DT;
+        const cost = -w.progress * progress + (inp.intentD !== null ? w.intent * (endD - inp.intentD) ** 2 : 0) + w.line * lineDev + w.consistency * (endD - inp.prevEndD) ** 2 + w.proximity * prox + w.effort * effort + 5 * edge;
+        const res = {
+          endD,
+          n: Float64Array.from(nArr),
+          s: Float64Array.from(sArr),
+          v: Float64Array.from(vArr),
+          cost,
+          boxedIn: collided,
+          speedScale: scale2,
+          vAim: Float64Array.from(aimArr)
+        };
+        if (collided) {
+          const later = !bestBoxed || firstHit > boxedHit || firstHit === boxedHit && cost < bestBoxed.cost;
+          if (later) {
+            bestBoxed = res;
+            boxedHit = firstHit;
+          }
+          continue;
+        }
+        if (!best || cost < best.cost) best = res;
+        break;
+      }
+    }
+  }
+  if (best) return best;
+  if (bestBoxed) return bestBoxed;
+  const n = new Float64Array(PLAN_STEPS), s = new Float64Array(PLAN_STEPS), v = new Float64Array(PLAN_STEPS);
+  for (let k = 1; k <= PLAN_STEPS; k++) {
+    v[k - 1] = Math.max(0, inp.v - inp.limits.braking(inp.v) * 0.5 * k * PLAN_DT);
+    s[k - 1] = inp.s + inp.v * k * PLAN_DT;
+    n[k - 1] = lineAt(s[k - 1]);
+  }
+  return { endD: 0, n, s, v, cost: Infinity, boxedIn: true, speedScale: 0.9, vAim: Float64Array.from(v) };
+}
+
+// src/lib/net/state-codec.ts
+var f32 = new Float32Array(1);
+var u322 = new Uint32Array(f32.buffer);
+var Q_SCALE = 511 / Math.SQRT1_2;
+var encoder = new TextEncoder();
+var decoder = new TextDecoder();
+var MAX_BUNDLE_BYTES = 12 * 1024;
+
+// src/lib/net/wire.ts
+var CAR_CLASS_RULE_IDS = { any: true, f1: true, gt3: true, hypercar: true, proto: true, stock: true, classic: true, road: true, fs: true };
+var CAR_CLASSES = Object.keys(CAR_CLASS_RULE_IDS);
+
+// src/lib/sim/race-order.ts
+var classifiedTimeS = (r) => r.finishTimeS === null ? null : r.finishTimeS + (r.penaltyS ?? 0);
+var gridOf = (r) => r.grid ?? Number.MAX_SAFE_INTEGER;
+function raceOrder(racers, lapLengthM) {
+  return [...racers].sort((a, b) => {
+    if (!!a.dq !== !!b.dq) return a.dq ? 1 : -1;
+    if (!!a.dnf !== !!b.dnf) return a.dnf ? 1 : -1;
+    const aFin = a.finishTimeS !== null && !a.dnf;
+    const bFin = b.finishTimeS !== null && !b.dnf;
+    if (aFin && bFin) {
+      const la = a.finishLaps ?? Infinity;
+      const lb = b.finishLaps ?? Infinity;
+      if (la !== lb) return lb - la;
+      return classifiedTimeS(a) - classifiedTimeS(b) || a.finishTimeS - b.finishTimeS || gridOf(a) - gridOf(b);
+    }
+    if (aFin !== bFin) {
+      if (lapLengthM === void 0) return aFin ? -1 : 1;
+      const fin = aFin ? a : b;
+      const run = aFin ? b : a;
+      const line = fin.finishLaps === void 0 ? Infinity : fin.finishLaps * lapLengthM;
+      const runnerAhead = run.distM > line;
+      return runnerAhead === aFin ? 1 : -1;
+    }
+    return b.distM - a.distM || gridOf(a) - gridOf(b);
+  });
+}
+
+// src/lib/net/steward/contact-judge.ts
+var SPIN_SLIP_RAD2 = 50 * Math.PI / 180;
+
+// src/lib/sim/race-session.ts
+var GAP_BUCKET_M = 25;
+var CLASSIFICATION_CLOSE_S = 90;
+var wrapHalf3 = (d, L) => ((d + L / 2) % L + L) % L - L / 2;
+var lapPositionM = (distM, lapLengthM) => (distM % lapLengthM + lapLengthM) % lapLengthM;
+var GapTimer = class {
+  /** `bucketM`: distance resolution of the recorded crossing times (m) */
+  constructor(bucketM = GAP_BUCKET_M) {
+    this.bucketM = bucketM;
+  }
+  bucketM;
+  bucketTimes = /* @__PURE__ */ new Map();
+  reset() {
+    this.bucketTimes.clear();
+  }
+  /** Call every frame with every car's distance */
+  record(raceTimeS, distances) {
+    for (const d of distances) this.recordOne(raceTimeS, d);
+  }
+  /** One car's distance this frame; the first car to reach each bucket sets its time */
+  recordOne(raceTimeS, distM) {
+    const bucket = Math.floor(distM / this.bucketM);
+    if (!this.bucketTimes.has(bucket)) this.bucketTimes.set(bucket, raceTimeS);
+    while (this.bucketTimes.size > 4e3) {
+      const oldest = this.bucketTimes.keys().next().value;
+      if (oldest === void 0) break;
+      this.bucketTimes.delete(oldest);
+    }
+  }
+  /** Time since the first car reached `distM` (bucket entry time, minus the time spent inside the bucket) */
+  gapS(raceTimeS, distM, speedMs) {
+    const bucket = Math.floor(distM / this.bucketM);
+    const t = this.bucketTimes.get(bucket);
+    if (t === void 0) return 0;
+    const inBucketS = (distM - bucket * this.bucketM) / Math.max(5, speedMs);
+    return Math.max(0, raceTimeS - t - inBucketS);
+  }
+};
+var SplitTimer = class {
+  constructor(stepM = 10, keepM = 15e3) {
+    this.stepM = stepM;
+    this.keepM = keepM;
+  }
+  stepM;
+  keepM;
+  /** maxT: when the car reached maxD (lastT, the latest call, keeps counting while it sits there) */
+  cars = /* @__PURE__ */ new Map();
+  reset() {
+    this.cars.clear();
+  }
+  /** Call every frame (racing) with a car's race distance; crossing times are interpolated between frames */
+  record(id, raceTimeS, distM) {
+    const step2 = this.stepM;
+    let c = this.cars.get(id);
+    if (!c) {
+      c = { times: /* @__PURE__ */ new Map(), maxD: distM, maxT: raceTimeS, lastT: raceTimeS };
+      this.cars.set(id, c);
+      return;
+    }
+    if (distM > c.maxD) {
+      const k0 = Math.floor(c.maxD / step2) + 1;
+      const k1 = Math.floor(distM / step2);
+      for (let k = k0; k <= k1; k++) {
+        const u = (k * step2 - c.maxD) / (distM - c.maxD);
+        c.times.set(k, c.lastT + (raceTimeS - c.lastT) * u);
+      }
+      c.maxD = distM;
+      c.maxT = raceTimeS;
+      if (c.times.size * step2 > this.keepM * 1.2) {
+        const floor2 = Math.floor((distM - this.keepM) / step2);
+        for (const k of c.times.keys()) if (k < floor2) c.times.delete(k);
+      }
+    }
+    c.lastT = raceTimeS;
+  }
+  /** Race time at which a car passed a race distance; null when it has not (or it is no longer kept) */
+  timeAt(id, distM) {
+    const c = this.cars.get(id);
+    if (!c || distM > c.maxD) return null;
+    const step2 = this.stepM;
+    const k = Math.floor(distM / step2);
+    const t0 = c.times.get(k);
+    const t1 = c.times.get(k + 1);
+    if (t0 === void 0) return t1 ?? null;
+    if (t1 === void 0) {
+      const u = (distM - k * step2) / Math.max(1e-6, c.maxD - k * step2);
+      return t0 + (c.maxT - t0) * Math.min(1, u);
+    }
+    return t0 + (t1 - t0) * ((distM - k * step2) / step2);
+  }
+  /** Time (s) since car `aheadId` passed the point where car `behindId` is now; null without timing there */
+  gapS(raceTimeS, aheadId, behindDistM) {
+    const t = this.timeAt(aheadId, behindDistM);
+    return t === null ? null : Math.max(0, raceTimeS - t);
+  }
+};
+var PlayerSplits = class {
+  history = [];
+  reset() {
+    this.history = [];
+  }
+  compute(timer, raceTimeS, ordered) {
+    const i = ordered.findIndex((r) => r.isPlayer);
+    if (i < 0) return void 0;
+    const me = ordered[i];
+    if (me.finishTimeS !== null) return void 0;
+    const a = i > 0 ? ordered[i - 1] : null;
+    const b = i + 1 < ordered.length ? ordered[i + 1] : null;
+    const aheadS = a ? timer.gapS(raceTimeS, a.id, me.distM) ?? (a.distM - me.distM) / Math.max(5, me.speedMs) : null;
+    const behindS = b && b.finishTimeS === null ? timer.gapS(raceTimeS, me.id, b.distM) ?? (me.distM - b.distM) / Math.max(5, b.speedMs) : null;
+    this.history.push({ t: raceTimeS, ahead: a?.id ?? null, aheadS, behind: b?.id ?? null, behindS });
+    while (this.history.length > 2 && this.history[1].t < raceTimeS - SPLIT_TREND_S) this.history.shift();
+    const old = this.history[0];
+    const trend = (now, then, same) => now !== null && then !== null && same && raceTimeS - old.t > 1 ? now - then : void 0;
+    return {
+      ahead: a && aheadS !== null ? { driverCode: a.code, teamColorHex: a.color, gapS: aheadS, changeS: trend(aheadS, old.aheadS, old.ahead === a.id) } : void 0,
+      behind: b && behindS !== null ? { driverCode: b.code, teamColorHex: b.color, gapS: behindS, changeS: trend(behindS, old.behindS, old.behind === b.id) } : void 0
+    };
+  }
+};
+var SPLIT_TREND_S = 4;
+var lapsAtFlag = (r, totalLaps) => r.finishLaps ?? totalLaps;
+function classify(ordered, lapLengthM, totalLaps, final) {
+  const winner = ordered[0];
+  const winnerTime = winner ? classifiedTimeS(winner) : null;
+  const winnerLaps = winner && winner.finishTimeS !== null && !winner.dnf ? lapsAtFlag(winner, totalLaps) : null;
+  return ordered.map((r, i) => {
+    const time = classifiedTimeS(r);
+    const finished = r.finishTimeS !== null && !r.dnf;
+    const lapsCompleted = finished ? Math.min(totalLaps, lapsAtFlag(r, totalLaps)) : Math.max(0, Math.min(totalLaps, Math.floor(r.distM / lapLengthM)));
+    const lapsDown = winnerLaps === null || i === 0 ? 0 : finished ? Math.max(0, winnerLaps - lapsCompleted) : Math.max(0, Math.floor((winnerLaps * lapLengthM - r.distM) / lapLengthM));
+    const dnf = !!r.dnf || !!r.dq || final && !finished;
+    const dnfReason = !dnf ? void 0 : r.dnfReason ?? (r.dq ? "track_limits" : final && !finished ? "time_limit" : void 0);
+    return {
+      position: i + 1,
+      id: r.id,
+      driverCode: r.code,
+      name: r.name,
+      teamColorHex: r.color,
+      isPlayer: r.isPlayer,
+      finishTimeS: finished ? time : null,
+      gapS: i > 0 && finished && lapsDown === 0 && time !== null && winnerTime !== null ? time - winnerTime : null,
+      lapsDown,
+      lapsCompleted,
+      bestLapMs: r.bestLapMs,
+      dnf,
+      dq: r.dq || void 0,
+      dnfReason,
+      penaltyS: r.penaltyS ? r.penaltyS : void 0
+    };
+  });
+}
+function classificationClosed(ordered, raceTimeS, closeS = CLASSIFICATION_CLOSE_S) {
+  const winner = ordered[0];
+  if (!winner || winner.finishTimeS === null || winner.dnf) return false;
+  return ordered.every((r) => r.finishTimeS !== null || r.dnf) || raceTimeS - winner.finishTimeS > closeS;
+}
+var LapClock = class {
+  constructor(lapLengthM) {
+    this.lapLengthM = lapLengthM;
+  }
+  lapLengthM;
+  distM = 0;
+  /** Race distance on the grid, at the last reset (m) */
+  startDistM = 0;
+  finishTimeS = null;
+  /** Laps completed when the car took the flag; null while running */
+  finishLaps = null;
+  bestLapMs = null;
+  lastLapMs = null;
+  /** Laps completed so far (line crossings counted from the grid) */
+  lapsDone = 0;
+  /** Time of the lap just completed, also when too short to count as a lap time (ms); null before the first */
+  lastCrossingLapMs = null;
+  prevS = 0;
+  lapStartS = 0;
+  currentLapInvalid = false;
+  /** Completed laps recorded so Flashback can truncate laps completed inside the rewound window and restore true `lapStartS` */
+  completedLaps = [];
+  /** Starts from the grid: a car behind the line has a negative distance */
+  reset(sMeters) {
+    const L = this.lapLengthM;
+    this.prevS = sMeters;
+    this.distM = sMeters > L / 2 ? sMeters - L : sMeters;
+    this.startDistM = this.distM;
+    this.finishTimeS = null;
+    this.finishLaps = null;
+    this.bestLapMs = null;
+    this.lastLapMs = null;
+    this.lastCrossingLapMs = null;
+    this.lapsDone = 0;
+    this.lapStartS = 0;
+    this.currentLapInvalid = false;
+    this.completedLaps.length = 0;
+  }
+  /** The laps completed so far, first lap first: number, time (ms; null for one from before a rejoin the host missed), valid for the lap boards */
+  completed() {
+    return this.completedLaps.map((l) => ({ lap: l.lap, ms: Number.isFinite(l.lapMs) ? Math.round(l.lapMs) : null, valid: l.valid }));
+  }
+  /**
+   * Back in a race after the page was reloaded (`MultiplayerRace.resumeAt`): at track position `sMeters` and race
+   * distance `distM`, at race time `raceTimeS`, with the laps the host has of this car (ms; null where one never
+   * reached it). The lap under way counts from now, and never as a best lap
+   */
+  resume(sMeters, distM, raceTimeS, laps, bestLapMs) {
+    const L = this.lapLengthM;
+    this.prevS = sMeters;
+    this.distM = distM;
+    this.finishTimeS = null;
+    this.finishLaps = null;
+    this.lapsDone = Math.max(0, Math.floor(distM / L));
+    this.completedLaps.length = 0;
+    this.lastLapMs = null;
+    this.lastCrossingLapMs = null;
+    const known = laps.filter((ms) => typeof ms === "number" && ms > 0);
+    const avgMs = known.length > 0 ? known.reduce((a, b) => a + b, 0) / known.length : 0;
+    let endS = 0;
+    for (let i = 0; i < this.lapsDone; i++) {
+      const ms = laps[i] ?? null;
+      const startS = endS;
+      endS = Math.min(raceTimeS, endS + (ms ?? avgMs) / 1e3);
+      this.completedLaps.push({ lap: i + 1, startS, endS, lapMs: ms ?? NaN, valid: ms !== null });
+      if (ms !== null) {
+        this.lastCrossingLapMs = ms;
+        if (ms > 1e3) this.lastLapMs = ms;
+      }
+    }
+    this.bestLapMs = bestLapMs;
+    this.lapStartS = raceTimeS;
+    this.currentLapInvalid = true;
+  }
+  /** Marks the lap under way invalid (e.g. Flashback) so it never counts as this race's best lap */
+  invalidateCurrentLap() {
+    this.currentLapInvalid = true;
+  }
+  /** Rewinds the clock cleanly to a restored track distance `sMeters` (and optional recorded cumulative `distM`) */
+  rewindTo(sMeters, raceTimeS, distM) {
+    const L = this.lapLengthM;
+    if (distM !== void 0 && Number.isFinite(distM)) {
+      this.distM = Math.round((distM - sMeters) / L) * L + sMeters;
+    } else {
+      this.distM += wrapHalf3(sMeters - this.prevS, L);
+    }
+    this.prevS = sMeters;
+    this.lapsDone = Math.max(0, Math.floor(this.distM / L));
+    if (this.finishTimeS !== null && raceTimeS < this.finishTimeS) {
+      this.finishTimeS = null;
+      this.finishLaps = null;
+    }
+    let keptCount = this.completedLaps.length;
+    while (keptCount > 0 && this.completedLaps[keptCount - 1].lap > this.lapsDone) {
+      keptCount--;
+    }
+    const dropped = keptCount < this.completedLaps.length;
+    if (dropped) {
+      this.completedLaps.length = keptCount;
+      this.bestLapMs = null;
+      this.lastLapMs = null;
+      this.lastCrossingLapMs = null;
+      for (const entry of this.completedLaps) {
+        this.lastCrossingLapMs = entry.lapMs;
+        if (entry.lapMs > 1e3) this.lastLapMs = Math.round(entry.lapMs);
+        if (entry.valid && entry.lapMs > 1e3 && (this.bestLapMs === null || entry.lapMs < this.bestLapMs)) {
+          this.bestLapMs = Math.round(entry.lapMs);
+        }
+      }
+      this.lapStartS = keptCount > 0 ? this.completedLaps[keptCount - 1].endS : 0;
+    }
+    if (this.lapStartS > raceTimeS) this.lapStartS = raceTimeS;
+  }
+  /** Laps completed by race time `raceTimeS` (s): a timed race's count when its time ran out (race-length.ts) */
+  lapsDoneAt(raceTimeS) {
+    let n = 0;
+    for (const lap of this.completedLaps) if (lap.endS <= raceTimeS && lap.lap > n) n = lap.lap;
+    return n;
+  }
+  /**
+   * A timed race's lap count turned out lower than the one this car ran on (another car's own count of its laps came
+   * in after this car had crossed the line): it took the flag at the crossing that completed `laps`, then. True when
+   * that finished it
+   */
+  finishAtLap(laps) {
+    if (this.finishTimeS !== null || this.lapsDone < laps) return false;
+    const crossing = this.completedLaps.find((l) => l.lap === laps);
+    if (!crossing) return false;
+    this.finishTimeS = crossing.endS;
+    this.finishLaps = laps;
+    return true;
+  }
+  /**
+   * Call every frame once the race runs; returns true on the frame the car takes the flag: at the race distance, or
+   * on its first line crossing once the chequered flag is out (`flagOut`: someone has finished), as a lapped car does
+   */
+  update(sMeters, raceTimeS, totalLaps, flagOut = false) {
+    const L = this.lapLengthM;
+    this.distM += wrapHalf3(sMeters - this.prevS, L);
+    this.prevS = sMeters;
+    const laps = Math.floor(this.distM / L);
+    if (laps > this.lapsDone && this.finishTimeS === null) {
+      const lapMs = (raceTimeS - this.lapStartS) * 1e3;
+      this.lastCrossingLapMs = lapMs;
+      const valid = !this.currentLapInvalid;
+      this.currentLapInvalid = false;
+      this.completedLaps.push({ lap: laps, startS: this.lapStartS, endS: raceTimeS, lapMs, valid });
+      if (valid && lapMs > 1e3 && (this.bestLapMs === null || lapMs < this.bestLapMs)) this.bestLapMs = Math.round(lapMs);
+      if (lapMs > 1e3) this.lastLapMs = Math.round(lapMs);
+      this.lapsDone = laps;
+      this.lapStartS = raceTimeS;
+      if (laps >= totalLaps || flagOut) {
+        this.finishTimeS = raceTimeS;
+        this.finishLaps = Math.min(laps, totalLaps);
+        return true;
+      }
+    }
+    return false;
+  }
+};
+
+// src/lib/sim/ai-opponents.ts
+var clamp11 = (x, lo, hi) => x < lo ? lo : x > hi ? hi : x;
+var EMPTY_AI_INPUTS = Object.freeze({});
+function offQualifyingTyres(sim2) {
+  const q = sim2.qualifyingCompound;
+  if (!q || sim2.tireCompound !== q) return;
+  const slots = sim2.tyreCompounds ?? [];
+  const next = slots[slots.indexOf(q) + 1];
+  if (next && next !== "intermediate" && next !== "wet") sim2.tireCompound = next;
+}
+var _aiSampleBuf = createTrackSampleBuffer();
+var _aiAheadBuf = createTrackSampleBuffer();
+var _aiPathBuf = createTrackSampleBuffer();
+var _aiHeadingBuf = createTrackSampleBuffer();
+var _aiLateralBuf = createTrackSampleBuffer();
+var _aiJudgeBuf = createTrackSampleBuffer();
+var PLAYER_CODE = "YOU";
+var PLAYER_COLOR = "#E10600";
+var PLAN_DEFEND_IDS = /* @__PURE__ */ new Set(["amg-gt3", "lc26"]);
+var defendsOnPlanLine = (vehicleId) => tracksOwnPlanChecks(vehicleId) || PLAN_DEFEND_IDS.has(vehicleId);
+var CAR_LEN_M = 5;
+var CAR_WID_M = 1.95;
+var PASS_SPACING_M = 2.5;
+var ALONGSIDE_SPACING_M = 2.9;
+var DEFAULT_RACECRAFT = {
+  passSpacingM: PASS_SPACING_M,
+  alongsideSpacingM: ALONGSIDE_SPACING_M,
+  reactGapS: 0.42,
+  pullOutBaseM: 3,
+  pullOutClosingS: 0.9,
+  attackPush: 0.017,
+  followRelAccel: 6,
+  followFadeM: 25,
+  dirtyAirMargin: 0.12,
+  plannerIntent: 4,
+  plannerLine: 0.15,
+  plannerProximity: 25,
+  plannerConsistency: 0.4,
+  defendLookM: 55,
+  defendClosingMs: 0.6,
+  defendReachM: 2.9,
+  defendRoomS: 0.8,
+  startLaneMaxM: 900,
+  alongsideReachM: 2.5,
+  squeezeYield: 1,
+  predictS: 1.5,
+  playerMarginM: 0.4,
+  roomPlayerOnly: 1,
+  pathSidePlayerOnly: 1,
+  sandwichMiddle: 1,
+  yawMargin: 1,
+  predictAiLat: 1,
+  predictAiLatWet: 0,
+  followStop: 1,
+  followClosingOnly: 0,
+  earlyHazard: 0,
+  passCooldownS: 0,
+  followWet: 1,
+  sideLanes: 0,
+  autopilotRacecraft: 2,
+  autopilotRacedAsAi: 0,
+  planBiasShare: 0.25,
+  planBiasFloorMs2: 0.5,
+  planOffLinePace: 0.012,
+  planLap1Own: 1,
+  planCornerShare: 0.5,
+  planUrgentShare: 0.5,
+  planPlayerMarginM: 1,
+  planDefendReachM: 0.5,
+  planAids: 0,
+  vscHold: 1,
+  yellowHold: 1,
+  problemPass: 1
+};
+var PATH_STEP_S = 0.1;
+var AVOID_RATE_MS = 4;
+var PATH_SPREAD_MS = 1;
+var PATH_SPREAD_LAT_MS = 0.25;
+var PATH_TRACK_LAG_S = 0.35;
+var MAX_PATH_STEPS = 64;
+var PATH_AHEAD_M = 60;
+var PATH_BEHIND_M = 30;
+var TRAFFIC_AHEAD_M = 90;
+var TRAFFIC_BEHIND_M = 110;
+var PATH_DECAY = new Float64Array(MAX_PATH_STEPS);
+for (let k = 1; k <= MAX_PATH_STEPS; k++) PATH_DECAY[k - 1] = Math.exp(-(k * PATH_STEP_S) / PATH_TRACK_LAG_S);
+var byDistDesc = (a, b) => b.distM - a.distM;
+var BIAS_RATE_MS = 2.2;
+var PULL_OUT_RATE_MS = 3.2;
+var LIGHT_INTERVAL_S = 1;
+var GAP_BUCKET_M2 = 10;
+var BASE_CAUTION = 0.3;
+var MISTAKE_APEX_SCALE = 1.06;
+function followCapMs(ahead, gapM, rc = DEFAULT_RACECRAFT, classDecelMs2 = 32, dryDecelMs2 = classDecelMs2, towLossMs2 = 0) {
+  const decelAhead = Math.max(0, -(ahead.telemetry.longitudinalG ?? 0) * 9.81);
+  const vAhead = Math.max(0, ahead.vxMs);
+  const wetGripRatio = clamp11(classDecelMs2 / Math.max(1, dryDecelMs2), 0.3, 1);
+  const wetFactor = clamp11((1 - wetGripRatio) / 0.55, 0, 1);
+  const close = Math.max(0, Math.min(1, (rc.followFadeM - gapM) / Math.max(5, rc.followFadeM - 5)));
+  const brakeThresh = 5 * wetGripRatio;
+  const margin = 2.5 + 2.5 * wetFactor + (decelAhead > brakeThresh ? (0.12 + 0.12 * wetFactor) * vAhead * close : 0);
+  const tow = Math.max(0, towLossMs2);
+  const relAccel = Math.max(0.5, rc.followRelAccel * wetGripRatio - tow);
+  const lead = Math.max(0, vAhead - (0.2 + 0.15 * wetFactor) * decelAhead * close) + Math.sqrt(2 * relAccel * Math.max(0, gapM - margin));
+  if (rc.followStop <= 0 || decelAhead <= brakeThresh) return lead;
+  const room = 2 * Math.max(1, classDecelMs2 - tow) * Math.max(0, gapM - margin);
+  const dryMargin = dryDecelMs2 >= 28 ? 0.3 : 0.25;
+  const k = 1 + (dryMargin + 0.2 * wetFactor) * rc.followStop;
+  const stop = rc.followClosingOnly > 0 ? Math.sqrt(vAhead * vAhead + room / k) : Math.sqrt(Math.max(0, (room + vAhead * vAhead) / k));
+  return Math.min(lead, stop);
+}
+function cornerLimitedShare(plan, s, vMs, lookM) {
+  const ds = plan.track.ds;
+  let vMin = Infinity;
+  for (let d = 0; d <= lookM; d += 5) {
+    const v = sampleGrid(plan.v, s + d, ds);
+    if (sampleGrid(plan.vOpen, s + d, ds) > v + 0.05) continue;
+    vMin = Math.min(vMin, v);
+  }
+  return clamp11((1.15 - vMin / Math.max(1, vMs)) / 0.15, 0, 1);
+}
+function damagedGrip(damage) {
+  if (damage.pristine) return 1;
+  const g = damage.effects().wheelGripMult;
+  const axle3 = (a, b) => 0.7 * Math.min(a, b) + 0.3 * Math.max(a, b);
+  return Math.min(1 - 0.35 * damage.overall, axle3(g[0], g[1]), axle3(g[2], g[3]));
+}
+var PLAN_GRIP = 0.97;
+var RACE_GRIP_MARGIN = 0.04;
+function raceFuelPlanGrip(vehicle, lineId) {
+  const checked = planCheckFor(vehicle ?? "", lineId)?.maxGrip;
+  return Math.max(PLAN_GRIP, checked !== void 0 ? checked - RACE_GRIP_MARGIN : PLAN_GRIP + 0.03);
+}
+var PLAN_MEMO_MAX = 48;
+var PLAN_WET_OFF_LINE_M = 2.1;
+function launchReactionS(skill, draw, badDraw) {
+  const k = clamp11(skill / 100, 0, 1);
+  const react = 0.3 - 0.13 * k + (draw - 0.5) * 0.1;
+  const badChance = 0.17 - 0.13 * k;
+  const bogged = badDraw < badChance ? 0.2 + 0.3 * (badDraw / badChance) : 0;
+  return react + bogged;
+}
+var lc26Bases = /* @__PURE__ */ new WeakMap();
+function driveHooksFor(sim2, track2) {
+  const L = track2.totalLengthM;
+  if (typeof sim2.aiBaseSpeedProfile === "function") {
+    const baseOf = sim2.aiBaseSpeedProfile.bind(sim2);
+    const base5 = baseOf();
+    const hooks = {
+      base: base5,
+      env: decelEnvelope(base5, L),
+      setTarget: (v) => sim2.aiTargetSpeedMs = v,
+      setSteerGain: (g) => sim2.aiSteerGain = g,
+      // A car's own driver learns its corners' grip as it laps (F12026CarSim's `OwnCornerLearning`): a new profile
+      // when it has learnt something
+      refresh: () => {
+        const now = baseOf();
+        if (now === hooks.base) return false;
+        hooks.base = now;
+        hooks.env = decelEnvelope(now, L);
+        return true;
+      }
+    };
+    return hooks;
+  }
+  const driver = sim2.aiDriver;
+  if (driver instanceof RacingLineDriver) {
+    let perTrack = lc26Bases.get(track2);
+    if (!perTrack) lc26Bases.set(track2, perTrack = /* @__PURE__ */ new Map());
+    const cache4 = perTrack;
+    const entryFor = (grip2) => {
+      const key = `${sim2.aeroPreset}@${grip2}`;
+      let entry2 = cache4.get(key);
+      if (!entry2) {
+        const base5 = computeSpeedProfile(track2.samples, withPlanningGrip(createLc26ProfileCarModel(sim2.aeroPreset), grip2)).speedMs;
+        entry2 = { base: base5, env: decelEnvelope(base5, L) };
+        cache4.set(key, entry2);
+      }
+      return entry2;
+    };
+    let grip = sim2.aiPlanGrip?.() ?? 1;
+    const entry = entryFor(grip);
+    const hooks = {
+      base: entry.base,
+      env: entry.env,
+      setTarget: (v) => driver.targetSpeedMs = v,
+      setSteerGain: (g) => driver.steerGain = g,
+      refresh: () => {
+        const now = sim2.aiPlanGrip?.() ?? 1;
+        if (now === grip) return false;
+        grip = now;
+        const next = entryFor(grip);
+        hooks.base = next.base;
+        hooks.env = next.env;
+        return true;
+      }
+    };
+    return hooks;
+  }
+  return null;
+}
+var classOf = (sim2) => sim2.vehicleId === "amg-gt3" || (sim2.racingLineId ?? "f1") !== "f1" ? "gt3" : "f1-2026";
+var CONTACT_MASS_KG = 778;
+var CONTACT_YAW_INERTIA_KGM2 = 1120;
+var CONTACT_MAX_POS_M = 0.25;
+var CONTACT_MAX_DV_MS = 6;
+var CONTACT_MAX_DYAW_RADS = 0.25;
+var fieldContactYawCap = (impactMs) => clamp11(0.25 + 0.09 * impactMs, CONTACT_MAX_DYAW_RADS, 2.5);
+var fieldContactDvCap = (impactMs) => Math.max(CONTACT_MAX_DV_MS, 2 + 1.3 * impactMs);
+var contactBoxOf = (sim2) => sim2.contactBox ?? DEFAULT_CONTACT_BOX;
+var QUALIFYING_GRID_SHOW_S = 8;
+var YELLOW_PACE = 0.93;
+var DOUBLE_YELLOW_PACE = 0.72;
+var VSC_HOLD_GAP_S = 0.5;
+var yellowPaceShare = (level) => level === 2 ? DOUBLE_YELLOW_PACE : level > 0 ? YELLOW_PACE : 1;
+var SLOW_PROBLEM_SHARE = 0.7;
+var SLOW_PROBLEM_DAMAGED_SHARE = 0.8;
+var SLOW_PROBLEM_DAMAGED_GRIP = 0.9;
+var SLOW_PROBLEM_S = 3;
+var SLOW_HELD_S = 1.5;
+var DOUBLE_STOPPED_MS = 2;
+var HAZARD_LAUNCH_MAX_S = 40;
+var HAZARD_STALL_AFTER_S = 8;
+var hasLaunched = (speedMs, roadSpeedMs) => speedMs >= Math.max(12, 0.5 * roadSpeedMs);
+var QUEUE_GAP_M = 12;
+var QUEUE_GAP_S = 1;
+var QUEUE_DV_MS = 3;
+var DOUBLE_CLUSTER_M = 250;
+var DOUBLE_ON_S = 0.5;
+var DOUBLE_OFF_S = 2;
+var BLUE_FLAG_S = 1.2;
+var BLUE_FLAG_M = 90;
+var RETIRED_REMOVE_S = 20;
+var WEATHER_CALL_EVERY_S = 0.25;
+var CONTACT_EPISODE_S = 0.3;
+var _obbA = {
+  x: 0,
+  y: 0,
+  z: 0,
+  fwdX: 0,
+  fwdZ: 1,
+  vx: 0,
+  vz: 0,
+  yawRateRadS: 0,
+  massKg: CONTACT_MASS_KG,
+  yawInertiaKgM2: CONTACT_YAW_INERTIA_KGM2,
+  halfLengthM: 0,
+  halfWidthM: 0
+};
+var _obbB = { ..._obbA };
+function fillObb(sim2, out) {
+  const q = sim2.worldQuaternion;
+  let fx = 2 * (q.x * q.z + q.w * q.y);
+  let fz = 1 - 2 * (q.x * q.x + q.y * q.y);
+  const fl = Math.hypot(fx, fz) || 1;
+  fx /= fl;
+  fz /= fl;
+  out.x = sim2.worldPosition.x;
+  out.y = sim2.worldPosition.y;
+  out.z = sim2.worldPosition.z;
+  out.fwdX = fx;
+  out.fwdZ = fz;
+  out.vx = sim2.vxMs * fx + sim2.vyMs * fz;
+  out.vz = sim2.vxMs * fz - sim2.vyMs * fx;
+  out.yawRateRadS = -sim2.yawRateRadS;
+  const box25 = contactBoxOf(sim2);
+  out.halfLengthM = box25.halfLengthM;
+  out.halfWidthM = box25.halfWidthM;
+  out.centreAheadM = box25.centreAheadM;
+  out.massKg = sim2.contactMassKg ?? CONTACT_MASS_KG;
+  out.yawInertiaKgM2 = sim2.contactYawInertiaKgM2 ?? CONTACT_YAW_INERTIA_KGM2;
+}
+function applyObbDeltas(sim2, pos, vel, yaw, maxDv = CONTACT_MAX_DV_MS, maxYaw = CONTACT_MAX_DYAW_RADS) {
+  if (!sim2.applyRigidBodyCollision) return;
+  const pl = Math.hypot(pos[0], pos[1]);
+  const ps = pl > CONTACT_MAX_POS_M ? CONTACT_MAX_POS_M / pl : 1;
+  const vl = Math.hypot(vel[0], vel[1]);
+  const vs = vl > maxDv ? maxDv / vl : 1;
+  const y = clamp11(yaw, -maxYaw, maxYaw);
+  sim2.applyRigidBodyCollision(pos[0] * ps, pos[1] * ps, vel[0] * vs, vel[1] * vs, y);
+  _applied.dvx = vel[0] * vs;
+  _applied.dvz = vel[1] * vs;
+  _applied.dyaw = y;
+}
+var _applied = { dvx: 0, dvz: 0, dyaw: 0 };
+var emptyStats = () => ({
+  offTracks: 0,
+  wallHits: 0,
+  stuckRecoveries: 0,
+  contacts: 0,
+  mistakes: 0,
+  spins: 0,
+  marshalRecoveries: 0,
+  passes: 0,
+  lapTimesMs: [],
+  lapPositions: []
+});
+var AiOpponentField = class _AiOpponentField {
+  constructor(track2, player, drivers = AI_DRIVERS, environment, options = {}) {
+    this.track = track2;
+    this.player = player;
+    this.damageLevel = options.damage ?? "reduced";
+    this.localPlanner = options.localPlanner ?? false;
+    this.rc = { ...DEFAULT_RACECRAFT, ...options.racecraft ?? {} };
+    this.gridOrder = options.gridOrder ?? "pace";
+    this.playerGrid = options.playerGrid ?? "back";
+    this.environment = environment ?? new TrackEnvironment(track2);
+    this.pitLane = track2.pitLane ?? null;
+    this.ownsEnvironment = !environment;
+    this.spectate = options.spectate ?? false;
+    this.classId = options.classId ?? classOf(player);
+    this.trackId = options.trackId ?? track2.id ?? DEFAULT_TRACK_ID;
+    this.skillLevel = clamp11(options.skill ?? AI_SKILL_DEFAULT, 0, 100);
+    this.mods = aiSkillModifiers(this.skillLevel);
+    this.seed = (options.seed ?? Math.floor(Math.random() * 2 ** 31)) >>> 0;
+    this.rng = seededRng(this.seed);
+    this.learning = options.learning ?? true;
+    this.persistLearning = options.persistLearning ?? false;
+    this.corners = cornerSections(track2);
+    const library = options.library ?? AI_TUNING_LIBRARY;
+    let tuning = null;
+    for (const [i, d] of drivers.entries()) {
+      const sim2 = options.peers?.[i] ?? (player.createAiPeerCar ? player.createAiPeerCar() : new F1Physics2026(track2));
+      sim2.assistPreset = "pro";
+      sim2.setLiveTuner?.({ absLevel: 0, tcLevel: 0 });
+      sim2.aiAutopilot = true;
+      sim2.aiSelfRecovery = false;
+      sim2.autoGearbox = true;
+      if ("aiKickdown" in sim2) sim2.aiKickdown = tracksOwnPlanChecks(sim2.vehicleId ?? "");
+      sim2.aiPaceScale = d.pace;
+      tuning ??= new AiTrackTuning(track2, resolveAiTuning({ classId: this.classId, vehicleId: sim2.vehicleId, trackId: this.trackId }, library));
+      const car = this.makeCar(`ai_${d.code}`, d.code, d.teamColorHex, sim2, sim2, d.pace);
+      car.aggression = clamp11(d.aggression ?? 0, -1, 1);
+      car.consistencyBias = clamp11(d.consistencyBias ?? 0, -0.2, 0.2);
+      car.displayName = d.name;
+      car.hooks = driveHooksFor(sim2, track2);
+      this.cars.push(car);
+    }
+    this.tuning = tuning ?? new AiTrackTuning(track2, resolveAiTuning({ classId: this.classId, trackId: this.trackId }, library));
+    this.cornerAt = new Int16Array(this.tuning.n);
+    for (let i = 0; i < this.tuning.n; i++) {
+      const s = i * track2.totalLengthM / this.tuning.n;
+      this.cornerAt[i] = this.corners.findIndex((c) => inSection(s, c.fromM, c.toM, track2.totalLengthM));
+    }
+    if (!this.spectate) {
+      this.playerCar = this.makeCar("player", PLAYER_CODE, PLAYER_COLOR, player, null, 1);
+      this.cars.push(this.playerCar);
+    }
+    for (const car of this.cars) this.allSims.push(car.sim);
+    for (const car of this.cars) if (car.ai) car.ai.raceControl = this.raceControlFor(car.ai);
+    this.applySkill();
+  }
+  track;
+  player;
+  phase = "racing";
+  /**
+   * False until startRace: the shell builds a spare field in the menus, and a field that never started is not a race
+   * (its `phase` only says where a started race would be)
+   */
+  started = false;
+  /**
+   * Race length; the player's flag ends their race (the AI cars finish their own lap and keep circulating). In a timed
+   * race (`raceMinutes`) an estimate, worked out at the start from the field's own pace: the pit plans and stints read
+   * it, no lap clock runs to it (race-length.ts)
+   */
+  raceLaps = 5;
+  /** A timed race's time (min, race-length.ts), read at the next `startRace`; undefined: a race over `raceLaps` */
+  raceMinutes = void 0;
+  /** A timed race's lap count once its time is up (null before, and in a race over laps) */
+  finalLaps = null;
+  /** The laps every lap clock runs to this frame (`lapsToRunNow`) */
+  lapsNow = 5;
+  /** Pit stops every car has to make this race (RaceSetup.pitStops); each one missed is +30 s at the flag */
+  pitStopsRequired = 0;
+  /** Open-wheel mandatory two-dry-compound rule (race-rules.ts); active when `pitStopsRequired >= 1` */
+  twoDryCompounds = false;
+  /**
+   * The race rule Fuel use (race-fuel.ts), read at the next `startRace`: every car on the fuel its own lap needs for
+   * the distance and a reserve, burnt as it races. Off: each on its garage's fixed load, burning none
+   */
+  fuelUse = false;
+  /** Each car's measured lap of fuel (`raceFuelLapOf`), by car, line and grip: a restart measures nothing again */
+  fuelLaps = /* @__PURE__ */ new Map();
+  /** Wet-to-dry 2-lap DRS re-enable lockout for rear-flap DRS races (2011–2025) */
+  wetDrsLockout = new WetDrsLockout();
+  /** The circuit's pit lane (null: none, and no stops) */
+  pitLane;
+  /** The weather's tyre calls and the pit entry the cars share (pit/ai-weather-tyres.ts); made a few times a second */
+  weatherTyres = new AiWeatherTyres();
+  weatherCallAtS = 0;
+  lightsOn = 0;
+  /** Track evolution and aero wake shared by every car on the track */
+  environment;
+  /** True when the field updates `environment` itself (none was given); otherwise its owner does, every car included */
+  ownsEnvironment;
+  cars = [];
+  /** The player's car among `cars` (set once with them; null when spectating) */
+  playerCar = null;
+  /**
+   * The status's copy of race control's calls on the player (`playerCalls`), made again only when they change: the
+   * calls it was made from (the list's length and its last call) and the copy
+   */
+  playerCallsSeen = { length: 0, last: void 0, copy: void 0 };
+  /** Every car's physics, AI cars in grid order then the player */
+  allSims = [];
+  lightsTimerS = 0;
+  holdS = 0;
+  raceTimeS = 0;
+  /** True during a rolling start's formation approach before the green flag drops */
+  rollingFormation = false;
+  /** Formation speed (m/s) held by the AI field during a rolling start */
+  rollingPaceMs = 0;
+  /** Race time (s) when the green flag dropped on a rolling start */
+  rollingGreenAtS = 0;
+  /** Seconds the P1 leader has been stalled during a rolling formation */
+  rollingLeaderStallS = 0;
+  /** Maximum race time (s) for a rolling formation before safety green-flag release */
+  rollingMaxWaitS = 0;
+  /** Monotonic stage order of the rolling start (0=formation, 1=ready, 2=3, 3=2, 4=1) */
+  rollingStageOrder = 0;
+  /** Approximate distance remaining for P1 to reach Start/Finish during rolling formation (m) */
+  rollingDistanceToLineM = 0;
+  /** Race time at which the first car reached each distance bucket (gap timing) */
+  /** Time gaps to the leader at the same point of the track (finer buckets than a multiplayer race's) */
+  gapTimer = new GapTimer(GAP_BUCKET_M2);
+  /** Every car's time at points of race distance (split gaps to the player's neighbours, DRS gaps) */
+  splitTimer = new SplitTimer();
+  playerSplits = new PlayerSplits();
+  // ---- AI tuning, skill and learning
+  classId;
+  trackId;
+  tuning;
+  /** The corners each car learns (each turn with its braking straight) */
+  corners;
+  cornerAt;
+  skillLevel;
+  mods;
+  seed;
+  learning;
+  persistLearning;
+  spectate;
+  /** Last contact time per car pair (a touch is counted once) */
+  /** Last contact time per pair of field slots (key: lower slot × 256 + higher slot) */
+  contactAt = /* @__PURE__ */ new Map();
+  /**
+   * Where two touching cars were and how they moved across the road at the first touch, before any push of the
+   * contact (same key as `contactAt`): race control judges a contact on these, not on the cars bouncing apart. A
+   * touch within CONTACT_EPISODE_S of the last one is the same contact
+   */
+  firstTouch = /* @__PURE__ */ new Map();
+  rng;
+  /** Damage from contact and barriers (from the next start) */
+  damageLevel;
+  /** Incidents this frame for race control: contacts (with who hit whom), damage, retirements */
+  incidents = [];
+  /** Races started on this field (each one rolls its own damage dice) */
+  raceCount = 0;
+  /** The local planner is on (cars on drive plans) */
+  localPlanner;
+  /** Racecraft knobs */
+  rc;
+  /** Whether the car being planned predicts the other cars' moves across (predictAiLat, and in the wet predictAiLatWet) */
+  predictShare = 1;
+  /** The braking the class's cars plan on behind traffic (m/s²) */
+  get classDecelMs2() {
+    return this.classId === "gt3" ? 16 : 32;
+  }
+  /** Cached dry GGV limits per vehicleId for closed-wheel follow-mode braking deceleration */
+  followLimits = /* @__PURE__ */ new Map();
+  dryFollowCapDecelMs2(sim2) {
+    if (this.classId === "f1-2026") return 32;
+    const id = sim2.vehicleId;
+    if (!id || !(id in GGV_TABLES)) return 12;
+    let lim = this.followLimits.get(id);
+    if (!lim) {
+      lim = carLimitsFor(id, 1);
+      this.followLimits.set(id, lim);
+    }
+    return lim.braking(Math.max(15, sim2.vxMs));
+  }
+  /** The braking the follow rule takes for the car being planned: class/car capability × weather grip (followWet) */
+  dryFollowDecelMs2 = 32;
+  followDecelMs2 = 32;
+  /** Braking deceleration used for followCapMs (uses measured GT3/road braking so packs don't brake-check 100 m early) */
+  followStopDecelMs2 = 32;
+  dryFollowStopDecelMs2 = 32;
+  /** The braking the tow takes from the car being planned (`towBrakeLossMs2`): followCapMs takes it off its brakes */
+  followTowLossMs2 = 0;
+  /** The room to the player's car the car being planned keeps (`playerMarginM`, more for some, `planPlayerMarginM`) */
+  playerMarginNowM = DEFAULT_RACECRAFT.playerMarginM;
+  /** Grid of the next race */
+  gridOrder;
+  playerGrid;
+  /** Added to every driver's temperament (`RACE_AGGRESSION_OFFSET`): the race setup's clean / normal / hard */
+  aggressionAdd = 0;
+  /** The player's code and colour, from the next start (`AiRace.playerDriver`); null: 'YOU' in red */
+  playerDriver = null;
+  /** Race control: contacts judged, penalties, yellow flags, the messages for the HUD (with the codes the race shows) */
+  raceControl = new RaceIncidents(PLAYER_CODE, (code) => this.labelOf(code));
+  /** Decaying session-level incident heat that briefly calms field caution after crash clusters */
+  sessionCalm = new SessionCalmTracker();
+  /**
+   * A private room's race (room-ai.ts, `startRoomRace`): the field drives its AI cars round the host's car (`player`) and
+   * the other players' (`remote` cars) on the room race's clock. Its own lights, rolling start, flags, VSC, race
+   * control and classification are off (the room race has its own), and it never touches the host's car beyond the
+   * contact the room's rules allow. Null in an AI race
+   */
+  room = null;
+  /** AI skill 0-100 */
+  get skill() {
+    return this.skillLevel;
+  }
+  /** Changes the AI level mid-session: pace at once, braking points and corner speeds from a rebuilt target */
+  setSkill(skill) {
+    this.skillLevel = clamp11(skill, 0, 100);
+    this.mods = aiSkillModifiers(this.skillLevel);
+    this.applySkill();
+    for (const car of this.cars) if (car.ai) {
+      this.rebuildTarget(car);
+      this.refreshPlan(car);
+    }
+  }
+  applySkill() {
+    for (const car of this.cars) {
+      if (!car.ai) continue;
+      car.ai.aiSkill = this.skillLevel;
+      car.basePace = Math.min(1.035, (1 - (1 - car.defPace) * this.mods.spread) * this.mods.paceMult * this.tuning.params.pace);
+      car.pace = car.basePace;
+    }
+  }
+  cornerIndex(s) {
+    const L = this.track.totalLengthM;
+    const n = this.cornerAt.length;
+    return this.cornerAt[Math.floor((s % L + L) % L / L * n) % n];
+  }
+  /** A new lap for an AI car: this lap's inconsistency (pace, braking points, maybe a mistake), then its target speed */
+  newLap(car) {
+    const spread = 1 - clamp11(this.tuning.params.consistency + car.consistencyBias, 0, 1);
+    const m = this.mods;
+    car.pace = car.basePace * (1 + clamp11(gaussian(car.rng) * m.lapPaceSigma * spread, -0.03, 0.03));
+    for (let k = 0; k < car.cornerBrakeErr.length; k++) {
+      car.cornerBrakeErr[k] = Math.max(0, gaussian(car.rng) * m.cornerBrakeSigma * spread);
+    }
+    const mistake = car.finishTimeS === null && car.rng() < m.mistakesPerLap * (spread / 0.15);
+    car.mistakeCorner = mistake && this.corners.length ? Math.floor(car.rng() * this.corners.length) : -1;
+    if (car.mistakeCorner >= 0) {
+      const r = car.rng();
+      car.mistakeKind = r < 0.35 ? "lockup" : r < 0.75 ? "missed_apex" : "exit_snap";
+      car.stats.mistakes++;
+    }
+    this.rebuildTarget(car);
+    this.refreshPlan(car);
+    this.planStop(car);
+  }
+  /** An AI car's target speed: its limit profile with the tuning, the skill, what it learnt and this lap's errors */
+  rebuildTarget(car) {
+    const hooks = car.hooks;
+    if (!hooks) return;
+    const T = this.tuning;
+    const m = this.mods;
+    const learner = car.learner;
+    const target = buildTargetSpeedProfile(
+      hooks.base,
+      this.track,
+      (s) => {
+        const k = this.cornerIndex(s);
+        const learnt = learner ? learner.offsetsAt(s) : null;
+        const err = k >= 0 ? car.cornerBrakeErr[k] ?? 0 : 0;
+        const isMistakeCorner = k >= 0 && k === car.mistakeCorner;
+        const hot = isMistakeCorner ? car.mistakeKind === "exit_snap" ? 0.96 : car.mistakeKind === "lockup" ? 1.04 : MISTAKE_APEX_SCALE : 1;
+        const lockBrakeErr = isMistakeCorner && car.mistakeKind === "lockup" ? -0.04 : 0;
+        return {
+          brakeMargin: Math.max(0, T.at("brakeMargin", s) + m.brakeMarginAdd + (learnt?.brakeMargin ?? 0) + err + lockBrakeErr),
+          apexScale: T.at("apexSpeedScale", s) * m.apexMult * (1 + (learnt?.apex ?? 0)) * hot,
+          bumpCaution: T.at("bumpCaution", s)
+        };
+      },
+      hooks.env
+    );
+    if (car.ai?.vehicleId === "lc26" && car.ai.aiPlan) return;
+    hooks.setTarget(target);
+  }
+  /** The AI grid and the racing line per class, built on first use */
+  aiTrack = null;
+  /** Side lanes per racing line and car (sideLanes); null where the car has no usable-road query */
+  sideLanes = /* @__PURE__ */ new Map();
+  lanesFor(sim2) {
+    if (this.track.pointToPoint) return null;
+    const lineId = sim2.racingLineId ?? "f1";
+    const key = `${lineId}|${sim2.vehicleId ?? ""}`;
+    let lanes = this.sideLanes.get(key);
+    if (lanes !== void 0) return lanes;
+    const rangeAt = sim2.lateralRangeAt;
+    if (typeof rangeAt !== "function") {
+      this.sideLanes.set(key, null);
+      return null;
+    }
+    const t = this.aiTrack ??= aiTrackFor(this.track);
+    lanes = buildSideLanes(t, this.driveLineFor(lineId).n, (s) => rangeAt.call(sim2, s), carLimitsFor(sim2.vehicleId, PLAN_GRIP), carLimitsFor(sim2.vehicleId, PLAN_GRIP * 0.95));
+    this.sideLanes.set(key, lanes);
+    return lanes;
+  }
+  /** A driver's temperament in this race: its own, moved by the race setup's aggression */
+  aggressionOf(car) {
+    return clamp11(car.aggression + this.aggressionAdd, -1, 1);
+  }
+  /**
+   * Whether a car's autopilot tracks drive plans: where the circuit's line check (scripts/ai/check-lines.ts) found this
+   * car can drive the line on the full physics. Elsewhere (a line through Monaco's barriers, an unchecked circuit) it
+   * keeps its own driver
+   */
+  static tracksPlans(sim2) {
+    return "aiPlan" in sim2 && planCheckFor(sim2.vehicleId ?? "", sim2.racingLineId ?? "f1")?.ok === true;
+  }
+  /** Laps covered on the current set of tyres (0 at grid / pit release) */
+  stintLapsOf(car) {
+    const L = Math.max(1, this.track.totalLengthM);
+    const lapFrac = clamp11(car.sim.sMeters / L, 0, 1);
+    return Math.max(0, car.clock.lapsDone - car.stintStartLap + lapFrac);
+  }
+  /**
+   * A car's drive plan: its class's racing line with the speeds its own limits allow at its grip, which is the plan
+   * grip times its pace² (skill, this lap's form) and the weather's grip. Rebuilt when that grip moves.
+   */
+  refreshPlan(car) {
+    const sim2 = car.ai;
+    if (!sim2 || !_AiOpponentField.tracksPlans(sim2)) return;
+    const hold = this.holdsPlan(car);
+    if (hold && sim2.aiPlan) {
+      car.heldPlan = sim2.aiPlan;
+      sim2.aiPlan = null;
+    } else if (!hold && car.heldPlan) {
+      sim2.aiPlan = car.heldPlan;
+      car.heldPlan = null;
+    }
+    const weather = this.environment.weatherPaceScale(sim2, PLAN_WET_OFF_LINE_M);
+    const rawTyreGrip = sim2.aiTyreGrip?.() ?? 1;
+    const tyreShare = weather < 0.999 ? Math.round(clamp11(rawTyreGrip, 0.5, 1) * 100) / 100 : coldTyrePlanShare({ tyreGrip: rawTyreGrip, stintLaps: this.stintLapsOf(car) });
+    const tyres2 = Math.pow(tyreShare, 0.65);
+    const damaged = damagedGrip(car.damage);
+    const checked = planCheckFor(sim2.vehicleId ?? "", sim2.racingLineId ?? "f1")?.maxGrip;
+    const baseCeiling = checked !== void 0 ? checked - RACE_GRIP_MARGIN : PLAN_GRIP + 0.03;
+    const ceiling = Math.max(PLAN_GRIP, baseCeiling);
+    const reach = this.started && car.clock.lapsDone === 0 ? weather < 0.92 ? 0 : 0.45 * this.mods.gripReach : this.mods.gripReach;
+    const wetLap1Margin = this.started && car.clock.lapsDone === 0 && weather < 0.88 ? 0.94 : 1;
+    const planGrip = (PLAN_GRIP + (ceiling - PLAN_GRIP) * reach) * wetLap1Margin;
+    const rawGrip = planGrip * car.pace * car.pace * weather * weather * tyres2 * tyres2 * damaged;
+    const maxSafeGrip = checked !== void 0 && weather >= 0.999 ? Math.max(0.85, checked - 0.01) : Infinity;
+    const grip = Math.round(Math.min(rawGrip, maxSafeGrip) * 200) / 200;
+    if ((sim2.aiPlan ?? car.heldPlan) && grip === car.planGrip) {
+      this.dropPlanJob(car);
+      return;
+    }
+    const key = `${sim2.vehicleId ?? ""}|${sim2.racingLineId ?? "f1"}|${grip}`;
+    const known = this.planMemo.get(key);
+    if (known) {
+      this.dropPlanJob(car);
+      this.installPlan(car, known, grip, key);
+      return;
+    }
+    const line = this.driveLineFor(sim2.racingLineId ?? "f1");
+    const t = this.aiTrack;
+    if (!(sim2.aiPlan ?? car.heldPlan)) {
+      this.installPlan(car, makeDrivePlan(t, line, carLimitsFor(sim2.vehicleId, grip)), grip, key);
+      return;
+    }
+    if (car.planJob) return;
+    car.planJob = { grip, job: drivePlanJob(t, line, carLimitsFor(sim2.vehicleId, grip), Math.ceil(this.planSliceWork(t) / 4)) };
+    this.planQueue.push(car);
+  }
+  /**
+   * The race rule Fuel use at the grid (race-fuel.ts): every car takes the fuel its own measured lap needs for the
+   * race's laps (a timed race's, at that lap's pace), the run to the line from its grid spot and the reserve; the
+   * player's moved by their garage's starting fuel. A car that cannot be measured, or one whose need is more than its
+   * tank holds (no fuel goes in during a race), leaves every car on its garage's fixed load
+   */
+  fillRaceFuel() {
+    const L = this.track.totalLengthM;
+    const minutes = this.timeLimitS === null ? void 0 : this.raceMinutes;
+    const loads = [];
+    for (const car of this.cars) {
+      const lap = this.raceFuelLapOf(car.sim);
+      if (!lap) return;
+      const needKg = raceFuelNeedKg(lap, raceFuelLaps(this.raceLaps, minutes, lap.lapS), leadInLaps(car.sim.sMeters, L));
+      if (needKg > lap.tankKg) return;
+      loads.push([car.sim, { needKg, ownOffset: car.isPlayer }]);
+    }
+    for (const [sim2, load] of loads) sim2.setRaceFuel?.(load);
+  }
+  /**
+   * A car's lap of fuel at race pace (race-fuel.ts): its copy driven a lap of its class's line on the fastest plan an AI
+   * car builds here in the dry (`refreshPlan`'s grip ceiling). Null for a car that cannot measure one
+   */
+  raceFuelLapOf(sim2) {
+    if (!sim2.raceFuelLap || !sim2.setRaceFuel) return null;
+    const lineId = sim2.racingLineId ?? "f1";
+    const grip = raceFuelPlanGrip(sim2.vehicleId, lineId);
+    const key = `${sim2.vehicleId ?? ""}|${lineId}|${grip}`;
+    if (!this.fuelLaps.has(key)) {
+      const line = this.driveLineFor(lineId);
+      const plan = makeDrivePlan(this.aiTrack, line, carLimitsFor(sim2.vehicleId, grip));
+      this.fuelLaps.set(key, sim2.raceFuelLap(plan));
+    }
+    return this.fuelLaps.get(key) ?? null;
+  }
+  /**
+   * Drive plans built a slice at a time, a fixed share of one per field update (the same on every run of a seed): a
+   * plan is ~8 ms of work on a fast laptop and each car wants a new one most laps, which built at once was a hitch
+   * every time a car crossed the line. Until its new plan is ready a car drives its last one
+   */
+  planQueue = [];
+  planMemo = /* @__PURE__ */ new Map();
+  driveLines = /* @__PURE__ */ new Map();
+  /** A plan's slices: about a sixteenth of a plan per field update */
+  planSliceWork(t) {
+    return Math.ceil(planCost(t) / 16);
+  }
+  /** The racing line of a class on the AI grid, with what every plan on it shares */
+  driveLineFor(lineId) {
+    this.aiTrack ??= aiTrackFor(this.track);
+    const t = this.aiTrack;
+    let line = this.driveLines.get(lineId);
+    if (!line) {
+      const offsets = new Float64Array(t.n);
+      for (let i = 0; i < t.n; i++) offsets[i] = aiLineOffsetM(this.track.getSampleAtDistance(i * t.ds), lineId);
+      line = driveLineOf(t, offsets);
+      this.driveLines.set(lineId, line);
+    }
+    return line;
+  }
+  installPlan(car, plan, grip, key) {
+    const sim2 = car.ai;
+    if (!sim2) return;
+    this.planMemo.delete(key);
+    this.planMemo.set(key, plan);
+    if (this.planMemo.size > PLAN_MEMO_MAX) this.planMemo.delete(this.planMemo.keys().next().value);
+    car.planGrip = grip;
+    if (this.holdsPlan(car)) {
+      car.heldPlan = plan;
+      return;
+    }
+    sim2.aiPlan = plan;
+    if (sim2.vehicleId === "lc26") car.hooks?.setTarget(null);
+  }
+  /** A car that tracks plans its own way races lap 1 on its own driver (`planLap1Own`) */
+  holdsPlan(car) {
+    return this.rc.planLap1Own > 0 && this.started && car.clock.lapsDone === 0 && tracksOwnPlanChecks(car.ai?.vehicleId ?? "");
+  }
+  dropPlanJob(car) {
+    if (!car.planJob) return;
+    car.planJob = null;
+    const i = this.planQueue.indexOf(car);
+    if (i >= 0) this.planQueue.splice(i, 1);
+  }
+  /** This update's slice of the plans being built, first asked first served */
+  runPlanJobs() {
+    if (!this.planQueue.length || !this.aiTrack) return;
+    let budget = this.planSliceWork(this.aiTrack);
+    while (budget > 0 && this.planQueue.length) {
+      const car = this.planQueue[0];
+      const pending = car.planJob;
+      const sim2 = car.ai;
+      if (!pending || !sim2) {
+        this.planQueue.shift();
+        continue;
+      }
+      const r = pending.job.next();
+      if (!r.done) {
+        budget -= r.value;
+        continue;
+      }
+      this.planQueue.shift();
+      car.planJob = null;
+      this.installPlan(car, r.value, pending.grip, `${sim2.vehicleId ?? ""}|${sim2.racingLineId ?? "f1"}|${pending.grip}`);
+    }
+  }
+  /**
+   * Lines a private room's AI cars up on the room's grid (room-ai.ts): each in its slot, the host's car left where the
+   * room race put it, the road's state and weather as they are. The cars hold there until `roomGo`
+   */
+  startRoomRace(opts) {
+    this.room = { ...opts, raceTimeS: 0, flagOut: false, finalLaps: null };
+    if (this.raceMinutes !== void 0 && this.timeLimitS !== null) this.raceLaps = timedRaceLapEstimate(this.raceMinutes, this.estimatedLapS());
+    this.finalLaps = null;
+    const L = this.track.totalLengthM;
+    this.raceCount++;
+    for (const car of this.planQueue) car.planJob = null;
+    this.planQueue.length = 0;
+    const ai = this.cars.filter((c) => c.ai !== null);
+    ai.forEach((c, i) => c.gridSlot = opts.aiSlots[i] ?? opts.fieldSize - ai.length + i);
+    for (const car of this.cars) {
+      if (car.isPlayer) {
+        car.gridSlot = opts.hostSlot;
+        car.prevS = car.sim.sMeters;
+        car.clock.reset(car.sim.sMeters);
+        car.craft.reset();
+        continue;
+      }
+      if (!car.ai) continue;
+      const sim2 = car.ai;
+      if (car.pitRun) sim2.endPitDrive?.();
+      car.pitRun = null;
+      car.lodTier = 1;
+      car.lodDwellS = 0;
+      sim2.aiPhysicsLod?.(1);
+      sim2.resetToStartGrid(!opts.standing, car.gridSlot, opts.standing ? void 0 : opts.fieldSize, true);
+      offQualifyingTyres(sim2);
+      sim2.aiLineBiasM = 0;
+      sim2.aiSpeedCapMs = Infinity;
+      sim2.aiErsIntent = null;
+      car.rng = seededRng(this.seed ^ hashString(car.code));
+      car.cornerBrakeErr = new Float32Array(this.corners.length);
+      car.mistakeCorner = -1;
+      car.mistakeKind = "missed_apex";
+      car.activeMistake = null;
+      car.nextMistakeAtS = 0;
+      car.stats = emptyStats();
+      car.wasOff = false;
+      car.lastWallMs = sim2.telemetry.f12026?.wallImpact?.atMs ?? 0;
+      car.prevVx = 0;
+      car.contact = false;
+      car.defending = false;
+      car.inWallHit = false;
+      car.learner = this.learning ? new AiSectionLearner(this.corners, L) : null;
+      car.damage.level = this.damageLevel;
+      car.damage.rng = seededRng(this.seed + this.raceCount * 40503 ^ hashString(car.code) ^ 1540483477);
+      car.damage.reset();
+      sim2.setDamageEffects?.(null);
+      car.retired = false;
+      car.retiredAtS = null;
+      car.retiredReason = null;
+      car.removed = false;
+      car.pitWant = null;
+      car.pitStops = 0;
+      car.compoundsUsed.clear();
+      car.compoundsUsed.add(sim2.tireCompound);
+      car.stintStartLap = 0;
+      car.lapStartTyreWear = 0;
+      car.pitLaps = [];
+      car.lastWallDamageMs = sim2.telemetry.f12026?.wallImpact?.atMs ?? 0;
+      car.craft.reset();
+      if (car.control) {
+        const traits = aiControlTraits(this.skillLevel, car.rng());
+        car.control.reactionS = traits.reactionS;
+        car.control.catchSlipRad = traits.catchSlipRad;
+        car.control.reset();
+      }
+      const launchDraw = launchReactionS(this.skillLevel, car.rng(), car.rng());
+      car.launchReactS = opts.standing ? launchDraw : 0;
+      car.rollingGreenAtS = 0;
+      car.startLaneM = sim2.lateralOffsetM;
+      car.biasM = clamp11(sim2.lateralOffsetM - aiLineOffsetM(this.track.getSampleAtDistance(sim2.sMeters), sim2.racingLineId), -6, 6);
+      car.biasVelMs = 0;
+      sim2.aiLineBiasM = car.biasM;
+      car.stuckS = 0;
+      car.launched = !opts.standing;
+      car.slowS = 0;
+      car.slowFlag = false;
+      car.prevS = sim2.sMeters;
+      car.clock.reset(sim2.sMeters);
+    }
+    this.environment.update(0, this.aiSims());
+    for (const car of this.cars) {
+      if (car.ai) this.newLap(car);
+      this.syncPeer(car);
+    }
+    if (this.pitLane) {
+      let slot = 1;
+      for (const c of this.cars) if (!c.remote) c.pitBox = pitBoxIndex(this.pitLane, c.isPlayer ? 0 : slot++, this.cars.length);
+      this.environment.aiTyresByField = (sim2) => this.callsTyres(sim2);
+    }
+    this.weatherTyres.reset(this.seed + this.raceCount * 40503);
+    this.weatherCallAtS = 0;
+    this.raceTimeS = 0;
+    this.gapTimer.reset();
+    this.splitTimer.reset();
+    this.contactAt.clear();
+    this.firstTouch.clear();
+    this.started = true;
+    this.incidents.length = 0;
+    this.raceControl.reset();
+    this.sessionCalm.reset();
+    this.yellowS.length = 0;
+    this.yellowDouble.length = 0;
+    this.yellowCar.length = 0;
+    this.doubleState.clear();
+    this.vsc.reset();
+    for (const car of this.cars) this.ownPace(car.sim);
+    this.passOrder = [];
+    this.passTimerS = 0;
+    this.damageHistory.length = 0;
+    this.lastDamageHistoryS = -Infinity;
+    this.phase = "lights";
+    this.lightsOn = 0;
+    this.preStartS = 0;
+    this.rollingFormation = false;
+    this.rollingPaceMs = 0;
+    this.rollingGreenAtS = 0;
+  }
+  /**
+   * The room race's lights went out (or its rolling start began): the AI cars race. `rollingPaceMs`: the formation pace
+   * they hold until `roomGreen` (null: a standing start, or no formation)
+   */
+  roomGo(rollingPaceMs) {
+    if (!this.room || this.phase !== "lights") return;
+    this.phase = "racing";
+    this.lightsOn = 0;
+    if (rollingPaceMs !== null && rollingPaceMs > 5) {
+      this.rollingFormation = true;
+      this.rollingPaceMs = rollingPaceMs;
+      for (const car of this.cars) {
+        if (!car.ai) continue;
+        car.ai.aiSpeedCapMs = rollingPaceMs;
+        car.ai.aiTopSpeedOpen = false;
+      }
+    }
+  }
+  /** The room race's rolling start went green */
+  roomGreen() {
+    if (this.room) this.releaseRollingStart();
+  }
+  /**
+   * The room race's clock before each update: its race time (s), whether anyone took the flag, and the laps the race
+   * ends at once that is fixed short of its own: a timed race's count once its time is up, an early chequered flag's
+   * (race-session.ts `endLaps`; null while neither)
+   */
+  setRoomClock(raceTimeS, flagOut, finalLaps = null) {
+    if (!this.room) return;
+    this.room.raceTimeS = raceTimeS;
+    this.room.flagOut = flagOut;
+    this.room.finalLaps = finalLaps;
+    if (finalLaps !== null) {
+      for (const car of this.cars) if (car.ai) car.clock.finishAtLap(finalLaps);
+    }
+  }
+  /**
+   * Race control's calls on the player for the status: copied again only when the list changed since the last copy (its
+   * length or its last call: a reset and as many new calls between two statuses still reads as a change)
+   */
+  playerCallsCopy() {
+    const calls = this.raceControl.playerCalls;
+    const last = calls[calls.length - 1];
+    const seen = this.playerCallsSeen;
+    if (seen.length !== calls.length || seen.last !== last) {
+      this.playerCallsSeen = { length: calls.length, last, copy: calls.length ? calls.map(({ lap, reason }) => ({ lap, reason })) : void 0 };
+    }
+    return this.playerCallsSeen.copy;
+  }
+  /** A timed race's time (s from the lights); null in a race over laps */
+  get timeLimitS() {
+    return raceTimeLimitS({ raceMinutes: this.raceMinutes });
+  }
+  /**
+   * The laps every lap clock runs to now: the race's laps, or in a timed race none a car could reach before the time is
+   * up, then one more than the most laps any car still running had done when it ran out (exact here: every car's
+   * clock is this field's). A rewind to before the time un-fixes it; a room's race takes the room race's count
+   */
+  lapsToRunNow() {
+    const limitS = this.timeLimitS;
+    if (limitS === null) return Math.min(this.raceLaps, this.room?.finalLaps ?? Infinity);
+    if (this.room) return this.room.finalLaps ?? TIMED_RACE_MAX_LAPS;
+    if (this.phase === "lights" || this.raceTimeS < limitS) {
+      this.finalLaps = null;
+      return TIMED_RACE_MAX_LAPS;
+    }
+    if (this.finalLaps === null) {
+      const running = this.cars.filter((c) => !c.removed && !(c.retired && (c.retiredAtS ?? 0) < limitS));
+      this.finalLaps = finalLapsAt(running.map((c) => c.clock.lapsDoneAt(limitS)));
+    }
+    return this.finalLaps;
+  }
+  /** The most laps a car of this race runs: the race's, a timed race's count once fixed, the cap before */
+  get lapCap() {
+    return this.timeLimitS === null ? this.raceLaps : this.finalLaps ?? this.room?.finalLaps ?? TIMED_RACE_MAX_LAPS;
+  }
+  /**
+   * A lap at the field's own pace (s), for a timed race's lap estimate: an AI car's own speeds round the lap (or the
+   * circuit's ideal ones), a few per cent off for a race lap
+   */
+  estimatedLapS() {
+    const L = this.track.totalLengthM;
+    const car = this.cars.find((c) => c.ai) ?? this.cars[0];
+    const pace = car ? this.ownPace(car.sim) : null;
+    const step2 = 10;
+    let t = 0;
+    for (let s = 0; s < L; s += step2) {
+      const v = pace ? ownSpeedAt(pace, s, false) : this.track.getSampleAtDistance(s).optimalSpeedKmh / 3.6;
+      t += Math.min(step2, L - s) / Math.max(5, v);
+    }
+    return t * 1.04;
+  }
+  /**
+   * The other players' cars where they are drawn now (each frame, before the update). A car not listed is off the road
+   * until it is listed again, its race distance then taken afresh
+   */
+  setRoomRemotes(remotes) {
+    if (!this.room) return;
+    const seen = /* @__PURE__ */ new Set();
+    for (const r of remotes) {
+      const id = `remote:${r.id}`;
+      seen.add(id);
+      let car = this.cars.find((c) => c.id === id);
+      const sim2 = car ? car.sim : new RoomRemoteSim(this.track, r.vehicle);
+      sim2.setPose(r);
+      if (!car) {
+        car = this.makeCar(id, r.code, r.color, asFieldCar(sim2), null, 1, true);
+        car.removed = true;
+        this.cars.push(car);
+      }
+      car.gridSlot = r.slot;
+      if (car.removed) {
+        car.removed = false;
+        car.clock.rewindTo(sim2.sMeters, this.raceTimeS, r.distM ?? void 0);
+        car.prevS = sim2.sMeters;
+        car.craft.reset();
+      }
+    }
+    for (const car of this.cars) if (car.remote && !seen.has(car.id)) car.removed = true;
+  }
+  /** The host's car is off the road for the AI cars (paused: not driven, a ghost to everyone) */
+  setRoomHostOff(off) {
+    if (!this.room) return;
+    const me = this.cars.find((c) => c.isPlayer);
+    if (!me || me.removed === off) return;
+    me.removed = off;
+    if (!off) {
+      me.prevS = me.sim.sMeters;
+      me.craft.reset();
+    }
+  }
+  /** Each AI car, in driver order: live views, read every frame (room-ai.ts) */
+  roomCars() {
+    return this.cars.flatMap((c) => {
+      const sim2 = c.ai;
+      if (!sim2) return [];
+      return [
+        {
+          sim: sim2,
+          peer: c.peer,
+          clock: c.clock,
+          code: c.code,
+          get retired() {
+            return c.retired;
+          },
+          get removed() {
+            return c.removed;
+          },
+          get incident() {
+            return c.retired || c.control?.incident === true;
+          },
+          get inPit() {
+            return c.pitRun !== null;
+          }
+        }
+      ];
+    });
+  }
+  /** An AI car's side of a contact with another player's car (room-ai.ts resolves it): its damage, and the knock */
+  roomCarHit(sim2, impactMs, localX, localZ) {
+    const car = this.cars.find((c) => c.ai === sim2);
+    if (!this.room || !car || impactMs <= 1) return;
+    car.contact = true;
+    car.stats.contacts++;
+    const report = car.damage.registerImpact({ localX, localZ, speedMs: impactMs, source: "car" });
+    if (report) this.incidents.push({ kind: "damage", code: car.code, isPlayer: false, report, source: "car" });
+  }
+  attachTrackRoot(root) {
+    for (const car of this.cars) {
+      car.ai?.attachTrackRoot?.(root);
+    }
+  }
+  makeCar(id, code, teamColorHex, sim2, ai, pace, remote = false) {
+    const clock = new LapClock(this.track.totalLengthM);
+    const box25 = contactBoxOf(sim2);
+    return {
+      clock,
+      get distM() {
+        return clock.distM;
+      },
+      get finishTimeS() {
+        return clock.finishTimeS;
+      },
+      get finishLaps() {
+        return clock.finishLaps;
+      },
+      get bestLapMs() {
+        return clock.bestLapMs;
+      },
+      get lastLapMs() {
+        return clock.lastLapMs;
+      },
+      id,
+      code,
+      label: code,
+      teamColorHex,
+      isPlayer: ai === null && !remote,
+      lodTier: 1,
+      lodDwellS: 0,
+      remote,
+      sim: sim2,
+      ai,
+      defPace: pace,
+      basePace: pace,
+      pace,
+      aggression: 0,
+      consistencyBias: 0,
+      hooks: null,
+      learner: null,
+      rng: Math.random,
+      cornerBrakeErr: new Float32Array(0),
+      mistakeCorner: -1,
+      mistakeKind: "missed_apex",
+      activeMistake: null,
+      nextMistakeAtS: 0,
+      stats: emptyStats(),
+      wasOff: false,
+      lastWallMs: 0,
+      prevVx: 0,
+      inWallHit: false,
+      contact: false,
+      control: ai ? new AiCarControl() : null,
+      damage: new CarDamage(this.damageLevel, box25.halfLengthM, box25.halfWidthM, seededRng(hashString(code) ^ 1540483477), box25.centreAheadM),
+      retired: false,
+      retiredAtS: null,
+      retiredReason: null,
+      removed: false,
+      lastWallDamageMs: 0,
+      pitRun: null,
+      pitWant: null,
+      pitLaps: [],
+      pitStops: 0,
+      compoundsUsed: /* @__PURE__ */ new Set([sim2.tireCompound]),
+      stintStartLap: 0,
+      lapStartTyreWear: 0,
+      pitBox: 0,
+      craft: new RacecraftMemory(),
+      gridSlot: 0,
+      planGrip: 0,
+      planJob: null,
+      heldPlan: null,
+      local: null,
+      localAtS: -Infinity,
+      intentD: null,
+      defending: false,
+      startLaneM: null,
+      launchReactS: 0,
+      rollingGreenAtS: 0,
+      prevS: 0,
+      fieldIndex: 0,
+      tickSlot: -1,
+      biasM: 0,
+      biasTargetM: 0,
+      biasRateMs: 0,
+      biasVelMs: 0,
+      hazardUntilS: 0,
+      hazardPass: 0,
+      hazardMemo: false,
+      launched: false,
+      slowS: 0,
+      slowFlag: false,
+      stuckS: 0,
+      peer: {
+        peerId: id,
+        driverCode: code,
+        teamColorHex,
+        vehicle: sim2.vehicleId ?? this.player.vehicleId,
+        position: sim2.worldPosition.clone(),
+        quaternion: sim2.worldQuaternion.clone(),
+        linearVelocity: new Vector3(),
+        steerAngle: 0,
+        wheelRPMs: [0, 0, 0, 0],
+        throttle: 0,
+        brake: 0,
+        trackS: sim2.sMeters,
+        speedKmh: 0,
+        isAiPeer: true
+      }
+    };
+  }
+  /**
+   * The codes and colours this race shows: the player's driver (or 'YOU' in red), and each AI driver's own code unless
+   * it is the player's. Set at every start: a field built ahead or raced again may have another player's driver
+   */
+  applyLabels() {
+    const player = this.cars.find((c) => c.isPlayer);
+    if (player) {
+      player.label = player.peer.driverCode = this.playerDriver?.code || PLAYER_CODE;
+      player.teamColorHex = player.peer.teamColorHex = this.playerDriver?.color || PLAYER_COLOR;
+    }
+    const ai = this.cars.filter((c) => !c.isPlayer);
+    const codes = aiRaceCodes(ai.map((c) => c.code), player?.label ?? "");
+    ai.forEach((c, i) => c.label = c.peer.driverCode = codes[i]);
+  }
+  /** The code the race shows for a car's code */
+  labelOf(code) {
+    return this.cars.find((c) => c.code === code)?.label ?? code;
+  }
+  /** The player is held on the grid until the lights go out */
+  get playerFrozen() {
+    return this.phase === "lights";
+  }
+  get gridStanding() {
+    return this.phase === "lights" && this.preStartS > 0;
+  }
+  /** True while a rolling start is holding formation pace before the green flag */
+  get isRollingFormation() {
+    return this.rollingFormation;
+  }
+  /** Compact key of the active rolling-start stage/countdown for immediate worker-to-page status push */
+  get rollingCueKey() {
+    return this.rollingFormation ? String(this.rollingStageOrder) : "";
+  }
+  /**
+   * Lines the field up: AI cars in grid order, the player behind them. A standing start runs the
+   * light sequence (five reds one second apart, then a random 0.2–3 s hold); a rolling start
+   * queues the cars on the approach at one formation speed and holds formation pace until the
+   * leader crosses Start/Finish (or accelerates in the final acceleration zone).
+   */
+  startRace(standing) {
+    const L = this.track.totalLengthM;
+    this.raceCount++;
+    this.finalLaps = null;
+    if (this.raceMinutes !== void 0 && this.timeLimitS !== null && !this.room) {
+      this.raceLaps = timedRaceLapEstimate(this.raceMinutes, this.estimatedLapS());
+      this.pitStopsRequired = Math.min(this.pitStopsRequired, Math.max(0, this.raceLaps - 2));
+    }
+    this.lapsNow = this.lapsToRunNow();
+    this.wetDrsLockout.reset();
+    this.applyLabels();
+    this.environment.reset();
+    this.assignGrid();
+    for (const car of this.planQueue) car.planJob = null;
+    this.planQueue.length = 0;
+    this.cars.forEach((car) => {
+      if (car.pitRun) car.ai?.endPitDrive?.();
+      car.pitRun = null;
+      car.lodTier = 1;
+      car.lodDwellS = 0;
+      car.ai?.aiPhysicsLod?.(1);
+      car.sim.resetToStartGrid(!standing, car.gridSlot, standing ? void 0 : this.cars.length, true);
+      if (car.ai) {
+        offQualifyingTyres(car.ai);
+        car.ai.aiLineBiasM = 0;
+        car.ai.aiSpeedCapMs = Infinity;
+        car.ai.aiErsIntent = null;
+        car.rng = seededRng(this.seed ^ hashString(car.code));
+        car.cornerBrakeErr = new Float32Array(this.corners.length);
+        car.mistakeCorner = -1;
+        car.mistakeKind = "missed_apex";
+        car.activeMistake = null;
+        car.nextMistakeAtS = 0;
+        car.stats = emptyStats();
+        car.wasOff = false;
+        car.lastWallMs = car.ai.telemetry.f12026?.wallImpact?.atMs ?? 0;
+        car.prevVx = 0;
+        car.contact = false;
+        car.defending = false;
+        car.inWallHit = false;
+        car.learner = this.learning ? new AiSectionLearner(
+          this.corners,
+          L,
+          this.persistLearning ? loadLearnedCorners(this.trackId, this.classId, car.code, this.corners.length) : void 0
+        ) : null;
+      }
+      car.damage.level = this.damageLevel;
+      car.damage.rng = seededRng(this.seed + this.raceCount * 40503 ^ hashString(car.code) ^ 1540483477);
+      car.damage.reset();
+      car.sim.setDamageEffects?.(null);
+      car.retired = false;
+      car.retiredAtS = null;
+      car.retiredReason = null;
+      car.removed = false;
+      car.pitWant = null;
+      car.pitStops = 0;
+      car.compoundsUsed.clear();
+      car.compoundsUsed.add(car.sim.tireCompound);
+      car.stintStartLap = 0;
+      car.lapStartTyreWear = 0;
+      car.pitLaps = car.ai && this.pitLane ? plannedStopLaps(this.raceLaps, this.pitStopsRequired, car.rng) : [];
+      car.lastWallDamageMs = car.sim.telemetry.f12026?.wallImpact?.atMs ?? 0;
+      car.craft.reset();
+      if (car.control) {
+        const traits = aiControlTraits(this.skillLevel, car.rng());
+        car.control.reactionS = traits.reactionS;
+        car.control.catchSlipRad = traits.catchSlipRad;
+        car.control.reset();
+      }
+      const launchDraw = car.ai ? launchReactionS(this.skillLevel, car.rng(), car.rng()) : 0;
+      car.launchReactS = standing ? launchDraw : 0;
+      car.rollingGreenAtS = 0;
+      car.startLaneM = standing ? car.sim.lateralOffsetM : car.ai ? car.sim.lateralOffsetM : null;
+      car.biasM = car.ai ? clamp11(car.sim.lateralOffsetM - aiLineOffsetM(this.track.getSampleAtDistance(car.sim.sMeters), car.ai.racingLineId), -6, 6) : 0;
+      car.biasVelMs = 0;
+      if (car.ai) car.ai.aiLineBiasM = car.biasM;
+      car.stuckS = 0;
+      car.launched = !standing;
+      car.slowS = 0;
+      car.slowFlag = false;
+      car.prevS = car.sim.sMeters;
+      car.clock.reset(car.sim.sMeters);
+    });
+    if (this.fuelUse) this.fillRaceFuel();
+    this.environment.update(0, this.allSims);
+    for (const car of this.cars) {
+      if (car.ai) this.newLap(car);
+      this.syncPeer(car);
+    }
+    this.player.aiAutopilot = false;
+    if (this.pitLane) {
+      let slot = 1;
+      for (const c of this.cars) c.pitBox = pitBoxIndex(this.pitLane, c.isPlayer ? 0 : slot++, this.cars.length);
+      this.environment.aiTyresByField = (sim2) => this.callsTyres(sim2);
+    }
+    this.weatherTyres.reset(this.seed + this.raceCount * 40503);
+    this.weatherCallAtS = 0;
+    this.playerPenaltyS = 0;
+    this.playerDq = false;
+    this.raceTimeS = 0;
+    this.gapTimer.reset();
+    this.splitTimer.reset();
+    this.playerSplits.reset();
+    this.contactAt.clear();
+    this.firstTouch.clear();
+    this.started = true;
+    this.incidents.length = 0;
+    this.raceControl.reset();
+    this.sessionCalm.reset();
+    this.yellowS.length = 0;
+    this.yellowDouble.length = 0;
+    this.yellowCar.length = 0;
+    this.doubleState.clear();
+    this.yellowPasses.reset();
+    this.blueFlags.reset();
+    this.vsc.reset();
+    for (const car of this.cars) this.ownPace(car.sim);
+    this.passOrder = [];
+    this.passTimerS = 0;
+    this.damageHistory.length = 0;
+    this.lastDamageHistoryS = -Infinity;
+    this.phase = standing ? "lights" : "racing";
+    this.lightsOn = 0;
+    this.lightsTimerS = 0;
+    this.preStartS = standing && this.qualiResults && !this.qualifying?.gridShown ? QUALIFYING_GRID_SHOW_S : 0;
+    this.holdS = 0.2 + this.rng() * 2.8;
+    const leader = this.cars.find((c) => c.gridSlot === 0) ?? this.cars[0];
+    const spawnSpeeds = this.cars.map((c) => c.sim.vxMs).filter((v) => v > 5);
+    const wetRollingScale = leader ? clamp11(this.environment.weatherPaceScale(leader.sim), 0.72, 1) : 1;
+    const pitLimitMs = (this.track.pitLane?.limitKmh ?? 60) / 3.6;
+    const paceMs = spawnSpeeds.length > 0 ? Math.min(pitLimitMs * wetRollingScale, Math.min(...spawnSpeeds)) : 0;
+    this.rollingFormation = !standing && !this.track.pointToPoint && paceMs > 5 && leader !== void 0 && leader.clock.distM < -5;
+    this.rollingPaceMs = this.rollingFormation ? paceMs : 0;
+    this.rollingGreenAtS = 0;
+    this.rollingLeaderStallS = 0;
+    this.rollingDistanceToLineM = this.rollingFormation ? Math.max(0, -(leader?.clock.distM ?? 0)) : 0;
+    this.rollingStageOrder = this.rollingFormation ? rollingFormationStep(this.rollingDistanceToLineM, leader?.sim.vxMs ?? paceMs, this.rollingPaceMs, 0).stageOrder : 0;
+    this.rollingMaxWaitS = this.rollingFormation ? Math.max(12, this.rollingDistanceToLineM / Math.max(5, paceMs) + 8) : 0;
+    if (this.rollingFormation) {
+      for (const car of this.cars) {
+        if (car.ai) {
+          car.ai.aiSpeedCapMs = this.rollingPaceMs;
+          car.ai.aiTopSpeedOpen = false;
+        }
+      }
+    }
+    this.recordDamageHistory();
+  }
+  /**
+   * Grid slots for the race: the AI cars by pace, or by a qualifying session's worth of scatter (each driver's pace
+   * with a lap's spread of luck), and the player's slot among them
+   */
+  assignGrid() {
+    const ai = this.cars.filter((c) => c.ai);
+    const rng = seededRng(this.seed ^ 2654435769);
+    const quali = /* @__PURE__ */ new Map();
+    const q = this.qualifying;
+    for (const c of ai) quali.set(c, this.gridOrder === "qualifying" || q ? c.basePace * (1 + gaussian(rng) * 0.012) : c.basePace);
+    ai.sort((a, b) => quali.get(b) - quali.get(a));
+    if (this.gridOrder === "reversed" && !q) ai.reverse();
+    const player = this.cars.find((c) => c.isPlayer);
+    this.qualiResults = null;
+    if (q && q.refLapMs !== null) {
+      const refLapMs = q.refLapMs;
+      const entries = ai.map((c) => ({ id: c.id, car: c, lapMs: aiQualifyingMs(refLapMs, q.refBase, quali.get(c)) }));
+      const all = player ? [...entries, { id: player.id, car: player, lapMs: q.playerMs }] : entries;
+      const order = qualifyingOrder(all);
+      order.forEach((e, i) => e.car.gridSlot = i);
+      this.qualiResults = order.map((e) => ({ code: e.car.label, isPlayer: e.car.isPlayer, lapMs: e.lapMs }));
+      return;
+    }
+    const n = ai.length + (player ? 1 : 0);
+    let playerSlot = n - 1;
+    if (this.playerGrid === "front") playerSlot = 0;
+    else if (this.playerGrid === "middle") playerSlot = Math.floor((n - 1) / 2);
+    else if (this.playerGrid === "random") playerSlot = Math.floor(rng() * n);
+    let slot = 0;
+    for (const c of ai) {
+      if (player && slot === playerSlot) slot++;
+      c.gridSlot = slot++;
+    }
+    if (player) player.gridSlot = playerSlot;
+  }
+  /** Advances the start procedure and steps the AI cars. Call after the player's physics step. */
+  update(dt) {
+    if (!(dt > 0)) return;
+    this.runPlanJobs();
+    if (this.room && this.phase === "lights") {
+      for (const car of this.cars) this.syncPeer(car);
+      return;
+    }
+    if (this.phase === "lights" && this.preStartS > 0) {
+      this.preStartS = Math.max(0, this.preStartS - dt);
+      this.capPlayerAutopilot(this.track.totalLengthM, dt);
+      for (const car of this.cars) this.syncPeer(car);
+      return;
+    }
+    if (this.phase === "lights") {
+      this.lightsTimerS += dt;
+      this.lightsOn = Math.min(5, 1 + Math.floor(this.lightsTimerS / LIGHT_INTERVAL_S));
+      if (this.lightsTimerS >= 4 * LIGHT_INTERVAL_S + LIGHT_INTERVAL_S + this.holdS) {
+        this.phase = "racing";
+        this.lightsOn = 0;
+      }
+      this.capPlayerAutopilot(this.track.totalLengthM, dt);
+      for (const car of this.cars) this.syncPeer(car);
+      return;
+    }
+    if (this.room) this.raceTimeS = Math.max(this.raceTimeS, this.room.raceTimeS);
+    else this.raceTimeS += dt;
+    this.incidents.length = 0;
+    if (!this.room) this.updateRollingFormation(dt);
+    if (this.ownsEnvironment) this.environment.update(dt, this.allSims);
+    this.callWeatherStops();
+    this.updateYellows(dt);
+    if (!this.room) this.updateVsc(dt);
+    if (!this.room) this.updateWetDrs();
+    this.updateSlowCars(dt);
+    this.sessionCalm.update(dt);
+    this.hazardMemoPass = ++this.hazardPasses;
+    try {
+      this.planTraffic(dt);
+    } finally {
+      this.hazardMemoPass = 0;
+    }
+    const L = this.track.totalLengthM;
+    for (const car of this.cars) {
+      const hadContact = car.contact;
+      car.contact = false;
+      const sim2 = car.ai;
+      if (!sim2 || car.removed) continue;
+      if (car.pitRun || this.turnIntoPits(car)) {
+        if (car.lodTier !== 1) {
+          car.lodTier = 1;
+          car.lodDwellS = 0;
+          sim2.aiPhysicsLod?.(1);
+        }
+        this.stepPit(car, dt);
+        continue;
+      }
+      const ctl = car.control;
+      const wasSpinning = ctl.mode === "spinning";
+      const wasDriving = ctl.mode === "racing" || ctl.mode === "rejoining";
+      const out = ctl.update(dt, this.controlState(car), this.clearBehind(car));
+      if (!wasDriving && (ctl.mode === "racing" || ctl.mode === "rejoining")) {
+        const line = aiLineOffsetM(this.track.getSampleAtDistance(sim2.sMeters), sim2.racingLineId);
+        car.biasM = clamp11(sim2.lateralOffsetM - line, -8, 8);
+        car.biasVelMs = 0;
+        sim2.aiLineBiasM = car.biasM;
+      }
+      if (!wasSpinning && ctl.mode === "spinning") {
+        car.stats.spins++;
+        car.learner?.interrupt();
+        this.incidents.push({ kind: "spin", code: car.code, isPlayer: false, s: sim2.sMeters });
+      }
+      const dsPlayer = ((sim2.sMeters - this.player.sMeters) % L + 1.5 * L) % L - 0.5 * L;
+      let humanGapM = Math.abs(dsPlayer);
+      if (this.spectate) {
+        car.lodTier = 1;
+        car.lodDwellS = 0;
+      } else {
+        let nearestAiGapM = Infinity;
+        for (const other of this.cars) {
+          if (other === car || other.removed || other.retired || other.pitRun) continue;
+          if (!other.ai && !other.remote) continue;
+          const dsOther = ((sim2.sMeters - other.sim.sMeters) % L + 1.5 * L) % L - 0.5 * L;
+          const gap = Math.abs(dsOther);
+          if (other.remote) {
+            if (gap < humanGapM) humanGapM = gap;
+          } else if (gap < nearestAiGapM) {
+            nearestAiGapM = gap;
+          }
+        }
+        let nearPitEntry = false;
+        if (car.pitWant !== null && this.pitLane) {
+          const toTurn = ((this.pitLane.entryTrackS(AI_PIT_TAKEOVER_BEFORE_M) - sim2.sMeters) % L + L) % L;
+          if (toTurn <= AI_PIT_MOVE_OVER_M + 100) nearPitEntry = true;
+        }
+        const farEnter = AI_LITE_LEVERS.farDistanceM;
+        const farExit = farEnter - 50;
+        const railEnter = AI_LITE_LEVERS.railDistanceM;
+        const railExit = AI_LITE_LEVERS.railExitDistanceM;
+        const battleEnter = AI_LITE_LEVERS.battlePromoteM;
+        const battleExit = battleEnter + 15;
+        const launchWindow = this.raceTimeS < 12 || car.clock.lapsDone === 0 && car.distM < 400;
+        const mustTier1 = ctl.mode !== "racing" || !out.autopilot || hadContact || car.pitRun !== null || this.rollingFormation || launchWindow || nearPitEntry || car.damage.overall > 0.25 || this.environment.weather.lineWaterMm > 0.8 || !sim2.aiPlan;
+        if (mustTier1 || humanGapM < farExit || car.lodTier === 1 && humanGapM <= farEnter) {
+          car.lodTier = 1;
+          car.lodDwellS = 0;
+        } else if (car.lodTier === 3) {
+          if (!AI_LITE_LEVERS.tier3Kinematic || humanGapM < railExit || nearestAiGapM < battleEnter) {
+            car.lodTier = 2;
+            car.lodDwellS = 0;
+          }
+        } else {
+          car.lodTier = 2;
+          if (AI_LITE_LEVERS.tier3Kinematic && humanGapM > railEnter && nearestAiGapM > battleExit) {
+            car.lodDwellS += dt;
+            if (car.lodDwellS >= AI_LITE_LEVERS.railDwellS) car.lodTier = 3;
+          } else {
+            car.lodDwellS = 0;
+          }
+        }
+      }
+      if (sim2.aiPhysicsLod) {
+        sim2.aiPhysicsLod(car.lodTier);
+      } else if (sim2.aiPlayerGap) {
+        sim2.aiPlayerGap(this.spectate ? 0 : humanGapM);
+      }
+      if (out.autopilot) {
+        sim2.aiAutopilot = true;
+        if (out.speedCapMs < (sim2.aiSpeedCapMs ?? Infinity)) sim2.aiSpeedCapMs = out.speedCapMs;
+        if (this.raceTimeS < car.launchReactS) sim2.aiSpeedCapMs = 0;
+        if (this.rollingPaceMs > 0 && this.raceTimeS < car.rollingGreenAtS) {
+          sim2.aiSpeedCapMs = Math.min(sim2.aiSpeedCapMs ?? Infinity, this.rollingPaceMs);
+        }
+        sim2.step(dt, EMPTY_AI_INPUTS);
+      } else {
+        sim2.aiAutopilot = false;
+        sim2.step(dt, out.inputs);
+      }
+    }
+    this.resolveContacts();
+    this.recoverStuckCars(dt);
+    this.lapsNow = this.lapsToRunNow();
+    for (const car of this.cars) {
+      if (!this.room || car.ai) this.observeDamage(car);
+      if (car.ai && !car.removed && !car.pitRun) this.observe(car, dt);
+      if (!car.remote || !car.removed) this.trackDistance(car);
+      this.syncPeer(car);
+    }
+    for (const inc of this.incidents) {
+      if (inc.kind === "spin" || inc.kind === "retired") this.sessionCalm.noteIncident(1);
+      else if (inc.kind === "contact") this.sessionCalm.noteIncident(inc.impactMs >= 3.5 ? 0.75 : inc.impactMs >= 1.5 ? 0.3 : 0);
+      else if (inc.kind === "damage" && inc.source === "wall") this.sessionCalm.noteIncident(0.6);
+    }
+    if (!this.room) {
+      if (this.rollingFormation) this.updateRollingFormation(0);
+      const me = this.playerCar;
+      if (me) this.raceControl.playerLap = Math.max(1, Math.min(this.lapCap, Math.floor(me.distM / this.track.totalLengthM) + 1));
+      this.raceControl.update(this.raceTimeS, this.incidents, this.playerYellowLevel());
+      this.judgeYellowPasses(dt);
+      this.judgeBlueFlags(dt);
+    }
+    this.countPasses();
+    this.recordDamageHistory();
+  }
+  /**
+   * Monitors a rolling-start formation approach, advances the monotonic 3-2-1 countdown as P1
+   * approaches Start/Finish, keeps the player's formation speed limiter engaged, and drops the green flag when:
+   *  1. The P1 leader (AI or player) crosses Start/Finish (`distM >= 0`),
+   *  2. Safety fallback: P1 stalls for > 6 s or the overall formation exceeds `rollingMaxWaitS`.
+   * Also silently releases if a car was teleported mid-lap (headless test setups).
+   */
+  updateRollingFormation(dt) {
+    if (!this.rollingFormation) return;
+    const L = this.track.totalLengthM;
+    for (const car of this.cars) {
+      if (!car.removed && Math.abs(wrapHalf3(car.sim.sMeters - car.prevS, L)) > 40) {
+        this.releaseRollingStart(true);
+        return;
+      }
+    }
+    const leader = this.cars.find((c) => c.gridSlot === 0) ?? this.cars[0];
+    if (!leader || leader.removed || leader.retired) {
+      this.releaseRollingStart();
+      return;
+    }
+    const leaderDistNow = leader.distM + wrapHalf3(leader.sim.sMeters - leader.prevS, L);
+    this.rollingDistanceToLineM = Math.max(0, -leaderDistNow);
+    if (leaderDistNow >= 0) {
+      this.releaseRollingStart();
+      return;
+    }
+    this.rollingStageOrder = rollingFormationStep(
+      this.rollingDistanceToLineM,
+      leader.sim.vxMs,
+      this.rollingPaceMs,
+      this.rollingStageOrder
+    ).stageOrder;
+    if (dt > 0) {
+      if (leader.sim.vxMs < Math.max(4, 0.35 * this.rollingPaceMs)) {
+        this.rollingLeaderStallS += dt;
+      } else {
+        this.rollingLeaderStallS = 0;
+      }
+    }
+    if (this.rollingLeaderStallS >= 6 || this.raceTimeS >= this.rollingMaxWaitS) {
+      this.releaseRollingStart();
+    }
+  }
+  releaseRollingStart(silent = false) {
+    if (!this.rollingFormation) return;
+    this.rollingFormation = false;
+    this.rollingGreenAtS = this.raceTimeS;
+    this.rollingLeaderStallS = 0;
+    this.rollingStageOrder = 0;
+    this.rollingDistanceToLineM = 0;
+    for (const car of this.cars) {
+      if (!car.ai) continue;
+      car.startLaneM = silent ? null : car.sim.lateralOffsetM;
+      if (silent) {
+        car.rollingGreenAtS = 0;
+        car.ai.aiSpeedCapMs = Infinity;
+        car.ai.aiTopSpeedOpen = true;
+      } else {
+        const skillFactor = 1 - this.skillLevel / 100;
+        const rowDelay = 0.045 * Math.min(car.gridSlot, 8);
+        const react = rowDelay + (0.04 + 0.14 * skillFactor) * car.rng();
+        car.rollingGreenAtS = this.raceTimeS + react;
+      }
+    }
+  }
+  /** Running order on the road a few times a second, for the passes made (retired cars are left out) */
+  passOrder = [];
+  passTimerS = 0;
+  countPasses() {
+    if (this.rollingFormation) return;
+    if (this.raceTimeS - this.passTimerS < 0.25) return;
+    this.passTimerS = this.raceTimeS;
+    const running = this.cars.filter((c) => !c.retired && c.finishTimeS === null);
+    const order = [...running].sort((a, b) => b.distM - a.distM);
+    const prev = this.passOrder.filter((c) => running.includes(c));
+    if (prev.length === order.length) {
+      for (let i = 0; i < order.length; i++) {
+        const was = prev.indexOf(order[i]);
+        if (was > i) order[i].stats.passes += was - i;
+      }
+    }
+    this.passOrder = order;
+  }
+  /** The player is coming up on a yellow flag (someone else's incident ahead) */
+  playerUnderYellow() {
+    return this.playerYellowLevel() > 0;
+  }
+  /** The flag where the player is (someone else's incident ahead): green, yellow or double yellow */
+  playerYellowLevel() {
+    const me = this.cars.find((c) => c.isPlayer);
+    if (!me || this.phase !== "racing") return 0;
+    return this.yellowLevelAt(me.sim.sMeters, me);
+  }
+  ctlStateBuf = {
+    vxMs: 0,
+    vyMs: 0,
+    yawRateRadS: 0,
+    roadYawRateRadS: 0,
+    headingErrRad: 0,
+    lateralM: 0,
+    steer: 0,
+    throttle: 0,
+    brake: 0
+  };
+  trafficOrderBuf = [];
+  // -------------------------------------------------------------------------------------------
+  // What every car's traffic rules read, worked out once a tick (`precomputeTrafficTick`)
+  //
+  // A car's racecraft and its path check both ask the same things of the cars round it: where each
+  // one is round the lap, how fast it is going, which way it points, where its line runs and where
+  // the road's edges are a few tenths of a second along it. Asked car by car that is the same
+  // question N times over, and the circuit sampling behind it (`sampleInto`) grew with the square
+  // of the field: a 20-car pack spent over two thousand samples a tick on it. Asked once a tick for
+  // every car, it is N × K, and a pack costs what a thin field does. Nothing below is a decision:
+  // every number is the one the car-by-car code worked out, read from an array instead.
+  // -------------------------------------------------------------------------------------------
+  /** Every car in lap order (circular `sMeters`), for the neighbour windows */
+  tickOrderBuf = [];
+  /** The neighbours of one car, read back in the field's own order */
+  pathWindowBuf = [];
+  tickCapacity = 0;
+  /** Steps of the path check this tick (0: it does not run) */
+  tickSteps = 0;
+  /** Whether the buffers below hold this tick's cars */
+  tickFilled = false;
+  tickS = new Float64Array(0);
+  tickHeading = new Float64Array(0);
+  tickV = new Float64Array(0);
+  tickLatSpeed = new Float64Array(0);
+  tickLine0 = new Float64Array(0);
+  tickStepTravel = new Float64Array(0);
+  tickStepLine = new Float64Array(0);
+  tickStepEdge = new Float64Array(0);
+  /** 1 where a car has a neighbour near enough for any path check to reach it, so its path was worked out */
+  tickHasPath = new Uint8Array(0);
+  /** The path check's answer and its worst overlap, handed back without a new object each call */
+  pathCheckBuf = { capMs: Infinity, biasM: null, rateMs: null };
+  pathConflictBuf = { k: 0, need: 0 };
+  /** The flag judges' cars, kept and refilled rather than built again each tick */
+  passCarPool = [];
+  passCarsBuf = [];
+  blueFlagCarPool = [];
+  blueFlagCarsBuf = [];
+  ensureTickBuffers(count) {
+    if (count <= this.tickCapacity) return;
+    const cap = Math.max(count, this.tickCapacity * 2, 16);
+    this.tickCapacity = cap;
+    this.tickS = new Float64Array(cap);
+    this.tickHeading = new Float64Array(cap);
+    this.tickV = new Float64Array(cap);
+    this.tickLatSpeed = new Float64Array(cap);
+    this.tickLine0 = new Float64Array(cap);
+    this.tickStepTravel = new Float64Array(cap * MAX_PATH_STEPS);
+    this.tickStepLine = new Float64Array(cap * MAX_PATH_STEPS);
+    this.tickStepEdge = new Float64Array(cap * MAX_PATH_STEPS);
+    this.tickHasPath = new Uint8Array(cap);
+  }
+  /**
+   * Puts the field in lap order and works out, for each car, its heading, how fast it is going, how fast it is moving
+   * across the road, where its line runs, and where its line and the road's edges will be at each step of the path
+   * check. The last of those is the expensive part, so it is only done for a car with another near enough that some
+   * path check could reach it: `PATH_BEHIND_M` back and `PATH_AHEAD_M` plus the fastest car's reach up the road covers
+   * every pair either check ever looks at, so a car alone on its stretch of the circuit costs nothing.
+   */
+  precomputeTrafficTick(L) {
+    const order = this.tickOrderBuf;
+    const cars = this.cars;
+    const n = cars.length;
+    order.length = n;
+    this.ensureTickBuffers(n);
+    const tickS = this.tickS;
+    for (let i = 0; i < n; i++) {
+      const car = cars[i];
+      car.fieldIndex = i;
+      const s = (car.sim.sMeters % L + L) % L;
+      let j = i - 1;
+      while (j >= 0 && tickS[j] > s) {
+        order[j + 1] = order[j];
+        tickS[j + 1] = tickS[j];
+        j--;
+      }
+      order[j + 1] = car;
+      tickS[j + 1] = s;
+    }
+    const steps = !this.rollingFormation && this.rc.predictS > 0 ? Math.min(MAX_PATH_STEPS, Math.max(1, Math.round(this.rc.predictS / PATH_STEP_S))) : 0;
+    this.tickSteps = steps;
+    const yawed = this.rc.yawMargin > 0;
+    const tickHeading = this.tickHeading;
+    const tickV = this.tickV;
+    const tickHasPath = this.tickHasPath;
+    let fastestMs = 0;
+    for (let i = 0; i < n; i++) {
+      const car = order[i];
+      car.tickSlot = i;
+      const sim2 = car.sim;
+      const v = Math.max(0, sim2.vxMs);
+      tickV[i] = v;
+      tickHeading[i] = yawed ? this.worldHeading(sim2) : 0;
+      if (v > fastestMs) fastestMs = v;
+      tickHasPath[i] = 0;
+    }
+    if (steps <= 0 || n < 2) {
+      this.tickFilled = true;
+      return;
+    }
+    const nearM = Math.max(PATH_BEHIND_M, PATH_AHEAD_M + fastestMs * this.rc.predictS) + 1;
+    const tickLatSpeed = this.tickLatSpeed;
+    const tickLine0 = this.tickLine0;
+    const tickStepTravel = this.tickStepTravel;
+    const tickStepLine = this.tickStepLine;
+    const tickStepEdge = this.tickStepEdge;
+    for (let i = 0; i < n; i++) {
+      const ahead = i + 1 < n ? tickS[i + 1] - tickS[i] : tickS[0] + L - tickS[n - 1];
+      const behind = i > 0 ? tickS[i] - tickS[i - 1] : tickS[0] + L - tickS[n - 1];
+      if (ahead > nearM && behind > nearM) continue;
+      tickHasPath[i] = 1;
+      const sim2 = order[i].sim;
+      const s0 = sim2.sMeters;
+      const sample0 = this.sampleInto(s0, _aiPathBuf);
+      tickLine0[i] = aiLineOffsetM(sample0, sim2.racingLineId);
+      const wv = sim2.worldVelocity;
+      if (wv) {
+        const b = sample0.binormal;
+        const bl = Math.hypot(b.x, b.z) || 1;
+        tickLatSpeed[i] = (wv.x * b.x + wv.z * b.z) / bl;
+      } else {
+        tickLatSpeed[i] = 0;
+      }
+      const v = tickV[i];
+      const a = (sim2.telemetry.longitudinalG ?? 0) * 9.81;
+      const base5 = i * MAX_PATH_STEPS;
+      for (let k = 1; k <= steps; k++) {
+        const travel = travelM(v, a, k * PATH_STEP_S);
+        tickStepTravel[base5 + k - 1] = travel;
+        const sampleK = this.sampleInto((s0 + travel) % L, _aiPathBuf);
+        const lineT = aiLineOffsetM(sampleK, sim2.racingLineId);
+        tickStepLine[base5 + k - 1] = lineT;
+        tickStepEdge[base5 + k - 1] = Math.max(2, sampleK.width / 2 - 0.5, Math.abs(lineT));
+      }
+    }
+    this.tickFilled = true;
+  }
+  /** What the driver feels of the car, for its hands (`AiCarControl`) */
+  controlState(car) {
+    const sim2 = car.sim;
+    const sample = this.track.getSampleAtDistanceInto ? this.track.getSampleAtDistanceInto(sim2.sMeters, _aiSampleBuf) : this.track.getSampleAtDistance(sim2.sMeters);
+    const q = sim2.worldQuaternion;
+    const heading = Math.atan2(2 * (q.x * q.z + q.w * q.y), 1 - 2 * (q.x * q.x + q.y * q.y));
+    const err = heading - Math.atan2(sample.tangent.x, sample.tangent.z);
+    const t = sim2.telemetry;
+    const out = this.ctlStateBuf;
+    out.vxMs = sim2.vxMs;
+    out.vyMs = sim2.vyMs;
+    out.yawRateRadS = sim2.yawRateRadS;
+    out.roadYawRateRadS = sim2.vxMs * sample.curvature;
+    out.headingErrRad = Math.atan2(Math.sin(err), Math.cos(err));
+    out.lateralM = sim2.lateralOffsetM;
+    out.steer = sim2.steerAngleNorm;
+    out.throttle = t.throttle;
+    out.brake = t.brake;
+    return out;
+  }
+  /** No car is coming up on this stretch for the next few seconds: a stopped car may rejoin */
+  clearBehind(car) {
+    const L = this.track.totalLengthM;
+    const me = car.sim;
+    for (const other of this.cars) {
+      if (other === car || this.offRoad(other)) continue;
+      const o = other.sim;
+      const ds = wrapHalf3(o.sMeters - me.sMeters, L);
+      if (Math.abs(ds) < CAR_LEN_M && Math.abs(o.lateralOffsetM - me.lateralOffsetM) < 3 && Math.abs(o.vxMs) > 3) return false;
+      if (ds < 0 && o.vxMs > 3 && -ds < Math.max(40, o.vxMs * 3.5)) return false;
+    }
+    return true;
+  }
+  /**
+   * Damage from barrier hits (the rigid-body cars report each impact and where on the car it landed), and what
+   * the damage does: the car's aero, grip and toe, and retirement
+   */
+  observeDamage(car) {
+    if (car.removed || car.pitRun) return;
+    const sim2 = car.sim;
+    const wall = sim2.telemetry.f12026?.wallImpact;
+    if (wall && wall.atMs !== car.lastWallDamageMs) {
+      car.lastWallDamageMs = wall.atMs;
+      if (wall.speedMs >= KNOCK_WALL_MS) car.control?.knock(this.controlState(car));
+      const report = car.damage.registerImpact({ localX: wall.localX ?? 0, localZ: wall.localZ ?? CAR_LEN_M / 2, speedMs: wall.speedMs, source: "wall" });
+      if (report) this.incidents.push({ kind: "damage", code: car.code, isPlayer: car.isPlayer, report, source: "wall" });
+    }
+    this.applyDamage(car);
+  }
+  /** Hands the damage to the car's physics, and retires a car whose damage is terminal */
+  applyDamage(car) {
+    if (car.damage.pristine) return;
+    car.sim.setDamageEffects?.(car.damage.effects());
+    const wrecked = car.ai !== null && car.damage.overall >= 0.85;
+    if ((car.damage.terminal || wrecked) && !car.retired) {
+      car.retired = true;
+      car.retiredAtS = this.raceTimeS;
+      car.retiredReason = car.damage.terminalReason ?? "damage";
+      car.control?.retire();
+      this.incidents.push({ kind: "retired", code: car.code, isPlayer: car.isPlayer, s: car.sim.sMeters });
+      if (car.isPlayer) this.phase = "finished";
+    }
+    if (car.retired && car.ai && !car.removed && car.retiredAtS !== null && this.raceTimeS - car.retiredAtS > RETIRED_REMOVE_S && Math.abs(car.sim.vxMs) < 1) {
+      car.removed = true;
+    }
+  }
+  /** Incidents for the report, and what the car's learning sees this frame */
+  observe(car, dt) {
+    const sim2 = car.ai;
+    const t = sim2.telemetry;
+    const off = t.offTrack;
+    if (off && !car.wasOff) car.stats.offTracks++;
+    car.wasOff = off;
+    const wall = t.f12026?.wallImpact;
+    if (t.f12026) {
+      if (wall && wall.atMs !== car.lastWallMs && wall.speedMs > 2) car.stats.wallHits++;
+      car.lastWallMs = wall?.atMs ?? car.lastWallMs;
+    } else {
+      const hit = !car.contact && (sim2.vxMs - car.prevVx) / dt < -75;
+      if (hit && !car.inWallHit) car.stats.wallHits++;
+      car.inWallHit = hit;
+    }
+    car.prevVx = sim2.vxMs;
+    if (Math.abs(wrapHalf3(sim2.sMeters - car.prevS, this.track.totalLengthM)) > Math.max(15, Math.abs(sim2.vxMs) * dt * 3 + 5)) {
+      car.stats.stuckRecoveries++;
+      car.learner?.interrupt();
+    }
+    const learner = car.learner;
+    if (!learner) return;
+    const sample = this.sampleInto(sim2.sMeters, _aiJudgeBuf);
+    let maxSlip = 0;
+    for (const w of sim2.wheels) maxSlip = Math.max(maxSlip, w.combinedSlipNorm);
+    const sr = t.wheelSlipRatios;
+    const ownTarget = !sim2.aiPlan ? sim2.aiOwnTargetAt?.(sim2.sMeters) : void 0;
+    const expectedLat = ownTarget !== void 0 ? ownTarget : aiLineOffsetM(sample, sim2.racingLineId) + car.biasM;
+    learner.observe({
+      s: sim2.sMeters,
+      offTrack: off,
+      lineErrorM: Math.abs(sim2.lateralOffsetM - expectedLat),
+      maxSlip,
+      lockup: t.brake > 0.2 && Math.min(sr[0], sr[1], sr[2], sr[3]) < -0.2,
+      trafficBiasM: car.biasM,
+      contact: car.contact
+    });
+  }
+  // ---------------------------------------------------------------------------------------------
+  // Traffic: give room to cars alongside, pass a slower car ahead on the side with more room, or
+  // follow it when there is no room
+  // ---------------------------------------------------------------------------------------------
+  planTraffic(dt) {
+    const L = this.track.totalLengthM;
+    const decel = this.classDecelMs2;
+    this.dryFollowDecelMs2 = decel;
+    this.followDecelMs2 = decel;
+    this.dryFollowStopDecelMs2 = decel;
+    this.followStopDecelMs2 = decel;
+    this.precomputeTrafficTick(L);
+    if (!this.rollingFormation) {
+      for (let i = 0; i < this.cars.length; i++) {
+        const c = this.cars[i];
+        if (!this.offRoad(c)) this.isHazard(c);
+      }
+    }
+    if (!this.room) this.capPlayerAutopilot(L, dt);
+    const order = this.trafficOrderBuf;
+    order.length = this.cars.length;
+    for (let i = 0; i < this.cars.length; i++) order[i] = this.cars[i];
+    order.sort(byDistDesc);
+    for (const car of order) {
+      const pilot = car.ai === null && this.pilotRacing(car);
+      const me = car.ai ?? (pilot ? car.sim : null);
+      if (!me || this.offRoad(car)) continue;
+      const weatherPace = this.environment.weatherPaceScale(me);
+      const wetLevel = clamp11((1 - weatherPace) / 0.25, 0, 1);
+      const wetScale = this.rc.followWet > 0 ? clamp11(Math.pow(weatherPace, 2), 0.3, 1) : 1;
+      this.dryFollowDecelMs2 = this.classDecelMs2;
+      this.followDecelMs2 = this.classDecelMs2 * wetScale;
+      this.dryFollowStopDecelMs2 = this.dryFollowCapDecelMs2(me);
+      this.followStopDecelMs2 = this.dryFollowStopDecelMs2 * wetScale;
+      this.followTowLossMs2 = me.towBrakeLossMs2?.() ?? 0;
+      const effDecel = this.followDecelMs2;
+      this.playerMarginNowM = this.rc.playerMarginM + (me.aiPlan && tracksOwnPlanChecks(me.vehicleId ?? "") ? this.rc.planPlayerMarginM : 0);
+      const craft = car.craft;
+      const sample = this.track.getSampleAtDistanceInto ? this.track.getSampleAtDistanceInto(me.sMeters, _aiSampleBuf) : this.track.getSampleAtDistance(me.sMeters);
+      const line = aiLineOffsetM(sample, me.racingLineId);
+      const half = sample.width / 2 - 1.2;
+      if (this.rollingFormation) {
+        const stagger = car.gridSlot === 0 ? 0 : car.gridSlot % 2 === 1 ? -2.6 : 2.6;
+        let formationCap = this.rollingPaceMs;
+        let targetLat2 = clamp11(line + stagger, -half, half);
+        for (const other2 of this.cars) {
+          if (other2 === car || this.offRoad(other2)) continue;
+          const ds = wrapHalf3(other2.sim.sMeters - me.sMeters, L);
+          const dLat = other2.sim.lateralOffsetM - me.lateralOffsetM;
+          const extraLat = other2.isPlayer || other2.remote ? 0.5 * this.rc.playerMarginM : 0;
+          if (Math.abs(ds) < CAR_LEN_M + 1.5 && Math.abs(dLat) < this.rc.alongsideSpacingM + extraLat) {
+            const away = me.lateralOffsetM >= other2.sim.lateralOffsetM ? 1 : -1;
+            targetLat2 = clamp11(other2.sim.lateralOffsetM + away * (this.rc.alongsideSpacingM + extraLat), -half, half);
+          }
+          if (ds > 0 && ds < 80 && Math.abs(dLat) < CAR_WID_M + 0.35 + extraLat) {
+            formationCap = Math.min(formationCap, followCapMs(other2.sim, ds - CAR_LEN_M - (other2.isPlayer || other2.remote ? this.rc.playerMarginM : 0), this.rc, this.followStopDecelMs2, this.dryFollowStopDecelMs2, this.followTowLossMs2));
+          }
+          if (other2.gridSlot < car.gridSlot && !other2.retired && other2.sim.vxMs > 5 && ds > -15 && ds < 35) {
+            const minGapM = other2.gridSlot === car.gridSlot - 1 ? 10 : 12;
+            if (ds < minGapM + 8) {
+              const matchCap = Math.max(0, other2.sim.vxMs + Math.min(0, (ds - minGapM) * 0.5));
+              formationCap = Math.min(formationCap, matchCap);
+            }
+          }
+        }
+        car.defending = false;
+        car.local = null;
+        car.craft.passTargetId = null;
+        car.craft.backOffId = null;
+        car.craft.commitSide = 0;
+        const biasTarget2 = clamp11(targetLat2 - line, -6, 6);
+        const formRate = BIAS_RATE_MS * (1 - 0.45 * wetLevel);
+        car.biasM += clamp11(biasTarget2 - car.biasM, -formRate * dt, formRate * dt);
+        car.biasVelMs = 0;
+        me.aiLineBiasM = car.biasM;
+        this.refreshPlan(car);
+        const planned2 = me.aiPlan ? 1 : car.pace * weatherPace;
+        me.aiPaceScale = Math.min(me.aiPlan ? 1.03 : 0.999, planned2);
+        me.aiSpeedCapMs = formationCap;
+        me.aiTopSpeedOpen = false;
+        car.hooks?.setSteerGain(this.tuning.at("steerGain", me.sMeters));
+        if (car.hooks?.refresh?.()) this.rebuildTarget(car);
+        continue;
+      }
+      let targetLat = null;
+      let speedCap = Infinity;
+      const wetBiasScale = 1 - 0.45 * wetLevel;
+      let biasRate = BIAS_RATE_MS * wetBiasScale;
+      const T = this.tuning;
+      const vscActive = this.vsc.active;
+      const yellowFlag = this.yellowLevelAt(me.sMeters);
+      const yellow = yellowFlag > 0 || vscActive;
+      const wetLap1Caution = car.clock.lapsDone === 0 && wetLevel > 0.5 ? 0.25 * wetLevel : 0;
+      const aheadSample = this.sampleInto((me.sMeters + Math.max(12, me.vxMs * 0.6)) % L, _aiAheadBuf);
+      const tightCorridor = Math.max(
+        tightCorridorFactor({ halfWidthM: sample.width / 2, curvatureAbs: Math.abs(sample.curvature), refSpeedMs: sample.optimalSpeedKmh / 3.6 }),
+        tightCorridorFactor({ halfWidthM: aheadSample.width / 2, curvatureAbs: Math.abs(aheadSample.curvature), refSpeedMs: aheadSample.optimalSpeedKmh / 3.6 })
+      );
+      const corridorCaution = tightCorridor >= 0.25 ? 0.35 * tightCorridor : 0;
+      const corridorNoPass = tightCorridor >= 0.35 && Math.min(sample.width, aheadSample.width) < 2 * CAR_WID_M + 2.2;
+      const calmCaution = this.sessionCalm.cautionBoost(false);
+      const caution = clamp11(
+        T.at("overtakeCaution", me.sMeters) + this.mods.cautionAdd - 0.25 * this.aggressionOf(car) + this.raceControl.cautionOf(car.code, this.raceTimeS) + wetLap1Caution + corridorCaution + calmCaution,
+        0,
+        1
+      );
+      const dc = caution - BASE_CAUTION;
+      let passSpacing = Math.max(CAR_WID_M + 0.45, this.rc.passSpacingM * (1 + 0.5 * dc));
+      let minClosing = -1 + 3 * dc;
+      const followGap = Math.max(12 + 10 * dc + 4 * wetLevel, tightCorridor >= 0.25 ? me.vxMs * (0.45 * tightCorridor) : 0);
+      const alongsideSpace = this.rc.alongsideSpacingM + 0.35 * wetLevel;
+      const wary = pilot && this.rc.autopilotRacecraft >= 2;
+      const classStyle = racecraftStyleFor(this.classId, me.vehicleId);
+      const defend = pilot ? 0 : clamp11((T.params.defend * this.mods.defendMult + 0.2 * this.aggressionOf(car)) * classStyle.defendScale, 0, 1);
+      let ahead = null;
+      let aheadGap = Infinity;
+      let attacker = null;
+      let attackerGap = Infinity;
+      let rivalBehindGap = Infinity;
+      let rivalBehindClosing = -Infinity;
+      let anyAlongside = false;
+      let alongsideAhead = null;
+      let squeezedBy = null;
+      let hazard = null;
+      let hazardGap = Infinity;
+      let lapper = null;
+      let lapperGap = Infinity;
+      const yellowHold = yellowFlag > 0 && this.rc.yellowHold > 0 && this.yellowLevelAt(me.sMeters, car) > 0;
+      const stationHold = (vscActive && this.rc.vscHold > 0 || yellowHold) && !me.telemetry.pitLane;
+      let stationOn = null;
+      let stationGap = Infinity;
+      let roomFor = null;
+      let roomLat = 0;
+      let leftBy = null, rightBy = null;
+      let leftRoom = 0, rightRoom = 0;
+      const meHeading = this.rc.yawMargin > 0 ? this.tickHeading[car.tickSlot] : 0;
+      const hazardLook = 40 + me.vxMs * 3;
+      const aheadSpan = Math.max(TRAFFIC_AHEAD_M, hazardLook);
+      const behindSpan = Math.max(TRAFFIC_BEHIND_M, this.rc.defendLookM);
+      for (const other2 of this.cars) {
+        if (other2 === car || this.offRoad(other2)) continue;
+        const ds = wrapHalf3(other2.sim.sMeters - me.sMeters, L);
+        const dLat = other2.sim.lateralOffsetM - me.lateralOffsetM;
+        const along = overlapNow(craft.alongside.get(other2.id) ?? false, ds, dLat, CAR_LEN_M, CAR_WID_M);
+        craft.alongside.set(other2.id, along);
+        if (along) anyAlongside = true;
+        if (ds > aheadSpan || ds < -behindSpan) continue;
+        if (this.isHazard(other2)) {
+          if (ds > -CAR_LEN_M && ds < hazardLook && ds < hazardGap) {
+            hazard = other2;
+            hazardGap = ds;
+          }
+          continue;
+        }
+        if (stationHold && ds > 0 && ds < stationGap && this.holdsPlace(car, other2)) {
+          stationOn = other2;
+          stationGap = ds;
+        }
+        const extraLat = wary || this.humanDriven(other2) ? 0.5 * this.playerMarginNowM : 0;
+        if (Math.abs(ds) < CAR_LEN_M + 1.5) {
+          const sideLat = extraLat + this.yawRoomM(meHeading, this.tickHeading[other2.tickSlot]);
+          if (Math.abs(dLat) < alongsideSpace + sideLat) {
+            const away = me.lateralOffsetM >= other2.sim.lateralOffsetM ? 1 : -1;
+            targetLat = other2.sim.lateralOffsetM + away * (alongsideSpace + sideLat);
+            if (away > 0 && (!leftBy || other2.sim.lateralOffsetM > leftBy.sim.lateralOffsetM)) {
+              leftBy = other2;
+              leftRoom = alongsideSpace + sideLat;
+            } else if (away < 0 && (!rightBy || other2.sim.lateralOffsetM < rightBy.sim.lateralOffsetM)) {
+              rightBy = other2;
+              rightRoom = alongsideSpace + sideLat;
+            }
+            if (Math.abs(targetLat) > half && ds > -0.5 * CAR_LEN_M) squeezedBy = other2;
+            roomFor = other2;
+            roomLat = targetLat;
+          }
+        }
+        if (ds > 0.5 && ds < CAR_LEN_M * 1.1 && Math.abs(dLat) < alongsideSpace + 2.2 && (along || Math.abs(dLat) >= CAR_WID_M * 0.85)) {
+          alongsideAhead = other2;
+        }
+        if (ds > 0 && ds < 90 && Math.abs(dLat) < CAR_WID_M + 0.4 + extraLat && ds < aheadGap) {
+          ahead = other2;
+          aheadGap = ds;
+        }
+        if (craft.passTargetId === other2.id && ds > 0 && ds < 90 && ds < aheadGap) {
+          ahead = other2;
+          aheadGap = ds;
+        }
+        const closingOnMe = other2.sim.vxMs - me.vxMs;
+        if (ds < -CAR_LEN_M && ds > -this.rc.defendLookM && closingOnMe > this.rc.defendClosingMs && -ds < attackerGap) {
+          attacker = other2;
+          attackerGap = -ds;
+        }
+        if (ds < 0 && ds > -26 && -ds < rivalBehindGap && Math.abs(other2.distM - car.distM) < 0.5 * L) {
+          rivalBehindGap = -ds;
+          rivalBehindClosing = closingOnMe;
+        }
+        if (ds < 0 && ds > -110 && -ds < lapperGap && other2.distM > car.distM + 0.5 * L && !other2.retired && other2.finishTimeS === null) {
+          lapper = other2;
+          lapperGap = -ds;
+        }
+        const inPathLat = craft.passTargetId === other2.id ? CAR_WID_M + 0.15 : CAR_WID_M + 0.35;
+        if (ds > 0 && ds < 80 && Math.abs(dLat) < inPathLat + extraLat) {
+          speedCap = Math.min(speedCap, followCapMs(other2.sim, ds - CAR_LEN_M - (wary || this.humanDriven(other2) ? this.playerMarginNowM : 0), this.rc, this.followStopDecelMs2, this.dryFollowStopDecelMs2, this.followTowLossMs2));
+        }
+      }
+      let sandwiched = false;
+      if (this.rc.sandwichMiddle > 0 && leftBy && rightBy) {
+        sandwiched = true;
+        const lo = leftBy.sim.lateralOffsetM + leftRoom;
+        const hi = rightBy.sim.lateralOffsetM - rightRoom;
+        targetLat = 0.5 * (lo + hi);
+        roomFor = null;
+        if (lo > hi) {
+          const dsL = wrapHalf3(leftBy.sim.sMeters - me.sMeters, L);
+          const dsR = wrapHalf3(rightBy.sim.sMeters - me.sMeters, L);
+          const front2 = dsL >= dsR ? leftBy : rightBy;
+          const dsF = Math.max(dsL, dsR);
+          if (dsF > -0.5 * CAR_LEN_M) {
+            const overlapM = Math.max(0, CAR_LEN_M + 0.5 - dsF);
+            speedCap = Math.min(speedCap, Math.min(leftBy.sim.vxMs, rightBy.sim.vxMs, front2.sim.vxMs) - clamp11(1.5 * overlapM, 1.5, 5));
+          }
+        }
+      }
+      const ownCorners = this.ownCornerPlan(me);
+      const kHere = ownCorners ? this.ownCornerK(ownCorners, me.sMeters, sample.curvature) : sample.curvature;
+      let kAbs = Math.abs(kHere);
+      let kNext = kHere;
+      let distToCorner = Math.abs(kHere) > 6e-3 ? 0 : Infinity;
+      let defKAbs = kAbs;
+      let defKNext = kNext;
+      let distToDefCorner = distToCorner;
+      const lookM = 30 + me.vxMs * me.vxMs / 60;
+      const defLookM = lookM + 130;
+      const sampleK = this.track.sampleCurvatureAtDistance;
+      for (let d = 10; d <= defLookM; d += 10) {
+        const sAhead = (me.sMeters + d) % L;
+        const kc = sampleK ? sampleK(sAhead) : this.track.getSampleAtDistance(sAhead).curvature;
+        const k = ownCorners ? this.ownCornerK(ownCorners, sAhead, kc) : kc;
+        if (d <= lookM) {
+          if (Math.abs(k) > 6e-3 && !Number.isFinite(distToCorner)) distToCorner = d;
+          if (Math.abs(k) > kAbs) {
+            kAbs = Math.abs(k);
+            kNext = k;
+          }
+        }
+        if (Math.abs(k) > 6e-3 && !Number.isFinite(distToDefCorner)) distToDefCorner = d;
+        if (Math.abs(k) > defKAbs) {
+          defKAbs = Math.abs(k);
+          defKNext = k;
+        }
+      }
+      let maxBias = kAbs > 0.012 ? 1.2 : kAbs > 6e-3 ? 2.5 : 6;
+      const insideSign = Math.sign(kNext);
+      const defInsideSign = Math.sign(defKNext);
+      const inCorner = Math.abs(kHere) > 4e-3;
+      const exitedCorner = craft.wasInCorner && !inCorner;
+      if (exitedCorner) craft.defendMoves = 0;
+      craft.wasInCorner = inCorner;
+      if (craft.commitSide !== 0 && wrapHalf3(me.sMeters - craft.commitUntilS, L) > 0) craft.commitSide = 0;
+      const noPass = yellow && !(ahead !== null && this.rc.problemPass > 0 && this.slowProblem(ahead));
+      let switchbackPaceMult = 1;
+      if (craft.switchbackTargetId !== null && (pilot || noPass || corridorNoPass || anyAlongside || roomFor !== null || !ahead || ahead.id !== craft.switchbackTargetId || wrapHalf3(me.sMeters - craft.switchbackUntilS, L) > 0)) {
+        craft.switchbackTargetId = null;
+        craft.switchbackPhase = null;
+        craft.switchbackInsideSign = 0;
+      }
+      if (ahead && targetLat === null) {
+        const closing2 = me.vxMs - ahead.sim.vxMs;
+        const reactGap = 8 + Math.max(0, closing2) * 2.2 + me.vxMs * this.rc.reactGapS;
+        const lapping = ahead.distM < car.distM - 0.5 * L;
+        if (lapping) {
+          minClosing = Math.min(minClosing, -2);
+          passSpacing *= 0.85;
+        }
+        if (aheadGap < reactGap) {
+          const aLat = ahead.sim.lateralOffsetM;
+          const aLatHere = line + aLat - aiLineOffsetM(this.sampleInto(ahead.sim.sMeters, _aiAheadBuf), me.racingLineId);
+          const roomRight = half - aLat;
+          const roomLeft = aLat + half;
+          const cornerV = !Number.isFinite(distToCorner) ? me.vxMs : ownCorners ? sampleGrid(ownCorners.v, me.sMeters + distToCorner, ownCorners.track.ds) : this.sampleInto((me.sMeters + distToCorner) % L, _aiAheadBuf).optimalSpeedKmh / 3.6 * car.pace;
+          const brakingZone = brakingDistanceM(me.vxMs, cornerV, effDecel);
+          const insideRoom = insideSign > 0 ? roomRight : insideSign < 0 ? roomLeft : Math.max(roomLeft, roomRight);
+          const outsideRoom = insideSign > 0 ? roomLeft : insideSign < 0 ? roomRight : Math.min(roomLeft, roomRight);
+          if (!pilot && !noPass && !corridorNoPass && !anyAlongside && !lapping && craft.passTargetId === null && closing2 < 6 && car.clock.lapsDone >= 1 && wetLevel < 0.5 && craft.switchbackTargetId === null && shouldStartSwitchback({
+            insideSign,
+            distToCornerM: distToCorner,
+            brakingZoneM: brakingZone,
+            cornerSpeedMs: cornerV,
+            insideRoomM: insideRoom,
+            outsideRoomM: outsideRoom,
+            passSpacingM: passSpacing,
+            aheadGapM: aheadGap,
+            carLenM: CAR_LEN_M,
+            skill: this.skillLevel,
+            switchbackBias: classStyle.switchbackBias
+          })) {
+            craft.switchbackTargetId = ahead.id;
+            craft.switchbackPhase = "wide";
+            craft.switchbackInsideSign = insideSign;
+            craft.switchbackUntilS = (me.sMeters + distToCorner + 110) % L;
+          }
+          if (craft.switchbackTargetId === ahead.id && craft.switchbackPhase !== null) {
+            const sb = switchbackTarget({
+              phase: craft.switchbackPhase,
+              insideSign: craft.switchbackInsideSign,
+              halfRoadM: half,
+              aheadLatM: aLat,
+              aheadGapM: aheadGap,
+              carLenM: CAR_LEN_M,
+              passSpacingM: passSpacing,
+              inCorner,
+              distToCornerM: distToCorner
+            });
+            craft.switchbackPhase = sb.phase;
+            targetLat = sb.targetLatM;
+            switchbackPaceMult = sb.paceMult;
+            if (sb.phase === "wide") {
+              speedCap = Math.min(speedCap, followCapMs(ahead.sim, aheadGap - CAR_LEN_M, this.rc, this.followStopDecelMs2, this.dryFollowStopDecelMs2, this.followTowLossMs2));
+            } else {
+              const insideClear = Math.abs(sb.targetLatM - aLat) >= passSpacing;
+              if (insideClear) {
+                craft.passTargetId = ahead.id;
+                craft.passSide = craft.switchbackInsideSign;
+                biasRate = Math.max(biasRate, PULL_OUT_RATE_MS * wetBiasScale);
+              } else {
+                speedCap = Math.min(speedCap, followCapMs(ahead.sim, aheadGap - CAR_LEN_M, this.rc, this.followStopDecelMs2, this.dryFollowStopDecelMs2, this.followTowLossMs2));
+              }
+            }
+          } else {
+            let side = chooseAttackSide({
+              roomLeftM: roomLeft,
+              roomRightM: roomRight,
+              passSpacingM: passSpacing,
+              insideSign,
+              distToCornerM: distToCorner,
+              brakingZoneM: brakingZone,
+              myLatM: me.lateralOffsetM,
+              aheadLatM: aLat
+            });
+            if (craft.passTargetId === ahead.id && craft.passSide !== 0) side = craft.passSide;
+            if (craft.commitSide !== 0) side = craft.commitSide;
+            const room = side > 0 ? roomRight : roomLeft;
+            const paceRatio = clamp11(ahead.pace / Math.max(0.5, car.pace), 0.8, 1.25);
+            const itsZone = brakingDistanceM(ahead.sim.vxMs, cornerV * paceRatio, effDecel * paceRatio * paceRatio);
+            const holding = craft.passTargetId === ahead.id;
+            if (craft.commitSide !== 0 && holding && (inCorner || distToCorner <= 10) && aheadGap > 0.5 * CAR_LEN_M) craft.commitSide = 0;
+            const feasible = craft.commitSide !== 0 || passFeasible({
+              gapM: aheadGap,
+              closingMs: closing2,
+              speedMs: me.vxMs,
+              distToCornerM: distToCorner,
+              brakingZoneM: brakingZone,
+              // A bold driver (and GT/touring classes) will finish the pass deeper into the braking zone
+              brakingShare: clamp11(0.35 + 0.3 * Math.max(0, this.aggressionOf(car)) + classStyle.brakingShareAdd, 0.15, 0.85),
+              brakeGainM: itsZone - brakingZone
+            });
+            const coolingDown = this.rc.passCooldownS > 0 && craft.passRetryId === ahead.id && this.raceTimeS < craft.passRetryAtS;
+            if (!pilot && !noPass && !corridorNoPass && !coolingDown && room >= passSpacing && (closing2 > minClosing || holding && closing2 > minClosing - 2.5) && feasible) {
+              const noseToTail = aheadGap - CAR_LEN_M;
+              const moveS = passSpacing / PULL_OUT_RATE_MS;
+              const pullOut = (this.rc.pullOutBaseM + Math.max(0, closing2) * (this.rc.pullOutClosingS + moveS) + (Number.isFinite(distToCorner) ? 6 : 0)) * classStyle.pullOutScale;
+              const out = Math.abs(me.lateralOffsetM - aLatHere) > CAR_WID_M * 0.75;
+              if (noseToTail > pullOut && !out && !holding) {
+                targetLat = aLatHere;
+              } else {
+                targetLat = aLat + side * passSpacing;
+                craft.passTargetId = ahead.id;
+                craft.passSide = side;
+                if (!out) biasRate = PULL_OUT_RATE_MS * wetBiasScale;
+              }
+              if (craft.commitSide === 0 && Number.isFinite(distToCorner) && distToCorner < brakingZone + 80) {
+                craft.commitSide = side;
+                craft.commitUntilS = (me.sMeters + distToCorner + 120) % L;
+              }
+            } else {
+              const outBeside = Math.abs(me.lateralOffsetM - aLatHere) > CAR_WID_M * 0.75;
+              if (holding && this.rc.passCooldownS > 0) {
+                craft.passRetryId = ahead.id;
+                craft.passRetryAtS = this.raceTimeS + this.rc.passCooldownS;
+              }
+              if (holding && outBeside) {
+                craft.backOffId = ahead.id;
+                craft.backOffSide = Math.sign(me.lateralOffsetM - aLatHere);
+              }
+              craft.passTargetId = null;
+              speedCap = ahead.sim.vxMs + Math.max(-4, (aheadGap - followGap) * 0.5);
+            }
+          }
+        }
+      }
+      if (craft.passTargetId !== null && (!ahead || ahead.id !== craft.passTargetId)) craft.passTargetId = null;
+      if (stationOn) {
+        const keepM = Math.max(followGap, CAR_LEN_M + VSC_HOLD_GAP_S * me.vxMs);
+        speedCap = Math.min(speedCap, Math.max(0, stationOn.sim.vxMs + Math.max(-4, (stationGap - keepM) * 0.5)));
+      }
+      let holdingOut = false;
+      if (craft.backOffId !== null) {
+        const o = this.cars.find((c) => c.id === craft.backOffId);
+        const dsO = o && !this.offRoad(o) ? wrapHalf3(o.sim.sMeters - me.sMeters, L) : -Infinity;
+        const behindBy = dsO - CAR_LEN_M;
+        if (!o || this.isHazard(o) || dsO <= 0 || dsO > 60 || behindBy > 4 && me.vxMs <= o.sim.vxMs + 1) {
+          craft.backOffId = null;
+        } else {
+          const oLatHere = line + o.sim.lateralOffsetM - aiLineOffsetM(this.track.getSampleAtDistance(o.sim.sMeters), me.racingLineId);
+          if (targetLat === null) {
+            targetLat = oLatHere + craft.backOffSide * Math.max(Math.abs(me.lateralOffsetM - oLatHere), CAR_WID_M + 0.5);
+            holdingOut = true;
+          }
+          speedCap = Math.min(speedCap, Math.max(0, o.sim.vxMs - 1), followCapMs(o.sim, behindBy, this.rc, this.followStopDecelMs2, this.dryFollowStopDecelMs2, this.followTowLossMs2));
+        }
+      }
+      if (car.startLaneM !== null) {
+        if (kAbs > 6e-3 || car.distM - car.clock.startDistM > this.rc.startLaneMaxM) car.startLaneM = null;
+        else if (targetLat === null) targetLat = car.startLaneM;
+      }
+      if (alongsideAhead && kAbs > 6e-3) {
+        const dsA = wrapHalf3(alongsideAhead.sim.sMeters - me.sMeters, L);
+        const owns = ownsCorner(dsA, me.lateralOffsetM, alongsideAhead.sim.lateralOffsetM, insideSign, CAR_LEN_M);
+        const overlapM = Math.max(0, CAR_LEN_M + 0.5 - dsA);
+        if (!owns) speedCap = Math.min(speedCap, alongsideAhead.sim.vxMs - clamp11(1.5 * overlapM, 1.5, 5));
+      }
+      if (squeezedBy) speedCap = Math.min(speedCap, squeezedBy.sim.vxMs - 2);
+      const onStartLane = car.startLaneM !== null && targetLat === car.startLaneM;
+      const brakingNow = me.telemetry.brake >= 0.05;
+      const wetLap1 = car.clock.lapsDone === 0 && wetLevel > 0.5;
+      const cornerAheadForDef = defKAbs > 6e-3 && defInsideSign !== 0 && distToDefCorner <= defLookM;
+      const canDefendEnv = (targetLat === null || onStartLane) && craft.passTargetId === null && defend > 0 && !inCorner && !lapper && !yellow && !corridorNoPass && !wetLap1 && roomFor === null && !anyAlongside;
+      const attackerClosing = attacker ? Math.max(0, attacker.sim.vxMs - me.vxMs) : 0;
+      const chosenInside = cornerAheadForDef ? defInsideSign : insideSign;
+      const defendTo = attacker && canDefendEnv && !car.defending ? chooseDefenseTarget({
+        lineLatM: line,
+        myLatM: me.lateralOffsetM,
+        attackerLatM: attacker.sim.lateralOffsetM,
+        halfRoadM: half,
+        insideSign: chosenInside,
+        defendReachM: this.rc.defendReachM,
+        defendStrength: defend,
+        onStartLane
+      }) : 0;
+      const defCornerV = !Number.isFinite(distToDefCorner) ? me.vxMs : ownCorners ? sampleGrid(ownCorners.v, me.sMeters + distToDefCorner, ownCorners.track.ds) : this.sampleInto((me.sMeters + distToDefCorner) % L, _aiAheadBuf).optimalSpeedKmh / 3.6 * car.pace;
+      const moveRunM = me.vxMs * (Math.abs(defendTo - me.lateralOffsetM) / (3.2 * wetBiasScale) + 0.3);
+      const roomToMove = onStartLane || distToDefCorner - brakingDistanceM(me.vxMs, defCornerV, effDecel) > moveRunM;
+      const launchedOff = !onStartLane || hasLaunched(me.vxMs, this.ownSpeedMs(car));
+      const startsDefence = canDefendEnv && attacker !== null && (cornerAheadForDef || onStartLane) && roomToMove && launchedOff && canStartDefenseMove({
+        alreadyDefending: car.defending,
+        defendMoves: craft.defendMoves,
+        brake: me.telemetry.brake,
+        anyAlongside: anyAlongside || roomFor !== null || alongsideAhead !== null,
+        attackerGapM: attackerGap,
+        attackerClosingMs: attackerClosing,
+        carLenM: CAR_LEN_M,
+        defendRoomS: this.rc.defendRoomS
+      });
+      const holdDefence = car.defending && !inCorner && !lapper && !yellow && roomFor === null && (targetLat === null || onStartLane) && (brakingNow || attacker !== null || cornerAheadForDef && distToDefCorner < lookM + 40);
+      const wasDefending = car.defending;
+      car.defending = holdDefence || startsDefence;
+      if (car.defending && !wasDefending && attacker) {
+        craft.defendMoves++;
+        const to = defendTo;
+        craft.defendOffLine = true;
+        craft.defendTargetLatM = to;
+        craft.defendLatM = to;
+        craft.defendSide = chosenInside || Math.sign(to - me.lateralOffsetM);
+        if (onStartLane) car.startLaneM = to;
+      }
+      if (car.defending) {
+        if (me.telemetry.brake > 0.25 && Math.abs(craft.defendTargetLatM - me.lateralOffsetM) > 0.35) {
+          craft.defendTargetLatM = clamp11(me.lateralOffsetM, -half, half);
+        }
+        targetLat = clamp11(craft.defendTargetLatM, -half, half);
+        if (this.rc.planDefendReachM > 0 && !onStartLane && me.aiPlan && defendsOnPlanLine(me.vehicleId ?? "")) {
+          targetLat = clamp11(targetLat, line - this.rc.planDefendReachM, line + this.rc.planDefendReachM);
+        }
+        biasRate = Math.max(biasRate, 3.2 * wetBiasScale);
+      }
+      let blueLift = 1;
+      if (lapper && targetLat === null && !stationHold) {
+        const y = blueFlagYieldTarget({
+          lineLatM: line,
+          halfRoadM: half,
+          insideSign,
+          lapperLatM: lapper.sim.lateralOffsetM,
+          myLatM: me.lateralOffsetM,
+          gapM: lapperGap,
+          lapperSpeedMs: lapper.sim.vxMs,
+          carWidthM: CAR_WID_M
+        });
+        targetLat = y.targetLatM;
+        blueLift = y.paceScale;
+        if (Number.isFinite(y.speedCapMs)) speedCap = Math.min(speedCap, y.speedCapMs);
+        maxBias = Math.max(maxBias, Math.min(half, 3.2));
+        biasRate = Math.max(biasRate, 3.6);
+      }
+      if (hazard) {
+        const hs = hazard.sim;
+        const hHalf = hazardHalfWidthM(this.headingErr(hs), CAR_LEN_M, CAR_WID_M);
+        const hl = hazardLine(hs.lateralOffsetM, hHalf, sample.width / 2 - 0.3, CAR_WID_M, line);
+        const gap = Math.max(0, hazardGap - CAR_LEN_M);
+        if (hl) {
+          targetLat = hl.latM;
+          maxBias = Math.max(maxBias, sample.width / 2);
+          biasRate = 5;
+          const offLine2 = Math.abs(me.lateralOffsetM - hl.latM) > 1;
+          if (offLine2 || hl.roomM < CAR_WID_M + 1.5) speedCap = Math.min(speedCap, Math.max(hs.vxMs + 6, Math.sqrt(2 * 0.6 * effDecel * Math.max(0, gap - 4))));
+        } else {
+          speedCap = Math.min(speedCap, Math.max(0, Math.sqrt(2 * 0.6 * effDecel * Math.max(0, gap - 6))));
+        }
+      }
+      let pos = targetLat === null ? null : clamp11(targetLat, -half, half);
+      const intM = T.at("intMarginM", me.sMeters);
+      const extM = T.at("extMarginM", me.sMeters);
+      if (intM > 0 || extM > 0) {
+        const k = this.track.getSampleAtDistance((me.sMeters + Math.max(5, me.vxMs * 0.4)) % L).curvature;
+        if (Math.abs(k) > 2e-3) {
+          const edge = sample.width / 2;
+          const rightM = k > 0 ? intM : extM;
+          const leftM = k > 0 ? extM : intM;
+          const hi = rightM > 0 ? Math.max(0, edge - rightM) : Infinity;
+          const lo = leftM > 0 ? -Math.max(0, edge - leftM) : -Infinity;
+          const want = pos ?? line;
+          const kept = clamp11(want, lo, hi);
+          if (Math.abs(kept - want) > 1e-3) pos = kept;
+        }
+      }
+      const other = roomFor;
+      if (this.rc.sideLanes > 0 && !pilot && other && car.clock.lapsDone >= 1 && !sandwiched && kAbs > 6e-3 && !yellow && this.environment.weatherPaceScale(me) >= 0.999 && this.cars.every((o) => o === car || o === other || this.offRoad(o) || Math.abs(wrapHalf3(o.sim.sMeters - me.sMeters, L)) > 10)) {
+        const lanes = this.lanesFor(me);
+        const t = this.aiTrack;
+        if (lanes && t) {
+          const side = me.lateralOffsetM >= other.sim.lateralOffsetM ? 1 : -1;
+          const lane = side > 0 ? lanes.right : lanes.left;
+          const gi = gridIndex(me.sMeters, t.ds, t.n);
+          let usable = true;
+          for (let k = 0; k <= Math.round(40 / t.ds) && usable; k += 2) usable = lane.ok[(gi + k) % t.n] === 1;
+          if (usable) {
+            const laneN = sampleGrid(lane.n, me.sMeters, t.ds);
+            const ratio = sampleGrid(lane.ratio, me.sMeters, t.ds);
+            const planV = me.aiPlan ? sampleGrid(me.aiPlan.v, me.sMeters, t.ds) : sample.optimalSpeedKmh / 3.6 * car.pace;
+            const laneV = planV * ratio;
+            const toLane = Math.abs(laneN - line) > 0.3 ? clamp11(car.biasM / (laneN - line), 0, 1) : 1;
+            if (me.vxMs <= laneV + 1) {
+              const want = side > 0 ? Math.max(laneN, roomLat) : Math.min(laneN, roomLat);
+              pos = clamp11(want, -half, half);
+              maxBias = Math.max(maxBias, Math.abs(pos - line));
+              speedCap = Math.min(speedCap, planV * (1 - toLane * (1 - ratio)));
+            }
+          }
+        }
+      }
+      if (holdingOut) maxBias = Math.max(maxBias, sample.width / 2);
+      if (sandwiched && pos !== null) maxBias = Math.max(maxBias, Math.abs(pos - line));
+      const cornerReach = maxBias;
+      if (car.defending && pos !== null) {
+        maxBias = Math.max(maxBias, Math.min(half * 2, Math.abs(pos - line)));
+      }
+      const roomRules = roomFor !== null && (wary || this.humanDriven(roomFor) || !this.rc.roomPlayerOnly || wetLevel > 0.5);
+      if (roomFor && roomRules && targetLat === roomLat && this.rc.alongsideReachM > 0) {
+        maxBias = Math.max(maxBias, Math.min(Math.abs((pos ?? line) - line), maxBias + this.rc.alongsideReachM));
+      }
+      let biasTarget = pos === null ? 0 : clamp11(pos - line, -maxBias, maxBias);
+      if (roomFor && roomRules && this.rc.squeezeYield > 0) {
+        const dsR = wrapHalf3(roomFor.sim.sMeters - me.sMeters, L);
+        const sep = Math.abs(line + biasTarget - roomFor.sim.lateralOffsetM);
+        if (sep < CAR_WID_M + 0.4 && dsR > (wary || this.humanDriven(roomFor) ? -0.5 * CAR_LEN_M : 0)) {
+          const overlapM = Math.max(0, CAR_LEN_M + 0.5 - dsR);
+          speedCap = Math.min(speedCap, roomFor.sim.vxMs - clamp11(1.5 * overlapM, 1.5, 5));
+        }
+      }
+      this.predictShare = this.rc.predictAiLatWet > 0 || this.environment.weatherPaceScale(me) >= 0.999 ? 1 : 0;
+      if (this.rc.predictS > 0 && car.control?.racing !== false) {
+        const check = this.pathCheck(car, biasTarget, biasRate, half, line);
+        speedCap = Math.min(speedCap, check.capMs);
+        if (check.biasM !== null) biasTarget = check.biasM;
+        if (check.rateMs !== null) biasRate = Math.max(biasRate, check.rateMs);
+      }
+      let passBlocked = false;
+      if (craft.passTargetId !== null && ahead && ahead.id === craft.passTargetId && aheadGap > 0.5 * CAR_LEN_M) {
+        const aheadOff = ahead.sim.lateralOffsetM - aiLineOffsetM(this.sampleInto(ahead.sim.sMeters, _aiAheadBuf), me.racingLineId);
+        if (Math.abs(biasTarget - aheadOff) < Math.min(CAR_WID_M + 0.35, passSpacing - 0.1)) {
+          passBlocked = true;
+          speedCap = Math.min(speedCap, followCapMs(ahead.sim, aheadGap - CAR_LEN_M, this.rc, this.followStopDecelMs2, this.dryFollowStopDecelMs2, this.followTowLossMs2));
+        }
+      }
+      if (!pilot && !yellow && car.clock.lapsDone >= 1 && car.finishTimeS === null && car.control?.racing !== false && !car.activeMistake && this.raceTimeS >= car.nextMistakeAtS) {
+        const pressure = pressureFactor(rivalBehindGap, rivalBehindClosing);
+        if (pressure > 0.15) {
+          const ev = rollPressureMistake({
+            dt,
+            nowS: this.raceTimeS,
+            pressure,
+            consistency: clamp11(T.params.consistency + car.consistencyBias, 0, 1),
+            skill: this.skillLevel,
+            inCorner,
+            approachingCorner: Number.isFinite(distToCorner) && distToCorner < 140,
+            braking: me.telemetry.brake > 0.25,
+            acceleratingExit: (exitedCorner || inCorner && Math.abs(kHere) < 8e-3) && me.telemetry.throttle > 0.6 && me.telemetry.brake < 0.05,
+            speedMs: me.vxMs,
+            highDownforce: this.classId === "f1-2026" || me.racingLineId === "f1",
+            insideSign: insideSign || Math.sign(kHere),
+            rng: car.rng
+          });
+          if (ev) {
+            car.activeMistake = ev;
+            car.nextMistakeAtS = this.raceTimeS + 14;
+            car.stats.mistakes++;
+          }
+        }
+      }
+      let mistakePaceMult = 1;
+      let mistakeLatM = 0;
+      if (car.activeMistake) {
+        const mm24 = mistakeModifiersAt(car.activeMistake, this.raceTimeS);
+        if (!mm24.active) {
+          car.activeMistake = null;
+        } else {
+          mistakePaceMult = mm24.paceMult;
+          if (!anyAlongside && !hazard && roomFor === null && !sandwiched) {
+            mistakeLatM = mm24.latOffsetM;
+          }
+        }
+      }
+      if (mistakeLatM !== 0 && !pilot) {
+        const wantLat = clamp11(line + biasTarget + mistakeLatM, -(half - 0.55), half - 0.55);
+        biasTarget = wantLat - line;
+      }
+      const urgent = biasRate >= AVOID_RATE_MS || roomFor !== null && (roomFor.isPlayer || roomFor.remote) && targetLat === roomLat;
+      if (!pilot && this.localPlanner && me.aiPlan && car.control?.racing !== false && this.trafficNear(car)) {
+        car.intentD = pos === null && !hazard ? null : biasTarget;
+        const capped = this.planAround(car, car.intentD, speedCap);
+        speedCap = Math.min(speedCap, capped);
+        const goal = car.local ? car.local.endD : biasTarget;
+        this.moveBias(car, me, goal, biasRate, urgent, dt);
+        car.biasTargetM = goal;
+      } else {
+        car.local = null;
+        this.moveBias(car, me, biasTarget, biasRate, urgent, dt);
+        car.biasTargetM = biasTarget;
+      }
+      car.biasRateMs = biasRate;
+      const pitBias = this.pitSideBias(car, me, dt);
+      if (pitBias !== null) {
+        car.biasM = pitBias;
+        car.biasVelMs = 0;
+      }
+      me.aiLineBiasM = car.biasM;
+      if (pilot) {
+        const lift = Math.min(vscActive ? VSC_PACE_SHARE : 1, yellowFlag === 2 ? DOUBLE_YELLOW_PACE : yellowFlag > 0 ? YELLOW_PACE : 1) * blueLift;
+        if (lift < 1) speedCap = Math.min(speedCap, sample.optimalSpeedKmh / 3.6 * clamp11(me.aiPaceScale ?? 1, 0.3, 1.1) * lift);
+        if (vscActive) speedCap = Math.min(speedCap, vscReferenceSpeedMs(this.ownSpeedMs(car) * 3.6));
+        me.aiSpeedCapMs = speedCap;
+        continue;
+      }
+      const wakeFrontMult = me.telemetry.aeroWakeDownforceMult ?? 1;
+      const cornerShare = me.aiPlan ? cornerLimitedShare(me.aiPlan, me.sMeters, me.vxMs, lookM) : 0;
+      const dirtyAirShare = me.aiPlan ? this.rc.dirtyAirMargin * cornerShare : 0.05;
+      const towBrake = cornerShare > 0 && this.followTowLossMs2 > 0 ? 1 - cornerShare * (1 - Math.sqrt(Math.max(0.5, 1 - this.followTowLossMs2 / Math.max(10, this.followStopDecelMs2)))) : 1;
+      const dirtyAirPenalty = (1 - dirtyAirShare * Math.max(0, 1 - wakeFrontMult)) * towBrake;
+      const vscPace = vscActive ? VSC_PACE_SHARE : 1;
+      const yellowLift = Math.min(vscPace, yellowFlag === 2 ? DOUBLE_YELLOW_PACE : yellowFlag > 0 ? YELLOW_PACE : 1);
+      if (vscActive) speedCap = Math.min(speedCap, vscReferenceSpeedMs(sample.optimalSpeedKmh));
+      if (vscActive && this.rc.vscHold > 0) speedCap = Math.min(speedCap, vscReferenceSpeedMs(this.ownSpeedMs(car) * 3.6));
+      const passing = craft.passTargetId !== null && ahead !== null && aheadGap < CAR_LEN_M * 1.6 && !passBlocked;
+      const attackPush = passing ? 1 + this.rc.attackPush * (1 + Math.max(0, this.aggressionOf(car))) : 1;
+      this.refreshPlan(car);
+      if ("aiAssistedAids" in me) me.aiAssistedAids = this.rc.planAids > 0 && !!me.aiPlan && tracksOwnPlanChecks(me.vehicleId ?? "");
+      const coldDryPace = weatherPace >= 0.999 ? Math.sqrt(coldTyrePlanShare({ tyreGrip: me.aiTyreGrip?.() ?? 1, stintLaps: this.stintLapsOf(car) })) : 1;
+      const planned = me.aiPlan ? 1 : car.pace * weatherPace * coldDryPace * Math.sqrt(damagedGrip(car.damage));
+      const pastReach = this.rc.alongsideReachM > 0 ? Math.max(0, Math.abs(car.biasM) - cornerReach) : 0;
+      const planOffLine = me.aiPlan && this.rc.planOffLinePace > 0 && tracksOwnPlanChecks(me.vehicleId ?? "") ? 1 - this.rc.planOffLinePace * Math.abs(car.biasM) : 1;
+      const offLine = (me.aiPlan ? planOffLine : 1 - 0.012 * Math.abs(car.biasM)) * (1 - 0.015 * pastReach);
+      me.aiPaceScale = Math.min(me.aiPlan ? 1.03 : 1.035, planned * attackPush * switchbackPaceMult) * offLine * dirtyAirPenalty * yellowLift * blueLift * mistakePaceMult;
+      me.aiSpeedCapMs = speedCap;
+      me.aiTopSpeedOpen = yellowLift === 1 && blueLift === 1;
+      const ersBattleOk = car.clock.lapsDone >= 1;
+      const nextErsIntent = chooseAiErsIntent({
+        soc: clamp11((me.telemetry.ersBatteryPercent ?? 100) / 100, 0, 1),
+        attacking: ersBattleOk && (craft.passTargetId !== null || craft.switchbackTargetId !== null || ahead !== null && aheadGap < 25),
+        defending: ersBattleOk && (car.defending || attacker !== null && attackerGap < 25),
+        isolated: !ahead && !attacker && !anyAlongside && rivalBehindGap > 50,
+        yellow,
+        prevIntent: craft.ersIntent,
+        holdElapsedS: this.raceTimeS - craft.ersChangedAtS
+      });
+      if (nextErsIntent !== craft.ersIntent) {
+        craft.ersIntent = nextErsIntent;
+        craft.ersChangedAtS = this.raceTimeS;
+      }
+      me.aiErsIntent = nextErsIntent;
+      car.hooks?.setSteerGain(T.at("steerGain", me.sMeters));
+      if (car.hooks?.refresh?.()) this.rebuildTarget(car);
+    }
+    this.tickFilled = false;
+  }
+  /** Whether the player's car raced by the field's rules last time it was looked at (`pilotRacing`) */
+  pilotWas = false;
+  /**
+   * The player's car on the autopilot in the race, raced by the field's rules (`autopilotRacecraft`): planTraffic drives
+   * it with the AI cars' racecraft (no passes or defence of its own)
+   */
+  pilotRacing(car) {
+    return (
+      // (a room's host drives its own car, always)
+      !this.room && car.isPlayer && this.rc.autopilotRacecraft > 0 && car.sim.aiAutopilot && this.phase === "racing" && !this.rollingFormation && !car.retired && !car.removed
+    );
+  }
+  /**
+   * A car the racecraft treats as a human's (more room, its path guessed from its motion): the player's, unless the
+   * autopilot races it by the field's rules and the AI cars race it as their own (`autopilotRacedAsAi`)
+   */
+  humanDriven(car) {
+    return car.remote || car.isPlayer && !(this.rc.autopilotRacedAsAi > 0 && this.pilotRacing(car));
+  }
+  /**
+   * The player's car on autopilot drives its line blind to traffic: in a race it gets the same grid-lane hold off the
+   * start, "never closer than it could stop" cap and path check as the AI cars, or it swerves across rows / runs into
+   * the back of them.
+   */
+  capPlayerAutopilot(L, dtS) {
+    const me = this.cars.find((c) => c.isPlayer);
+    if (!me) return;
+    const sim2 = me.sim;
+    const pilot = this.pilotRacing(me);
+    if (pilot !== this.pilotWas) {
+      this.pilotWas = pilot;
+      me.craft.reset();
+      me.defending = false;
+      me.local = null;
+    }
+    if (me.startLaneM !== null && this.phase === "racing") {
+      const ahead = this.track.getSampleAtDistance((sim2.sMeters + Math.max(40, sim2.vxMs * 2)) % L);
+      if (Math.abs(ahead.curvature) > 6e-3 || me.distM - me.clock.startDistM > this.rc.startLaneMaxM || this.raceTimeS > 6) {
+        me.startLaneM = null;
+      }
+    }
+    if (!sim2.aiAutopilot) {
+      if (sim2.aiSpeedCapMs !== void 0 && sim2.aiSpeedCapMs !== Infinity) sim2.aiSpeedCapMs = Infinity;
+      if (me.biasM !== 0) {
+        me.biasM = 0;
+        if (sim2.aiLineBiasM !== void 0) sim2.aiLineBiasM = 0;
+      }
+      return;
+    }
+    if (pilot) return;
+    const sample = this.track.getSampleAtDistance(sim2.sMeters);
+    const line = aiLineOffsetM(sample, sim2.racingLineId);
+    let check = null;
+    if (this.phase === "racing" && !this.rollingFormation && me.startLaneM === null && this.rc.predictS > 0) {
+      this.predictShare = this.rc.predictAiLatWet > 0 || this.environment.weatherPaceScale(sim2) >= 0.999 ? 1 : 0;
+      this.playerMarginNowM = this.rc.playerMarginM;
+      check = this.pathCheck(me, me.biasM, AVOID_RATE_MS, sample.width / 2 - 1.2, line);
+    }
+    if (me.startLaneM !== null) {
+      me.biasM = clamp11(me.startLaneM - line, -6, 6);
+      if (sim2.aiLineBiasM !== void 0) sim2.aiLineBiasM = me.biasM;
+    } else if (check && check.biasM !== null) {
+      const rate = check.rateMs ?? AVOID_RATE_MS;
+      me.biasM += clamp11(check.biasM - me.biasM, -rate * dtS, rate * dtS);
+      if (sim2.aiLineBiasM !== void 0) sim2.aiLineBiasM = me.biasM;
+    } else if (me.biasM !== 0) {
+      const decay = Math.exp(-Math.max(0, dtS) / 0.25);
+      me.biasM = Math.abs(me.biasM) < 0.05 ? 0 : me.biasM * decay;
+      if (sim2.aiLineBiasM !== void 0) sim2.aiLineBiasM = me.biasM;
+    }
+    if (this.phase === "lights") {
+      sim2.aiSpeedCapMs = 0;
+      return;
+    }
+    let cap = this.rollingFormation ? this.rollingPaceMs : Infinity;
+    if (this.vsc.active) {
+      cap = Math.min(cap, vscReferenceSpeedMs(this.ownSpeedMs(me) * 3.6));
+    }
+    const targetLat = line + (sim2.aiLineBiasM ?? 0);
+    const corridor = CAR_WID_M + 0.55;
+    const noPassing = this.vsc.active || this.playerYellowLevel() > 0;
+    for (const other of this.cars) {
+      if (other === me || this.offRoad(other)) continue;
+      const ds = wrapHalf3(other.sim.sMeters - sim2.sMeters, L);
+      if (ds <= 0 || ds >= 80) continue;
+      const otherLat = other.sim.lateralOffsetM;
+      const inCurrentLane = Math.abs(otherLat - sim2.lateralOffsetM) < corridor;
+      const inTargetLane = Math.abs(otherLat - targetLat) < corridor;
+      const crossingPath = (otherLat - sim2.lateralOffsetM) * (otherLat - targetLat) <= 0 && Math.abs(targetLat - sim2.lateralOffsetM) > 0.25;
+      const holdBehind = noPassing && !other.retired && other.finishTimeS === null && !other.sim.telemetry.pitLane && !this.slowProblem(other);
+      if (inCurrentLane || inTargetLane || crossingPath || holdBehind) {
+        const gapM = ds - CAR_LEN_M;
+        const follow = gapM <= 2 ? Math.max(0, other.sim.vxMs - 1) : followCapMs(other.sim, gapM, this.rc, this.followStopDecelMs2, this.dryFollowStopDecelMs2);
+        cap = Math.min(cap, follow);
+      }
+    }
+    if (check) cap = Math.min(cap, check.capMs);
+    sim2.aiSpeedCapMs = cap;
+  }
+  /** Usable offsets per AI grid point for each racing line class (from a car's own usable road), built once */
+  classBounds = /* @__PURE__ */ new Map();
+  boundsFor(sim2) {
+    const id = sim2.racingLineId ?? "f1";
+    let b = this.classBounds.get(id);
+    if (b) return b;
+    const t = this.aiTrack ??= aiTrackFor(this.track);
+    const rangeAt = sim2.lateralRangeAt?.bind(sim2);
+    const lo = new Float64Array(t.n), hi = new Float64Array(t.n);
+    for (let i = 0; i < t.n; i++) {
+      const [a, c] = rangeAt ? rangeAt(i * t.ds) : [-(t.width[i] / 2 - 1.2), t.width[i] / 2 - 1.2];
+      lo[i] = a;
+      hi[i] = c;
+    }
+    b = { lo, hi };
+    this.classBounds.set(id, b);
+    return b;
+  }
+  /**
+   * The first step of the path check at which this car's footprint and `o`'s would overlap (0: none), and, side by
+   * side, how far short of a car's width of room on our side of it the path comes at its worst (m). Both are left in
+   * `pathConflictBuf`, read straight after: a car is asked this twice, and neither answer outlives the question.
+   * Everything about where the two cars will be was worked out for the whole field this tick
+   * (`precomputeTrafficTick`): this walks it, and samples nothing.
+   */
+  findPathConflict(steps, myBase, oBase, oSlot, o, human, meN, meLat, line, b0, b1, biasRate, dsNow, lenGap, widGap, spreadS, spreadN, away) {
+    const tickStepTravel = this.tickStepTravel;
+    const tickStepLine = this.tickStepLine;
+    const tickStepEdge = this.tickStepEdge;
+    const oLatM = o.sim.lateralOffsetM;
+    const oLat = human ? this.tickLatSpeed[oSlot] : 0;
+    const oLine0 = human ? 0 : this.tickLine0[oSlot];
+    const oBiasDiff = o.biasTargetM - o.biasM;
+    const oBiasRate = o.biasRateMs;
+    const predictAiLat = this.rc.predictAiLat;
+    const predictShare = this.predictShare;
+    const bDiff = b1 - b0;
+    let first = 0;
+    let need = 0;
+    for (let k = 1; k <= steps; k++) {
+      const idx = k - 1;
+      const t = k * PATH_STEP_S;
+      const dsT = dsNow + tickStepTravel[oBase + idx] - tickStepTravel[myBase + idx];
+      if (Math.abs(dsT) >= lenGap + spreadS * t) continue;
+      const oMove = !human && predictAiLat > 0 ? predictAiLat * predictShare * clamp11(oBiasDiff, -oBiasRate * t, oBiasRate * t) : 0;
+      let oN;
+      if (human) {
+        oN = oLatM + oLat * Math.min(t, 0.5);
+      } else {
+        const oLineT = tickStepLine[oBase + idx];
+        const oEdge = tickStepEdge[oBase + idx];
+        const rawON = oLatM + oLineT - oLine0 + oMove;
+        oN = clamp11(rawON, Math.min(-oEdge, oLatM), Math.max(oEdge, oLatM));
+      }
+      const planned = meN + (tickStepLine[myBase + idx] - line) + clamp11(bDiff, -biasRate * t, biasRate * t);
+      const myN = planned + (meN + meLat * t - planned) * PATH_DECAY[idx];
+      const short = widGap + spreadN * t - away * (myN - oN);
+      if (short > 0) {
+        if (!first) first = k;
+        need = Math.max(need, short);
+      }
+    }
+    if (!first) return false;
+    this.pathConflictBuf.k = first;
+    this.pathConflictBuf.need = need;
+    return true;
+  }
+  /**
+   * The path check (`RacecraftParams.predictS`): where this car will be over the next moments (its line, the bias it is
+   * heading for, its speed and acceleration now) against where each car near it will be. Another AI car runs down its
+   * own line from where it is; the player's car holds its offset and carries on its sideways move for half a second (a
+   * human keeps no line of ours). The first moment two footprints would overlap decides:
+   *  - a car ahead whose path ours runs into (our line closing onto it, or it braking early): followed, as a car in our
+   *    path is (it was only followed once already in line, too late through a turn-in)
+   *  - a car beside us that our path squeezes: given room, or, with no road left for it and not clearly ahead, a lift to
+   *    drop in behind
+   *  - a car behind whose path our move across would cut: the move waits
+   * Returns a speed cap (Infinity: none) and a bias to aim for instead (null: keep the one chosen), in a scratch object
+   * that the next call writes over
+   */
+  pathCheck(car, biasTarget, biasRate, half, line) {
+    const out = this.pathCheckBuf;
+    out.capMs = Infinity;
+    out.biasM = null;
+    out.rateMs = null;
+    const L = this.track.totalLengthM;
+    if (!this.tickFilled) this.precomputeTrafficTick(L);
+    const steps = this.tickSteps;
+    const mySlot = car.tickSlot;
+    const order = this.tickOrderBuf;
+    const n = order.length;
+    if (steps <= 0 || n < 2 || mySlot < 0 || this.tickHasPath[mySlot] === 0) return out;
+    const me = car.sim;
+    const wary = car.ai === null && this.rc.autopilotRacecraft >= 2;
+    const halfL = 0.5 * L;
+    const meS = me.sMeters;
+    const meN = me.lateralOffsetM;
+    const meV = this.tickV[mySlot];
+    const meLat = this.tickLatSpeed[mySlot];
+    const meHeading = this.tickHeading[mySlot];
+    const myBase = mySlot * MAX_PATH_STEPS;
+    const aheadSpan = PATH_AHEAD_M + meV * this.rc.predictS;
+    const playerBlind = car.isPlayer && !this.pilotRacing(car);
+    const window2 = this.pathWindowBuf;
+    window2.length = 0;
+    const tickS = this.tickS;
+    const ringS = tickS[mySlot];
+    let fwd = 0;
+    for (let pass = 0; pass < 2; pass++) {
+      const dir = pass === 0 ? 1 : -1;
+      const maxSteps = pass === 0 ? n - 1 : n - 1 - fwd;
+      for (let step2 = 1; step2 <= maxSteps; step2++) {
+        let j = mySlot + dir * step2;
+        if (j >= n) j -= n;
+        else if (j < 0) j += n;
+        let ring = tickS[j] - ringS;
+        if (ring < -halfL) ring += L;
+        else if (ring >= halfL) ring -= L;
+        if (pass === 0) {
+          if (ring < 0 || ring > aheadSpan + 1) break;
+          fwd++;
+        } else if (ring > 0 || ring < -(PATH_BEHIND_M + 1)) {
+          break;
+        }
+        window2.push(order[j]);
+      }
+    }
+    if (window2.length === 0) return out;
+    for (let i = 1; i < window2.length; i++) {
+      const c = window2[i];
+      const key = c.fieldIndex;
+      let j = i - 1;
+      while (j >= 0 && window2[j].fieldIndex > key) {
+        window2[j + 1] = window2[j];
+        j--;
+      }
+      window2[j + 1] = c;
+    }
+    let capMs = Infinity;
+    let biasM = null;
+    let rateMs = null;
+    for (let w = 0; w < window2.length; w++) {
+      const o = window2[w];
+      if (this.offRoad(o) || this.isHazard(o)) continue;
+      const os = o.sim;
+      const oSlot = o.tickSlot;
+      const oBase = oSlot * MAX_PATH_STEPS;
+      const dsNow = wrapHalf3(os.sMeters - meS, L);
+      if (dsNow < -PATH_BEHIND_M || dsNow > aheadSpan) continue;
+      const human = this.humanDriven(o);
+      const lenGap = CAR_LEN_M + 0.6 + (human ? this.playerMarginNowM : 0);
+      const besideNow = Math.abs(dsNow) < lenGap;
+      const widGap = CAR_WID_M + 0.2 + (human ? 0.5 * this.playerMarginNowM : 0) + (besideNow ? this.yawRoomM(meHeading, this.tickHeading[oSlot]) : 0);
+      const keepsRules = !human && !wary && !playerBlind;
+      if (keepsRules && besideNow && Math.abs(os.lateralOffsetM - meN) < widGap) continue;
+      const spreadS = human ? PATH_SPREAD_MS : 0;
+      const spreadN = human ? PATH_SPREAD_LAT_MS : 0;
+      const away = Math.sign(meN - os.lateralOffsetM) || 1;
+      const hit = this.findPathConflict(steps, myBase, oBase, oSlot, o, human, meN, meLat, line, car.biasM, biasM ?? biasTarget, biasRate, dsNow, lenGap, widGap, spreadS, spreadN, away);
+      if (!hit) continue;
+      const hitK = this.pathConflictBuf.k;
+      const hitNeed = this.pathConflictBuf.need;
+      if (dsNow >= lenGap) {
+        capMs = Math.min(capMs, followCapMs(os, dsNow - CAR_LEN_M - (human ? this.playerMarginNowM : 0), this.rc, this.followStopDecelMs2, this.dryFollowStopDecelMs2));
+      } else if (dsNow > -lenGap) {
+        if (keepsRules && this.rc.pathSidePlayerOnly) continue;
+        let want = (biasM ?? biasTarget) + away * (hitNeed + 0.1);
+        const hold = meN - line;
+        if ((human || wary) && away * (meN - os.lateralOffsetM) < widGap + 1.5 && away * (hold - want) > 0) want = hold;
+        const inTime = Math.abs(want - car.biasM) <= AVOID_RATE_MS * hitK * PATH_STEP_S + 0.3;
+        const onRoad = Math.abs(line + want) <= half;
+        if (onRoad) {
+          biasM = want;
+          rateMs = AVOID_RATE_MS;
+        }
+        if ((!onRoad || !inTime) && dsNow > (human || wary ? -0.5 * CAR_LEN_M : 0)) {
+          capMs = Math.min(capMs, this.tickV[oSlot] - clamp11(1.5 * Math.max(0, CAR_LEN_M + 0.5 - dsNow), 1.5, 5));
+        }
+      } else if (!this.findPathConflict(steps, myBase, oBase, oSlot, o, human, meN, meLat, line, car.biasM, car.biasM, biasRate, dsNow, lenGap, widGap, spreadS, spreadN, away)) {
+        biasM = car.biasM;
+      }
+    }
+    out.capMs = capMs;
+    out.biasM = biasM;
+    out.rateMs = rateMs;
+    return out;
+  }
+  /** A car's speed across the road (m/s, + right) */
+  lateralSpeedMs(sim2) {
+    const v = sim2.worldVelocity;
+    return v ? this.lateralSpeedOf(sim2.sMeters, v.x, v.z) : 0;
+  }
+  /** A world velocity's part across the road at lap distance `s` (m/s, + right) */
+  lateralSpeedOf(s, vx, vz) {
+    const b = this.sampleInto(s, _aiLateralBuf).binormal;
+    const bl = Math.hypot(b.x, b.z) || 1;
+    return (vx * b.x + vz * b.z) / bl;
+  }
+  /**
+   * Whether the local planner runs: a car (or a hazard) ahead within 120 m, and nobody alongside. Side by side the
+   * car keeps to the racecraft rules (a car's width of room, yielding a corner it doesn't own), which hold the space
+   * the other driver is owed; the planner chooses how to approach and pass the cars ahead
+   */
+  trafficNear(car) {
+    const L = this.track.totalLengthM;
+    const me = car.sim;
+    let ahead = false;
+    for (const o of this.cars) {
+      if (o === car || this.offRoad(o)) continue;
+      const ds = wrapHalf3(o.sim.sMeters - me.sMeters, L);
+      if (Math.abs(ds) < CAR_LEN_M + 1.5 && Math.abs(o.sim.lateralOffsetM - me.lateralOffsetM) < 4.5) return false;
+      if (ds >= CAR_LEN_M + 1.5 && ds < 120) ahead = true;
+    }
+    return ahead;
+  }
+  /** Where another car will be over the planner's horizon: its own fresh plan if it has one, else steady as it goes */
+  predict(other) {
+    const s = new Float64Array(PLAN_STEPS), n = new Float64Array(PLAN_STEPS);
+    const o = other.sim;
+    const loc = other.local;
+    const age = this.raceTimeS - other.localAtS;
+    if (loc && age < 0.35 && other.control?.racing !== false) {
+      for (let k = 1; k <= PLAN_STEPS; k++) {
+        const x = Math.min(PLAN_STEPS, Math.max(1, k + age / PLAN_DT)) - 1;
+        const i0 = Math.floor(x), i1 = Math.min(PLAN_STEPS - 1, i0 + 1), f = x - i0;
+        s[k - 1] = loc.s[i0] + (loc.s[i1] - loc.s[i0]) * f;
+        n[k - 1] = loc.n[i0] + (loc.n[i1] - loc.n[i0]) * f;
+      }
+    } else {
+      const v = Math.max(0, o.vxMs);
+      for (let k = 1; k <= PLAN_STEPS; k++) {
+        s[k - 1] = o.sMeters + v * k * PLAN_DT;
+        n[k - 1] = o.lateralOffsetM;
+      }
+    }
+    const haz = this.isHazard(other);
+    return { s, n, halfLenM: CAR_LEN_M / 2, halfWidM: haz ? hazardHalfWidthM(this.headingErr(o), CAR_LEN_M, CAR_WID_M) : CAR_WID_M / 2, hazard: haz };
+  }
+  /**
+   * Runs the local planner for a car (every 0.1 s; in between, the last plan is followed) and hands its path to the
+   * tracker as the line bias a little ahead. Returns the speed cap the plan asks for (Infinity: none beyond the
+   * path's limit)
+   */
+  planAround(car, intentD, speedCap) {
+    const me = car.ai;
+    const plan = me.aiPlan;
+    if (!plan) return Infinity;
+    const L = this.track.totalLengthM;
+    if (!car.local || this.raceTimeS - car.localAtS >= 0.1) {
+      const others = [];
+      for (const o of this.cars) {
+        if (o === car || this.offRoad(o)) continue;
+        const ds = wrapHalf3(o.sim.sMeters - me.sMeters, L);
+        if (ds > -40 && ds < 220) others.push(this.predict(o));
+      }
+      const smp = this.track.getSampleAtDistance(me.sMeters);
+      const vel = me.worldVelocity;
+      const bl = Math.hypot(smp.binormal.x, smp.binormal.z) || 1;
+      const nDot = vel ? (vel.x * smp.binormal.x + vel.z * smp.binormal.z) / bl : 0;
+      const b = this.boundsFor(me);
+      car.local = planLocal({
+        track: plan.track,
+        line: plan.n,
+        lineKappa: plan.kappa,
+        // (past the top speed in a tow, as the tracker: `F12026CarSim.planSpeedTarget`)
+        vLimit: me.aiTopSpeedOpen ? plan.vOpen : plan.v,
+        limits: plan.limits,
+        lo: b.lo,
+        hi: b.hi,
+        s: me.sMeters,
+        n: me.lateralOffsetM,
+        nDot,
+        v: Math.max(1, me.vxMs),
+        halfLenM: CAR_LEN_M / 2,
+        halfWidM: CAR_WID_M / 2,
+        others,
+        intentD,
+        speedCapMs: speedCap,
+        // With no intent, the line is home: leaving it has to buy real progress
+        weights: {
+          ...DEFAULT_PLANNER_WEIGHTS,
+          intent: this.rc.plannerIntent,
+          proximity: this.rc.plannerProximity,
+          consistency: this.rc.plannerConsistency,
+          line: intentD === null ? this.rc.plannerLine : DEFAULT_PLANNER_WEIGHTS.line
+        },
+        prevEndD: car.local?.endD ?? car.biasM
+      });
+      car.localAtS = this.raceTimeS;
+    }
+    const loc = car.local;
+    const tAhead = this.raceTimeS - car.localAtS + 0.3;
+    const i1 = Math.min(PLAN_STEPS - 1, Math.ceil(Math.max(1, tAhead / PLAN_DT)) - 1);
+    const aim = loc.vAim[Math.min(PLAN_STEPS - 1, i1)] + 0.5;
+    return Math.abs(loc.endD) > 0.4 || loc.speedScale < 1 || loc.boxedIn ? aim : Infinity;
+  }
+  /**
+   * A car the others treat as an obstacle (`hazardNow`). In the planning pass (`hazardMemoPass`) each car's answer is
+   * worked out once: nothing there moves a car or changes what makes one a hazard, and asking again only marks the
+   * same `launched` and `hazardUntilS` it already did
+   */
+  isHazard(car) {
+    const pass = this.hazardMemoPass;
+    if (pass === 0) return this.hazardNow(car);
+    if (car.hazardPass !== pass) {
+      car.hazardMemo = this.hazardNow(car);
+      car.hazardPass = pass;
+    }
+    return car.hazardMemo;
+  }
+  /**
+   * Under the VSC or in a yellow `other` holds its place against `car` (`vscHold`, `yellowHold`): it races on the road
+   * (the caller leaves hazards out), not slowed with an obvious problem, not in the pit lane or past the flag, and it is
+   * not the player's car owing `car` a place it took under the flag
+   */
+  holdsPlace(car, other) {
+    if (other.retired || other.finishTimeS !== null || other.sim.telemetry.pitLane || other.slowFlag) return false;
+    return !(other.isPlayer && this.yellowPasses.owes(car.code));
+  }
+  /**
+   * A car slowed with an obvious problem (FIA 2026 F1 Sporting Regulations B5.12.2.c iv): passing it under the VSC or a
+   * yellow is no overtake. A hazard (stopped, spun, crawling, retired), or a car well under its own reference pace for a
+   * while without being held up (`updateSlowCars`)
+   */
+  slowProblem(car) {
+    return car.slowFlag || this.isHazard(car);
+  }
+  /**
+   * Each car's time slowed by a problem (`slowS`, `slowFlag`), worked out once a frame before the plans: the same answer
+   * for every car that asks. Only under the VSC or with a yellow out somewhere: under a green flag nobody asks, and the
+   * marks are cleared
+   */
+  updateSlowCars(dt) {
+    const judge = this.rc.problemPass > 0 && !this.rollingFormation && (this.vsc.active || this.yellowS.length > 0);
+    if (!judge) {
+      for (let i = 0; i < this.cars.length; i++) {
+        this.cars[i].slowS = 0;
+        this.cars[i].slowFlag = false;
+      }
+      return;
+    }
+    const now = this.slowNowBuf;
+    now.length = this.cars.length;
+    for (let i = 0; i < this.cars.length; i++) now[i] = this.slowedNow(this.cars[i]);
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
+      c.slowS = now[i] ? Math.min(SLOW_PROBLEM_S, c.slowS + dt) : Math.max(0, c.slowS - dt);
+      c.slowFlag = c.slowFlag ? c.slowS > 0 : c.slowS >= SLOW_PROBLEM_S;
+    }
+  }
+  slowNowBuf = [];
+  /**
+   * Running slowed by a problem right now: on the road, got going off the start, under its share of its own reference
+   * pace where it is (`SLOW_PROBLEM_SHARE`, the higher `SLOW_PROBLEM_DAMAGED_SHARE` with damage that costs it grip) and
+   * not held up by a car or a hazard ahead (`SLOW_HELD_S`). Crawling (at a hazard's speed), only a car racing on ahead
+   * holds it up: one crawling along behind a hazard or a car slowed with an obvious problem, not passing it, is slowed
+   * too (the yellow zone of a car crawling round moves with it, and the cars behind the pair never got by). Never on a
+   * point-to-point road (no pace of its own there)
+   */
+  slowedNow(car) {
+    if (this.offRoad(car) || car.sim.telemetry.pitLane || car.retired || car.finishTimeS !== null) return false;
+    if (this.rollingGreenAtS > 0 && this.raceTimeS - this.rollingGreenAtS < 8) return false;
+    const fromStartM = car.distM - car.clock.startDistM;
+    if (this.rc.earlyHazard > 0 ? fromStartM < 50 : this.raceTimeS < 10 || fromStartM < 150 || !car.launched) return false;
+    if (!this.ownPace(car.sim)) return false;
+    const own = this.ownSpeedMs(car, true);
+    const refMs = this.vsc.active ? Math.min(VSC_MAX_SPEED_MS, VSC_PACE_SHARE * own) : own * yellowPaceShare(this.yellowLevelAt(car.sim.sMeters, car));
+    const v = Math.max(0, car.sim.vxMs);
+    const share = damagedGrip(car.damage) < SLOW_PROBLEM_DAMAGED_GRIP ? SLOW_PROBLEM_DAMAGED_SHARE : SLOW_PROBLEM_SHARE;
+    if (v >= share * refMs) return false;
+    const L = this.track.totalLengthM;
+    const fast = Math.max(v, refMs);
+    const reachM = QUEUE_GAP_M + SLOW_HELD_S * fast;
+    const crawling = isHazardSpeed(v, own * (this.vsc.active ? VSC_PACE_SHARE : 1));
+    for (const o of this.cars) {
+      if (o === car || this.offRoad(o) || o.sim.telemetry.pitLane) continue;
+      if (crawling && (o.slowFlag || this.yellowCar.includes(o))) continue;
+      const ds = wrapHalf3(o.sim.sMeters - car.sim.sMeters, L);
+      if (ds > -CAR_LEN_M / 2 && ds < reachM && o.sim.vxMs < v + QUEUE_DV_MS) return false;
+    }
+    if (crawling) return true;
+    const hazardReachM = 40 + 3 * fast;
+    for (const h of this.yellowCar) {
+      if (h === car) continue;
+      const ds = wrapHalf3(h.sim.sMeters - car.sim.sMeters, L);
+      if (ds > -CAR_LEN_M / 2 && ds < hazardReachM) return false;
+    }
+    return true;
+  }
+  /** The planning pass under way (0: none) and the passes so far */
+  hazardMemoPass = 0;
+  hazardPasses = 0;
+  /** A car the others treat as an obstacle: spinning, stopped or crawling, or retired and not yet taken away */
+  hazardNow(car) {
+    if (this.offRoad(car) || car.sim.telemetry.pitLane) return false;
+    if (this.rollingFormation) return car.retired;
+    if (car.retired || car.control?.incident) return true;
+    if (this.rollingGreenAtS > 0 && this.raceTimeS - this.rollingGreenAtS < 8) return false;
+    const early = this.rc.earlyHazard > 0;
+    if (early ? car.distM - car.clock.startDistM < 50 : this.raceTimeS < 10 || car.distM - car.clock.startDistM < 150) return false;
+    const road = this.ownSpeedMs(car, true) * (this.vsc.active ? VSC_PACE_SHARE : 1);
+    if (!early && !car.launched) {
+      if (hasLaunched(Math.abs(car.sim.vxMs), road) || this.raceTimeS > HAZARD_LAUNCH_MAX_S) car.launched = true;
+      else if (!(Math.abs(car.sim.vxMs) < DOUBLE_STOPPED_MS && this.raceTimeS > HAZARD_STALL_AFTER_S)) return false;
+    }
+    const crawling = isHazardSpeed(Math.abs(car.sim.vxMs), road) && !this.queuing(car);
+    const now = crawling || Math.abs(this.headingErr(car.sim)) > (early ? 0.6 : 1.2);
+    if (!early) return now;
+    if (now) car.hazardUntilS = this.raceTimeS + 2;
+    return now || this.raceTimeS < car.hazardUntilS;
+  }
+  /**
+   * A slow car close behind or alongside a car no faster, still rolling: held up in a queue (a lap-1 jam into a
+   * corner), not crawling for itself. The car holding the queue up is judged as any, and a stopped one is a hazard
+   * wherever it is (the jam behind a car stopped is under its yellow). Each car of a jam was a hazard, two of them a
+   * double yellow (and one alongside flickered in and out of it as the two swapped a metre)
+   */
+  queuing(car) {
+    const v = car.sim.vxMs;
+    if (v < DOUBLE_STOPPED_MS) return false;
+    const L = this.track.totalLengthM;
+    for (const o of this.cars) {
+      if (o === car || this.offRoad(o)) continue;
+      const ds = wrapHalf3(o.sim.sMeters - car.sim.sMeters, L);
+      if (ds > -CAR_LEN_M / 2 && ds < QUEUE_GAP_M + QUEUE_GAP_S * v && o.sim.vxMs < v + QUEUE_DV_MS) return true;
+    }
+    return false;
+  }
+  /** Each car's own pace (`ownPace`), looked up once per car (a car's model and line never change) */
+  ownPaceOf = /* @__PURE__ */ new WeakMap();
+  /** A car's own pace round the lap (own-pace.ts): its model's plan on its line. Null on a point-to-point road */
+  ownPace(sim2) {
+    let pace = this.ownPaceOf.get(sim2);
+    if (pace !== void 0) return pace;
+    pace = ownPaceFor(this.track, sim2.vehicleId, sim2.racingLineId ?? "f1");
+    this.ownPaceOf.set(sim2, pace);
+    return pace;
+  }
+  /**
+   * The speed a car is expected to carry where it is at its own pace (m/s): what its VSC pace is a share of, and
+   * (`hazard`: with its braking zones eased) what its slowness is judged by. The circuit's own off a point-to-point road
+   */
+  ownSpeedMs(car, hazard = false) {
+    const pace = this.ownPace(car.sim);
+    if (!pace) return this.track.getSampleAtDistance(car.sim.sMeters).optimalSpeedKmh / 3.6;
+    return ownSpeedAt(pace, car.sim.sMeters, hazard);
+  }
+  /** A car's heading in the world (rad, about +y) */
+  worldHeading(sim2) {
+    const q = sim2.worldQuaternion;
+    return Math.atan2(2 * (q.x * q.z + q.w * q.y), 1 - 2 * (q.x * q.x + q.y * q.y));
+  }
+  /**
+   * Extra room beside a car at an angle to ours (m): its corners and ours swing out by (length − width) · |sin Δheading|
+   * (simplix unitopponent.cpp, Wolf-Dieter Beelitz; shadow Opponent.cpp, Tim Foden). 0 with yawMargin off
+   */
+  yawRoomM(meHeading, otherHeading) {
+    if (this.rc.yawMargin <= 0) return 0;
+    return this.rc.yawMargin * (CAR_LEN_M - CAR_WID_M) * Math.abs(Math.sin(otherHeading - meHeading));
+  }
+  /**
+   * The track's sample at lap distance `s`, written into `out` where the circuit can (no new sample each call): read
+   * it before the next lookup into the same buffer
+   */
+  sampleInto(s, out) {
+    return this.track.getSampleAtDistanceInto ? this.track.getSampleAtDistanceInto(s, out) : this.track.getSampleAtDistance(s);
+  }
+  /** Heading against the track direction (rad, ±π) */
+  headingErr(sim2) {
+    const sample = this.sampleInto(sim2.sMeters, _aiHeadingBuf);
+    const q = sim2.worldQuaternion;
+    const heading = Math.atan2(2 * (q.x * q.z + q.w * q.y), 1 - 2 * (q.x * q.x + q.y * q.y));
+    const err = heading - Math.atan2(sample.tangent.x, sample.tangent.z);
+    return Math.atan2(Math.sin(err), Math.cos(err));
+  }
+  /** The hazards on the road (yellow flags), refreshed each frame: lap distance, double yellow or not, and the car */
+  yellowS = [];
+  yellowDouble = [];
+  yellowCar = [];
+  /** Each hazard's double-yellow cause: how long it has lasted or been gone, and whether its double yellow is up */
+  doubleState = /* @__PURE__ */ new Map();
+  updateYellows(dt) {
+    this.yellowS.length = 0;
+    this.yellowDouble.length = 0;
+    this.yellowCar.length = 0;
+    if (this.rollingFormation) {
+      this.doubleState.clear();
+      return;
+    }
+    const L = this.track.totalLengthM;
+    for (const c of this.cars) {
+      if (!this.isHazard(c)) continue;
+      const sample = this.track.getSampleAtDistance(c.sim.sMeters);
+      if (Math.abs(c.sim.lateralOffsetM) < sample.width / 2 + 4) {
+        this.yellowS.push(c.sim.sMeters);
+        this.yellowCar.push(c);
+      }
+    }
+    for (const [car] of this.doubleState) if (!this.yellowCar.includes(car)) this.doubleState.delete(car);
+    for (let i = 0; i < this.yellowCar.length; i++) {
+      const c = this.yellowCar[i];
+      const sample = this.track.getSampleAtDistance(c.sim.sMeters);
+      const stoppedOnRoad = Math.abs(c.sim.vxMs) < DOUBLE_STOPPED_MS && Math.abs(c.sim.lateralOffsetM) < sample.width / 2;
+      const wrongWay = Math.abs(this.headingErr(c.sim)) > Math.PI / 2;
+      const cluster = this.yellowS.some((s, j) => j !== i && Math.abs(wrapHalf3(s - this.yellowS[i], L)) < DOUBLE_CLUSTER_M);
+      const st = this.doubleState.get(c) ?? { onS: 0, offS: 0, up: false };
+      if (stoppedOnRoad || wrongWay || cluster) {
+        st.onS += dt;
+        st.offS = 0;
+        if (st.onS >= DOUBLE_ON_S) st.up = true;
+      } else {
+        st.offS += dt;
+        st.onS = 0;
+        if (st.offS >= DOUBLE_OFF_S) st.up = false;
+      }
+      this.doubleState.set(c, st);
+      this.yellowDouble.push(st.up);
+    }
+  }
+  /** The flag at lap distance `s`: green, yellow or double yellow; `except` leaves a car's own incident out */
+  yellowLevelAt(s, except) {
+    const L = this.track.totalLengthM;
+    let level = 0;
+    for (let i = 0; i < this.yellowS.length; i++) {
+      if (this.yellowCar[i] === except || !inYellowZone(s, this.yellowS[i], L)) continue;
+      if (this.yellowDouble[i]) return 2;
+      level = 1;
+    }
+    return level;
+  }
+  /** Inside a yellow flag zone at lap distance `s` */
+  underYellow(s) {
+    return this.yellowLevelAt(s) > 0;
+  }
+  /** Virtual Safety Car controller for persistent severe hazards or retirements on track */
+  vsc = new VscController();
+  get vscActive() {
+    return this.vsc.active;
+  }
+  updateVsc(dt) {
+    const L = this.track.totalLengthM;
+    const racing = this.phase === "racing" && !this.rollingFormation;
+    let hasRetiredOnTrack = false;
+    let hasDoubleYellow = false;
+    for (let i = 0; i < this.yellowCar.length; i++) {
+      if (this.yellowCar[i].retired && !this.yellowCar[i].removed) hasRetiredOnTrack = true;
+      if (this.yellowDouble[i]) hasDoubleYellow = true;
+    }
+    const leaderDistM = this.cars.reduce((m, c) => c.removed ? m : Math.max(m, c.distM), 0);
+    const raceTotalM = (this.timeLimitS === null ? this.raceLaps : this.finalLaps ?? 0) * L;
+    const finalLapClosing = raceTotalM > 0 && leaderDistM >= raceTotalM - 0.4 * L;
+    const me = this.cars.find((c) => c.isPlayer);
+    const playerOptimalKmh = me ? this.ownSpeedMs(me) * 3.6 : 180;
+    const judgePlayer = Boolean(me && !me.retired && me.finishTimeS === null && !this.player.aiAutopilot);
+    const events = this.vsc.update({
+      dt,
+      raceTimeS: this.raceTimeS,
+      racing,
+      finalLapClosing,
+      hasRetiredOnTrack,
+      hasDoubleYellow,
+      playerSpeedMs: me ? Math.max(0, me.sim.vxMs) : 0,
+      playerOptimalKmh,
+      judgePlayer,
+      rng: this.rng
+    });
+    const t = this.raceTimeS;
+    for (const e of events) {
+      if (e.kind === "deployed") {
+        this.raceControl.announce(t, "yellow", "Virtual Safety Car", e.detail, true);
+      } else if (e.kind === "ending") {
+        this.raceControl.announce(t, "yellow", "VSC ending", e.detail, true);
+      } else if (e.kind === "green") {
+        this.raceControl.announce(t, "green", "Green flag", e.detail, true);
+      } else if (e.kind === "penalty" && me) {
+        this.raceControl.penalise(t, me.code, e.seconds ?? 5, "vsc_delta", e.detail ?? "VSC delta infringement", true);
+      }
+    }
+  }
+  /** Passes the player makes under yellow, and the places owed back */
+  yellowPasses = new YellowPassJudge();
+  judgeYellowPasses(dt) {
+    if (this.rollingFormation) return;
+    const me = this.playerCar;
+    if (!me) return;
+    const active = this.phase === "racing" && !me.retired && me.finishTimeS === null && !this.player.aiAutopilot;
+    const flagLevel = this.vsc.active ? 2 : this.playerYellowLevel();
+    const quiet = flagLevel === 0 && !this.yellowPasses.hasOrders;
+    const mePits = !quiet && !!me.sim.telemetry.pitLane;
+    const all = this.cars;
+    const cars = this.passCarsBuf;
+    const pool = this.passCarPool;
+    cars.length = 0;
+    for (let i = 0; i < all.length; i++) {
+      const c = all[i];
+      if (c === me) continue;
+      let slot = pool[cars.length];
+      if (!slot) {
+        slot = { code: "", distM: 0, exempt: false, gone: false };
+        pool[cars.length] = slot;
+      }
+      slot.code = c.code;
+      slot.distM = c.distM;
+      if (quiet) {
+        slot.exempt = false;
+        slot.gone = false;
+      } else {
+        const sample = this.sampleInto(c.sim.sMeters, _aiJudgeBuf);
+        const gone = this.offRoad(c) || c.retired || c.finishTimeS !== null;
+        const off = Math.abs(c.sim.lateralOffsetM) > sample.width / 2 + 1;
+        const wrongWay = Math.abs(this.headingErr(c.sim)) > Math.PI / 2;
+        slot.exempt = gone || off || wrongWay || this.isHazard(c) || c.slowFlag || mePits || !!c.sim.telemetry.pitLane;
+        slot.gone = gone;
+      }
+      cars.push(slot);
+    }
+    const t = this.raceTimeS;
+    for (const e of this.yellowPasses.update(dt, me.distM, cars, flagLevel, active)) {
+      const flag = this.vsc.active ? "VSC" : e.double ? "double yellow" : "yellow";
+      if (e.kind === "order") {
+        this.raceControl.announce(t, "investigation", `Overtake under ${flag}`, `Give the place back to ${this.labelOf(e.code)}`);
+      } else if (e.kind === "returned") {
+        this.raceControl.announce(t, "nfa", "Position handed back", "No further action");
+      } else if (e.kind === "penalty") {
+        this.raceControl.penalise(t, me.code, e.seconds ?? 5, "yellow_overtake", `Overtaking under ${flag} \xB7 ${this.labelOf(e.code)}`, true);
+      }
+    }
+  }
+  /** The place the player owes back after passing under yellow, under the code the race shows for that car */
+  giveBackStatus() {
+    const owed = this.yellowPasses.owed;
+    return owed ? { ...owed, code: this.labelOf(owed.code) } : void 0;
+  }
+  /** Blue-flag enforcement for the player's car */
+  blueFlags = new BlueFlagJudge();
+  judgeBlueFlags(dt) {
+    if (this.rollingFormation) {
+      this.blueFlags.reset();
+      return;
+    }
+    const me = this.playerCar;
+    if (!me) return;
+    const L = this.track.totalLengthM;
+    const active = this.phase === "racing" && !this.vsc.active && !me.retired && me.finishTimeS === null && !this.player.aiAutopilot;
+    const halfLapM = 0.5 * L;
+    const all = this.cars;
+    const cars = this.blueFlagCarsBuf;
+    const pool = this.blueFlagCarPool;
+    cars.length = 0;
+    for (let i = 0; i < all.length; i++) {
+      const c = all[i];
+      if (c === me || c.distM - me.distM < halfLapM) continue;
+      const sample = this.sampleInto(c.sim.sMeters, _aiJudgeBuf);
+      const gone = this.offRoad(c) || c.retired || c.finishTimeS !== null;
+      const off = Math.abs(c.sim.lateralOffsetM) > sample.width / 2 + 1;
+      const behindM = ((me.sim.sMeters - c.sim.sMeters) % L + L) % L;
+      let slot = pool[cars.length];
+      if (!slot) {
+        slot = { code: "", distM: 0, behindM: 0, speedMs: 0, exempt: false };
+        pool[cars.length] = slot;
+      }
+      slot.code = c.code;
+      slot.distM = c.distM;
+      slot.behindM = behindM;
+      slot.speedMs = Math.max(0, c.sim.vxMs);
+      slot.exempt = gone || off || this.isHazard(c);
+      cars.push(slot);
+    }
+    const t = this.raceTimeS;
+    for (const e of this.blueFlags.update(dt, me.distM, L, cars, active)) {
+      const label = this.labelOf(e.code);
+      if (e.kind === "warning") {
+        this.raceControl.announce(t, "warning", "Blue flag warning", `Let ${label} through`, true);
+      } else if (e.kind === "penalty") {
+        this.raceControl.penalise(t, me.code, e.seconds ?? 5, "blue_flag", `Ignoring blue flag \xB7 ${label}`, true);
+      }
+    }
+  }
+  /**
+   * The car lapping the player, close behind it on the road (the blue flag), under the code the race shows; null when
+   * there is none
+   */
+  playerBlueFlag() {
+    const me = this.cars.find((c) => c.isPlayer);
+    if (!me || this.phase !== "racing" || me.retired || me.finishTimeS !== null) return null;
+    const L = this.track.totalLengthM;
+    for (const c of this.cars) {
+      if (c === me || c.removed || c.retired || c.finishTimeS !== null || c.distM - me.distM < 0.5 * L) continue;
+      const behindM = ((me.sim.sMeters - c.sim.sMeters) % L + L) % L;
+      if (behindM > 0 && behindM <= BLUE_FLAG_M && behindM / Math.max(5, c.sim.vxMs) <= BLUE_FLAG_S) return c.label;
+    }
+    return null;
+  }
+  /**
+   * The race's rules close the overtaking aids inside a yellow zone (race-rules.ts `lockAidsInYellow`); set before the
+   * start, read every frame
+   */
+  lockAidsInYellow = true;
+  /** A car's overtaking aids are closed: the rules say so and it is inside someone else's yellow zone, or before a rolling start's green flag */
+  aidsLockedFor(sim2) {
+    if (this.rollingFormation) return true;
+    if (sim2.overtakingRules === "drs-rear" && this.phase === "racing" && this.wetDrsLockout.locked) return true;
+    if (!this.lockAidsInYellow || this.phase !== "racing") return false;
+    if (this.vsc.active) return true;
+    if (this.yellowS.length === 0) return false;
+    const car = this.cars.find((c) => c.sim === sim2);
+    return this.yellowLevelAt(sim2.sMeters, car) > 0;
+  }
+  /** Tracks wet-to-dry DRS re-enable countdown for 2011–2025 rear-flap DRS races */
+  updateWetDrs() {
+    if (this.phase !== "racing" || this.rollingFormation) return;
+    const player = this.cars.find((c) => c.isPlayer);
+    if (player?.sim.overtakingRules !== "drs-rear") return;
+    const dryEnough = isRearFlapAllowedInWet(this.environment.weather.wetness);
+    const ev = this.wetDrsLockout.update(dryEnough, this.leaderLapsCompleted());
+    if (!ev) return;
+    if (ev.kind === "disabled_wet") {
+      this.raceControl.announce(this.raceTimeS, "warning", "DRS disabled", "Wet track", true);
+    } else if (ev.kind === "reenable_countdown") {
+      this.raceControl.announce(this.raceTimeS, "info", `DRS enabled in ${ev.laps} laps`, "Track drying", true);
+    } else if (ev.kind === "enabled") {
+      this.raceControl.announce(this.raceTimeS, "green", "DRS enabled", "Track clear", true);
+    }
+  }
+  // ---------------------------------------------------------------------------------------------
+  // Contact: 3D OBB SAT rigid-body collision impulse (P7), with the rectangles in track coordinates as the fallback
+  // (side-by-side overlap pushes the cars apart laterally; a nose-to-tail hit exchanges speed, restitution 0.2)
+  // ---------------------------------------------------------------------------------------------
+  resolveContacts() {
+    const L = this.track.totalLengthM;
+    for (let a = 0; a < this.cars.length; a++) {
+      if (this.offRoad(this.cars[a]) || this.cars[a].remote) continue;
+      for (let b = a + 1; b < this.cars.length; b++) {
+        if (this.offRoad(this.cars[b]) || this.cars[b].remote) continue;
+        const A = this.cars[a].sim;
+        const B2 = this.cars[b].sim;
+        if (this.room) {
+          if (this.cars[a].isPlayer || this.cars[b].isPlayer) {
+            if (!this.room.pairSolid(this.cars[a].isPlayer ? B2 : A)) continue;
+          } else if (this.room.aiPairSolid && !this.room.aiPairSolid(A, B2)) continue;
+        }
+        const ds = wrapHalf3(B2.sMeters - A.sMeters, L);
+        const dLat = B2.lateralOffsetM - A.lateralOffsetM;
+        if (A.applyRigidBodyCollision && B2.applyRigidBodyCollision) {
+          const dx = B2.worldPosition.x - A.worldPosition.x;
+          const dz = B2.worldPosition.z - A.worldPosition.z;
+          const reach = contactBoxOf(A).reachM + contactBoxOf(B2).reachM;
+          if (dx * dx + dz * dz > reach * reach || Math.abs(B2.worldPosition.y - A.worldPosition.y) > 2) continue;
+          fillObb(A, _obbA);
+          fillObb(B2, _obbB);
+          const hit = resolveCarToCarObbCollision(_obbA, _obbB);
+          if (!hit.collided) continue;
+          const touch = this.touchFacts(a, b, ds);
+          this.noteContact(a, b);
+          const yawCap = fieldContactYawCap(hit.impactSpeedMs);
+          const dvCap = fieldContactDvCap(hit.impactSpeedMs);
+          const stateA = this.cars[a].control ? this.controlState(this.cars[a]) : null;
+          const stateB = this.cars[b].control ? this.controlState(this.cars[b]) : null;
+          applyObbDeltas(A, hit.posDeltaA, hit.velDeltaA, hit.yawDeltaA, dvCap, yawCap);
+          this.afterContact(this.cars[a], _obbA, stateA, hit.impactSpeedMs, hit.contactX, hit.contactZ);
+          applyObbDeltas(B2, hit.posDeltaB, hit.velDeltaB, hit.yawDeltaB, dvCap, yawCap);
+          this.afterContact(this.cars[b], _obbB, stateB, hit.impactSpeedMs, hit.contactX, hit.contactZ);
+          if (hit.impactSpeedMs > 0.5) this.reportContact(this.cars[a], this.cars[b], touch, hit.impactSpeedMs);
+          continue;
+        }
+        const overLong = CAR_LEN_M - Math.abs(ds);
+        const overLat = CAR_WID_M - Math.abs(dLat);
+        if (overLong <= 0 || overLat <= 0) continue;
+        this.noteContact(a, b);
+        if (overLat < overLong * 0.55) {
+          const push = (overLat / 2 + 0.02) * (dLat >= 0 ? 1 : -1);
+          A.lateralOffsetM -= push;
+          B2.lateralOffsetM += push;
+          A.vxMs *= 0.995;
+          B2.vxMs *= 0.995;
+        } else {
+          const [back, front2] = ds >= 0 ? [A, B2] : [B2, A];
+          const closing2 = back.vxMs - front2.vxMs;
+          if (closing2 > 0) {
+            const e = 0.2;
+            back.vxMs -= closing2 * (1 + e) / 2;
+            front2.vxMs += closing2 * (1 + e) / 2;
+          }
+          back.sMeters = ((back.sMeters - overLong - 0.02) % L + L) % L;
+        }
+      }
+    }
+  }
+  /**
+   * One car's side of a contact, after its deltas were applied (`_applied`): a knock big enough startles the driver,
+   * and the impact damages the car where it landed
+   */
+  afterContact(car, box25, before, impactMs, cx, cz) {
+    if (car.control && before) {
+      const dvLat = Math.abs(_applied.dvx * box25.fwdZ - _applied.dvz * box25.fwdX);
+      if (Math.abs(_applied.dyaw) > KNOCK_YAW_RADS || dvLat > KNOCK_LATERAL_MS || impactMs > 3) {
+        car.control.knock(before, Math.abs(_applied.dyaw) > 2 * KNOCK_YAW_RADS || dvLat > 2 * KNOCK_LATERAL_MS || impactMs > 4);
+      }
+    }
+    if (car.isPlayer && impactMs > 1.5) {
+      const prev = car.sim.telemetry.carContact;
+      car.sim.telemetry.carContact = { speedMs: impactMs, seq: (prev?.seq ?? 0) + 1 };
+    }
+    if (impactMs > 1) {
+      const local = worldToCarLocal(cx, cz, box25.x, box25.z, box25.fwdX, box25.fwdZ);
+      if (this.room && car.isPlayer) {
+        this.room.onHostContact?.(impactMs, local.x, local.z);
+        return;
+      }
+      const report = car.damage.registerImpact({ localX: local.x, localZ: local.z, speedMs: impactMs, source: "car" });
+      if (report) this.incidents.push({ kind: "damage", code: car.code, isPlayer: car.isPlayer, report, source: "car" });
+    }
+  }
+  /**
+   * The facts of a contact between field slots `ia` < `ib` as they were at its first touch: road gap, offsets and
+   * speeds across the road, read from the contact boxes (`_obbA`, `_obbB`) before the contact's push is applied
+   */
+  touchFacts(ia, ib, dsAB) {
+    const key = ia * 256 + ib;
+    const prev = this.firstTouch.get(key);
+    const since = prev ? this.raceTimeS - prev.lastS : Infinity;
+    if (prev && since >= 0 && since <= CONTACT_EPISODE_S) {
+      prev.lastS = this.raceTimeS;
+      return prev;
+    }
+    const A = this.cars[ia].sim;
+    const B2 = this.cars[ib].sim;
+    const facts = {
+      lastS: this.raceTimeS,
+      dsAB,
+      aLatM: A.lateralOffsetM,
+      bLatM: B2.lateralOffsetM,
+      aLatSpeedMs: this.lateralSpeedOf(A.sMeters, _obbA.vx, _obbA.vz),
+      bLatSpeedMs: this.lateralSpeedOf(B2.sMeters, _obbB.vx, _obbB.vz)
+    };
+    this.firstTouch.set(key, facts);
+    return facts;
+  }
+  /** The facts of a contact for race control's judgement: who was where, moving which way, at its first touch */
+  reportContact(carA, carB, touch, impactMs) {
+    const aBack = touch.dsAB >= 0;
+    const [back, front2] = aBack ? [carA, carB] : [carB, carA];
+    this.incidents.push({
+      kind: "contact",
+      a: back.code,
+      b: front2.code,
+      aIsPlayer: back.isPlayer,
+      bIsPlayer: front2.isPlayer,
+      impactMs,
+      dsM: Math.abs(touch.dsAB),
+      aLatM: aBack ? touch.aLatM : touch.bLatM,
+      bLatM: aBack ? touch.bLatM : touch.aLatM,
+      aLatSpeedMs: aBack ? touch.aLatSpeedMs : touch.bLatSpeedMs,
+      bLatSpeedMs: aBack ? touch.bLatSpeedMs : touch.aLatSpeedMs,
+      aBraking: back.sim.telemetry.brake > 0.2,
+      bBraking: front2.sim.telemetry.brake > 0.2,
+      s: back.sim.sMeters
+    });
+  }
+  /** Counts a touch between two cars once (a new one after 1 s apart) */
+  noteContact(ia, ib) {
+    const a = this.cars[ia];
+    const b = this.cars[ib];
+    a.contact = b.contact = true;
+    const key = Math.min(ia, ib) * 256 + Math.max(ia, ib);
+    const last = this.contactAt.get(key);
+    if (last === void 0 || this.raceTimeS - last > 1) {
+      a.stats.contacts++;
+      b.stats.contacts++;
+    }
+    this.contactAt.set(key, this.raceTimeS);
+  }
+  /**
+   * A car stalled while racing (pinned against a wall, beached without a spin) stops and waits to rejoin like a spun
+   * one; one that cannot get going again (`AiCarControl.needsMarshal`) is put back on its line by the marshals once
+   * the road behind is clear
+   */
+  recoverStuckCars(dt) {
+    for (const car of this.cars) {
+      const sim2 = car.ai;
+      const ctl = car.control;
+      if (!sim2 || !ctl || car.retired || car.pitRun) continue;
+      car.stuckS = ctl.mode === "racing" && Math.abs(sim2.vxMs) < 2 ? car.stuckS + dt : 0;
+      if (car.stuckS > 3) {
+        car.stuckS = 0;
+        ctl.stall();
+      }
+      if (ctl.needsMarshal && this.clearBehind(car)) {
+        const sample = this.track.getSampleAtDistance(sim2.sMeters);
+        const lineLat = aiLineOffsetM(sample, sim2.racingLineId);
+        sim2.teleportToDistance(sim2.sMeters, 0, lineLat, true);
+        sim2.lateralOffsetM = lineLat;
+        car.biasM = 0;
+        car.biasVelMs = 0;
+        car.stats.stuckRecoveries++;
+        car.stats.marshalRecoveries++;
+        car.learner?.interrupt();
+        ctl.marshalled();
+      }
+    }
+  }
+  /** Off the racing road: taken away by the marshals, or down the pit lane on the field's path */
+  offRoad(car) {
+    return car.removed || car.pitRun !== null;
+  }
+  /** Laps still to run for a car (the one under way included) */
+  lapsLeft(car) {
+    return (this.finalLaps ?? this.raceLaps) - car.clock.lapsDone;
+  }
+  /**
+   * The laps in which the car can still come in for a stop: not its last where the lane runs past the line
+   * (`lanePassesLine`), since it would take its flag in the lane
+   */
+  stopLapsLeft(car) {
+    const left = this.lapsLeft(car);
+    return this.pitLane && lanePassesLine(this.pitLane) ? left - 1 : left;
+  }
+  /**
+   * The tyres for a stop: the kind the weather calls for when it calls for another (pit/ai-weather-tyres.ts); else rain
+   * tyres stay on, a slick goes to the next harder one with most of the race left, else softer (a super soft, which
+   * only some cars have, goes to the medium or the soft as the hard does)
+   */
+  stopCompound(car) {
+    const now = car.sim.tireCompound;
+    const weather = this.pitLane ? this.weatherTyres.stopCompound(car.code, now) : null;
+    if (weather) return weather;
+    if (now === "intermediate" || now === "wet") return now;
+    const longStint = this.lapsLeft(car) > this.raceLaps * 0.4;
+    let pick = now === "soft" ? "medium" : now === "medium" ? longStint ? "hard" : "soft" : longStint ? "medium" : "soft";
+    if (requiresTwoDryCompounds(this.twoDryCompounds, this.pitStopsRequired) && !twoDryCompoundRuleSatisfied(car.compoundsUsed) && car.compoundsUsed.has(pick)) {
+      const alt = longStint ? ["hard", "medium", "soft"] : ["soft", "medium", "hard"];
+      const fresh = alt.find((c) => !car.compoundsUsed.has(c));
+      if (fresh) pick = fresh;
+    }
+    return pick === car.sim.qualifyingCompound ? "medium" : pick;
+  }
+  /**
+   * At a lap's start: a required stop due this lap, or worn tyres; a damaged car any time (`stepPit`'s caller). Worn
+   * tyres are judged by the most worn tread band (a cambered tyre's inner one) against where its compound's grip cliff
+   * starts, as it will be at the end of the lap, where the car turns in: worn by as much again as over the last lap
+   */
+  planStop(car) {
+    const tyreWear = car.sim.tyreWearToCliff?.() ?? Math.max(0, ...car.sim.telemetry.tireWearPct ?? [0]) / 70;
+    const lapWear = Math.max(0, tyreWear - car.lapStartTyreWear);
+    car.lapStartTyreWear = tyreWear;
+    if (!this.pitLane || !car.ai || car.pitRun || car.pitWant || car.finishTimeS !== null || car.retired) return;
+    const lap = car.clock.lapsDone + 1;
+    const left = this.lapsLeft(car);
+    if (car.pitLaps.length && car.pitLaps[0] <= lap && this.stopLapsLeft(car) >= 1) {
+      car.pitLaps.shift();
+      car.pitWant = { compound: this.stopCompound(car), repairS: car.damage.pristine ? 0 : repairS(car.damage.overall, 0) };
+      return;
+    }
+    const why = ownStopWanted(tyreWear + lapWear, car.damage.overall, left, this.damageLevel !== "off");
+    if (why) {
+      if (car.pitLaps.length) car.pitLaps.shift();
+      car.pitWant = { compound: this.stopCompound(car), repairS: why === "damage" ? repairS(car.damage.overall, 0) : 0 };
+    }
+  }
+  /**
+   * Whether the field makes this car's tyre calls itself (`TrackEnvironment.aiTyresByField`): its own AI cars in a race
+   * with a pit lane, from the lights to their flag (`callWeatherStops`); the others keep the environment's instant change
+   */
+  callsTyres(sim2) {
+    if (!this.pitLane || this.phase === "lights") return false;
+    const car = this.cars.find((c) => c.ai === sim2);
+    return car !== void 0 && car.finishTimeS === null;
+  }
+  /**
+   * The weather's tyre calls (pit/ai-weather-tyres.ts), a few times a second of race time: in running order, a car told
+   * to come in for other tyres; a stop it makes anyway takes them; a stop for the weather alone is called off once the
+   * conditions no longer ask for it
+   */
+  callWeatherStops() {
+    if (!this.pitLane || this.raceTimeS < this.weatherCallAtS) return;
+    this.weatherCallAtS = this.raceTimeS + WEATHER_CALL_EVERY_S;
+    const water = this.environment.weather.lineWaterMm;
+    const order = raceOrder(this.cars.map((c) => this.progressOf(c)), this.track.totalLengthM);
+    for (let rank = 0; rank < order.length; rank++) {
+      const car = this.cars.find((c) => c.id === order[rank].id);
+      if (!car?.ai || car.retired || car.removed || car.finishTimeS !== null) continue;
+      const call = this.weatherTyres.update(this.raceTimeS, water, {
+        id: car.code,
+        compound: car.sim.tireCompound,
+        rank,
+        lapsDone: car.clock.lapsDone,
+        lapsLeft: this.lapsLeft(car),
+        racing: car.pitRun === null && car.control?.mode === "racing"
+      });
+      const run = car.pitRun;
+      if (run) {
+        if (run.phase === "in" && (call.change || run.order.weather)) run.order.compound = call.compound;
+      } else if (!call.change) {
+        if (car.pitWant?.weather) car.pitWant = null;
+      } else if (car.pitWant) car.pitWant.compound = call.compound;
+      else if (call.due) car.pitWant = { compound: call.compound, repairS: 0, weather: true };
+    }
+  }
+  /** The plan a car judges corners by when it judges them by its own grip (`planCornerShare`), else null */
+  ownCornerPlan(me) {
+    const plan = me.aiPlan;
+    return plan && this.rc.planCornerShare > 0 && tracksOwnPlanChecks(me.vehicleId ?? "") ? plan : null;
+  }
+  /** The curvature this stretch of the plan is as much of a corner as for the car (plan-bias.ts `ownCornerK`) */
+  ownCornerK(plan, s, kc) {
+    const ds = plan.track.ds;
+    const v = sampleGrid(plan.vExpected, s, ds);
+    return ownCornerK(kc, sampleGrid(plan.kappa, s, ds), v, plan.limits.lateral(Math.max(5, v)), this.rc.planCornerShare);
+  }
+  /**
+   * The traffic bias one step toward `goal` (m off the line) at `rate` (m/s). A car on a drive plan that tracks plans its
+   * own way moves with the lateral acceleration its tyres have to spare over the next 0.6 s of its path
+   * (`planBiasShare`, plan-bias.ts); every other car at the plain rate
+   */
+  moveBias(car, me, goal, rate, urgent, dt) {
+    const plan = me.aiPlan;
+    let accel = Infinity;
+    if (plan && this.rc.planBiasShare > 0 && tracksOwnPlanChecks(me.vehicleId ?? "")) {
+      const v = Math.max(5, me.vxMs);
+      const ds = plan.track.ds;
+      let k = 0;
+      for (let d = 0; d <= v * 0.6; d += ds) k = Math.max(k, Math.abs(sampleGrid(plan.kappa, me.sMeters + d, ds)));
+      const lat = plan.limits.lateral(v);
+      accel = biasAccelMs2(lat, v, k, this.rc.planBiasShare, this.rc.planBiasFloorMs2);
+      if (urgent) accel = Math.max(accel, this.rc.planUrgentShare * lat);
+    }
+    const r = stepBias(car.biasM, car.biasVelMs, goal, rate, accel, dt);
+    car.biasM = r.bias;
+    car.biasVelMs = r.vel;
+  }
+  /**
+   * Over to the pit side of the road on the way to a stop: the bias (m off its line) that puts it near the edge the lane
+   * leaves from, eased in over `AI_PIT_MOVE_OVER_M` before the turn-off; null when it is not on its way in
+   */
+  pitSideBias(car, me, dt) {
+    const lane = this.pitLane;
+    if (!lane || !car.pitWant || car.pitRun) return null;
+    const L = this.track.totalLengthM;
+    const toTurn = ((lane.entryTrackS(AI_PIT_TAKEOVER_BEFORE_M) - me.sMeters) % L + L) % L;
+    if (toTurn > AI_PIT_MOVE_OVER_M) return null;
+    if (!this.weatherTyres.entryOpen(car.code, this.raceTimeS + toTurn / Math.max(10, me.vxMs), this.stopLapsLeft(car) <= 1)) return null;
+    const sample = this.track.getSampleAtDistance(me.sMeters);
+    const edge = lane.side * Math.max(0, sample.width / 2 - 1.6);
+    const want = edge - aiLineOffsetM(sample, me.racingLineId);
+    return car.biasM + clamp11(want - car.biasM, -2.5 * dt, 2.5 * dt);
+  }
+  /** A car that means to stop turns off the road at the lane's turn-off: the field drives it from here (`stepPit`) */
+  turnIntoPits(car) {
+    const lane = this.pitLane;
+    const sim2 = car.ai;
+    if (!lane || !sim2 || !car.pitWant || car.pitRun || this.phase === "lights") return false;
+    if (car.finishTimeS !== null || car.retired || car.control?.mode !== "racing") return false;
+    if (this.stopLapsLeft(car) < 1) {
+      car.pitWant = null;
+      return false;
+    }
+    const L = this.track.totalLengthM;
+    const past = ((sim2.sMeters - lane.entryTrackS(AI_PIT_TAKEOVER_BEFORE_M)) % L + L) % L;
+    if (past > 40) return false;
+    if (!this.weatherTyres.entryOpen(car.code, this.raceTimeS, this.stopLapsLeft(car) <= 1)) {
+      this.weatherTyres.turnedAway(car.code, this.raceTimeS);
+      return false;
+    }
+    this.weatherTyres.noteEntry(car.code, this.raceTimeS);
+    if (car.pitWant.repairS <= 0 && !car.damage.pristine) car.pitWant.repairS = repairS(car.damage.overall, 0);
+    const box25 = lane.boxes[car.pitBox] ?? null;
+    car.pitRun = new AiPitRun(lane, box25, { x: sim2.worldPosition.x, z: sim2.worldPosition.z, speedMs: sim2.vxMs }, car.pitWant, car.rng);
+    car.pitWant = null;
+    car.learner?.interrupt();
+    return true;
+  }
+  /** No car close behind at the lane's rejoin point: a car leaving the pits may go */
+  pitExitClear(car) {
+    const lane = this.pitLane;
+    if (!lane) return true;
+    const L = this.track.totalLengthM;
+    for (const o of this.cars) {
+      if (o === car || this.offRoad(o) || o.retired) continue;
+      const behind = ((lane.rejoinTrackS - o.sim.sMeters) % L + L) % L;
+      if (behind < 140 && o.sim.vxMs > 8) return false;
+    }
+    return true;
+  }
+  /** One step down the pit lane: the car placed on its path; the crew's work; back to its physics past the rejoin */
+  stepPit(car, dt) {
+    const run = car.pitRun;
+    const sim2 = car.ai;
+    if (!run || !sim2) return;
+    const r = run.step(dt, this.pitExitClear(car));
+    const p = r.pose;
+    sim2.aiAutopilot = true;
+    sim2.driveInPitLane?.(p.x, p.z, p.yawRad, p.speedMs, p.laneM, p.offsetM);
+    if (r.serviced) {
+      sim2.tireCompound = run.order.compound;
+      sim2.rechargeInPits?.();
+      if (run.order.repairS > 0) {
+        car.damage.reset();
+        sim2.setDamageEffects?.(null);
+      }
+      car.pitStops++;
+      car.compoundsUsed.add(run.order.compound);
+      if (run.order.weather) car.pitLaps.shift();
+      this.weatherTyres.noteStop(car.code, this.raceTimeS, car.clock.lapsDone, run.order.compound);
+    }
+    if (r.release) {
+      car.pitRun = null;
+      car.stintStartLap = car.clock.lapsDone;
+      sim2.leavePitLane?.(p.x, p.z, p.yawRad, p.speedMs);
+      sim2.aiSpeedCapMs = Infinity;
+      car.control?.reset();
+      const line = aiLineOffsetM(this.track.getSampleAtDistance(sim2.sMeters), sim2.racingLineId);
+      car.biasM = clamp11(sim2.lateralOffsetM - line, -8, 8);
+      car.biasVelMs = 0;
+      sim2.aiLineBiasM = car.biasM;
+      car.stuckS = 0;
+      car.prevVx = sim2.vxMs;
+      this.refreshPlan(car);
+    }
+  }
+  trackDistance(car) {
+    const s = car.sim.sMeters;
+    car.prevS = s;
+    const clock = car.clock;
+    const lapsBefore = clock.lapsDone;
+    const running = clock.finishTimeS === null;
+    const flagOut = running && (this.room ? this.room.flagOut || this.cars.some((c) => c.ai !== null && c.finishTimeS !== null) : this.cars.some((c) => c.finishTimeS !== null));
+    const finished = clock.update(s, this.raceTimeS, this.lapsNow, flagOut);
+    if (running && clock.lapsDone > lapsBefore) {
+      if (car.ai) {
+        car.stats.lapTimesMs.push(Math.round(clock.lastCrossingLapMs ?? 0));
+        car.stats.lapPositions.push(this.positionOf(car));
+      }
+      if (finished) {
+        if (car.isPlayer && !this.room) this.phase = "finished";
+        const missed = this.pitLane && car.ai && !this.room ? this.pitStopsRequired - car.pitStops : 0;
+        if (missed > 0) {
+          this.raceControl.penalise(this.raceTimeS, car.code, 30 * missed, "pit_stop_missed", text("game.pit.stopMissed", { count: missed }), false);
+        } else if (this.pitLane && car.ai && !this.room && requiresTwoDryCompounds(this.twoDryCompounds, this.pitStopsRequired) && !twoDryCompoundRuleSatisfied(car.compoundsUsed)) {
+          this.raceControl.penalise(this.raceTimeS, car.code, 30, "compound_rule_missed", text("game.pit.compoundRuleMissed"), false);
+        }
+        if (car.ai && this.persistLearning && car.learner) saveLearnedCorners(this.trackId, this.classId, car.code, car.learner.snapshot());
+        if (this.spectate && this.cars.every((c) => c.finishTimeS !== null)) this.phase = "finished";
+      }
+      if (car.ai) this.newLap(car);
+    }
+    this.splitTimer.record(car.id, this.raceTimeS, car.distM);
+    this.gapTimer.recordOne(this.raceTimeS, car.distM);
+  }
+  /** Running position of a car now (1 = leading) */
+  positionOf(car) {
+    const ordered = raceOrder(this.cars.map((c) => this.progressOf(c)), this.track.totalLengthM);
+    return ordered.findIndex((p) => p.id === car.id) + 1;
+  }
+  progressOf(c) {
+    return {
+      id: c.id,
+      code: c.label,
+      name: c.displayName ?? c.label,
+      color: c.teamColorHex,
+      isPlayer: c.isPlayer,
+      distM: c.distM,
+      speedMs: c.sim.vxMs,
+      finishTimeS: c.finishTimeS,
+      finishLaps: c.finishLaps ?? void 0,
+      grid: c.gridSlot,
+      bestLapMs: c.bestLapMs,
+      lastLapMs: c.lastLapMs,
+      penaltyS: (c.isPlayer ? this.playerPenaltyS : 0) + this.raceControl.penaltyOf(c.code),
+      compound: c.sim.tireCompound,
+      dnf: c.retired || void 0,
+      dq: c.isPlayer && this.playerDq || void 0,
+      dnfReason: c.retiredReason ?? void 0
+    };
+  }
+  /** Race time since the lights went out (s) */
+  get timeS() {
+    return this.raceTimeS;
+  }
+  /** Everything a headless race reports: running order, laps, incidents and what each car learnt (grid order) */
+  report() {
+    const ordered = raceOrder(this.cars.map((c) => this.progressOf(c)), this.track.totalLengthM);
+    return {
+      seed: this.seed,
+      skill: this.skillLevel,
+      tuningSources: this.tuning.resolved.sources,
+      cars: this.cars.map((c, i) => ({
+        code: c.code,
+        isPlayer: c.isPlayer,
+        gridPos: c.gridSlot + 1,
+        position: ordered.findIndex((p) => p.id === c.id) + 1,
+        pace: c.basePace,
+        distM: c.distM,
+        finishTimeS: c.finishTimeS,
+        bestLapMs: c.bestLapMs,
+        stats: c.stats,
+        learnt: c.learner?.snapshot() ?? [],
+        retired: c.retired,
+        penaltyS: this.raceControl.penaltyOf(c.code),
+        damage: c.damage.overall
+      })),
+      raceControl: this.raceControl.messages.map((m) => ({ kind: m.kind, text: m.text, detail: m.detail, atS: m.atS }))
+    };
+  }
+  syncPeer(car) {
+    if (car.remote) return;
+    const sim2 = car.sim;
+    const p = car.peer;
+    p.linearVelocity.set(sim2.vyMs, 0, sim2.vxMs).applyQuaternion(sim2.worldQuaternion);
+    p.position.copy(sim2.worldPosition).addScaledVector(sim2.worldVelocity ?? p.linearVelocity, sim2.renderLeadS ?? 0);
+    p.quaternion.copy(sim2.worldQuaternion);
+    if (sim2.tyreVisuals) {
+      p.wheels ??= { tyres: sim2.tyreVisuals, ground: null };
+      p.wheels.ground = sim2.groundQuery ?? null;
+    }
+    p.steerAngle = steerAngleOf(sim2.steerAngleNorm);
+    for (let i = 0; i < 4; i++) p.wheelRPMs[i] = wheelRpmOf(sim2.wheels[i].spinVel);
+    fillWheelFx(sim2.wheels, p.wheelFx ??= { mark: [0, 0, 0, 0], surface: [0, 0, 0, 0] });
+    p.throttle = sim2.telemetry.throttle;
+    p.brake = sim2.telemetry.brake;
+    p.trackS = sim2.sMeters;
+    p.speedKmh = sim2.telemetry.speedKmh;
+    p.rpm = sim2.telemetry.rpm;
+    p.gear = sim2.telemetry.gear;
+    p.contact = car.contact;
+  }
+  /** Physics of every car in the field, AI cars in grid order then the player (for the shared track environment) */
+  sims() {
+    return this.allSims;
+  }
+  /** Physics of the AI cars, in grid order */
+  aiSims() {
+    return this.cars.flatMap((c) => c.ai ? [c.ai] : []);
+  }
+  /** Short history of per-car damage & retirement state (4 Hz + immediate on any damage/state change, 125 s window matching ReplayBuffer) */
+  damageHistory = [];
+  lastDamageHistoryS = -Infinity;
+  recordDamageHistory() {
+    const prev = this.damageHistory[this.damageHistory.length - 1];
+    let stateChanged = prev === void 0;
+    if (!stateChanged && prev) {
+      for (const car of this.cars) {
+        const key = car.isPlayer ? "player" : car.id;
+        const p = prev.cars.get(key);
+        if (!p || p.version !== car.damage.version || p.retired !== car.retired || p.retiredReason !== car.retiredReason || p.removed !== car.removed || p.damage.terminal !== car.damage.terminal) {
+          stateChanged = true;
+          break;
+        }
+      }
+    }
+    if (!stateChanged) return;
+    this.lastDamageHistoryS = this.raceTimeS;
+    const cars = /* @__PURE__ */ new Map();
+    for (const car of this.cars) {
+      cars.set(car.isPlayer ? "player" : car.id, {
+        damage: car.damage.snapshot(),
+        version: car.damage.version,
+        retired: car.retired,
+        retiredAtS: car.retiredAtS,
+        retiredReason: car.retiredReason,
+        removed: car.removed
+      });
+    }
+    this.damageHistory.push({ timeS: this.raceTimeS, cars });
+    const cutoffS = this.raceTimeS - 1260;
+    while (this.damageHistory.length > 2 && this.damageHistory[1].timeS < cutoffS) {
+      this.damageHistory.shift();
+    }
+  }
+  /**
+   * Flashback rewind: puts every AI car back at its recorded replay pose, restores per-car damage & retirement state
+   * for the rewound timestamp (keeping already-retired cars retired so they never revive into zombie hazards), rewinds
+   * the race clock, every car's `LapClock`, and yellow-flag pass orders cleanly, and invalidates the player's current lap.
+   */
+  restoreField(poses, rewindS) {
+    if (this.phase !== "racing") return;
+    const byId2 = /* @__PURE__ */ new Map();
+    for (const p of poses) byId2.set(p.id, p);
+    this.raceTimeS = Math.max(0, this.raceTimeS - Math.max(0, rewindS));
+    this.passTimerS = this.raceTimeS;
+    this.gapTimer.reset();
+    this.splitTimer.reset();
+    this.yellowPasses.rewind(rewindS);
+    this.weatherTyres.rewind(this.raceTimeS);
+    this.weatherCallAtS = this.raceTimeS;
+    this.blueFlags.reset();
+    this.vsc.reset();
+    while (this.damageHistory.length > 1 && this.damageHistory[this.damageHistory.length - 1].timeS > this.raceTimeS) {
+      this.damageHistory.pop();
+    }
+    const histSnap = this.damageHistory[this.damageHistory.length - 1];
+    this.lastDamageHistoryS = histSnap?.timeS ?? -Infinity;
+    for (const car of this.cars) {
+      const key = car.isPlayer ? "player" : car.id;
+      const snap = histSnap?.cars.get(key);
+      if (snap) {
+        car.damage.restore(snap.damage);
+        car.retired = snap.retired;
+        car.retiredAtS = snap.retiredAtS;
+        car.retiredReason = snap.retiredReason;
+        car.removed = snap.removed;
+        car.sim.setDamageEffects?.(car.damage.effects());
+      }
+      const p = byId2.get(key);
+      if (car.pitRun) {
+        if (car.pitRun.phase !== "out") car.pitWant = car.pitRun.order;
+        car.pitRun = null;
+        car.ai?.endPitDrive?.();
+      }
+      car.lodTier = 1;
+      car.lodDwellS = 0;
+      car.slowS = 0;
+      car.slowFlag = false;
+      car.ai?.aiPhysicsLod?.(1);
+      if (car.ai && !car.removed && p) {
+        const target = { x: p.x, z: p.z, yawRad: p.yawRad, speedMs: Math.max(0, p.speedMs), s: p.s, pitLane: p.pitLane === true };
+        if (car.ai.restorePose) car.ai.restorePose(target);
+        else car.ai.teleportToDistance(p.s ?? car.ai.sMeters, target.speedMs);
+        if (car.retired) {
+          car.control?.retire();
+        } else {
+          car.control?.reset();
+        }
+        car.craft.reset();
+        car.stuckS = 0;
+        car.contact = false;
+        car.wasOff = false;
+        car.inWallHit = false;
+        car.prevVx = car.ai.vxMs;
+        car.local = null;
+        car.localAtS = -Infinity;
+        car.intentD = null;
+      } else if (car.ai && car.retired) {
+        car.control?.retire();
+      }
+      if (car.isPlayer) car.clock.invalidateCurrentLap();
+      car.clock.rewindTo(car.sim.sMeters, this.raceTimeS, p?.distM);
+      car.prevS = car.sim.sMeters;
+      if (car.ai) car.rollingGreenAtS = 0;
+      this.syncPeer(car);
+    }
+    if (this.rollingPaceMs > 0) {
+      const leader = this.cars.find((c) => c.gridSlot === 0) ?? this.cars[0];
+      const rewoundBeforeGreen = this.rollingFormation || this.rollingGreenAtS > 0 && this.raceTimeS < this.rollingGreenAtS;
+      this.rollingFormation = Boolean(rewoundBeforeGreen && leader && leader.distM < -5);
+      this.rollingLeaderStallS = 0;
+      this.rollingDistanceToLineM = this.rollingFormation ? Math.max(0, -(leader?.distM ?? 0)) : 0;
+      this.rollingStageOrder = this.rollingFormation ? rollingFormationStep(this.rollingDistanceToLineM, leader?.sim.vxMs ?? this.rollingPaceMs, this.rollingPaceMs, 0).stageOrder : 0;
+    }
+  }
+  /**
+   * Time to the car directly ahead of the player on the road (s), from the race distances and the
+   * player's speed; null before the start or when the player leads.
+   */
+  playerGapAheadS() {
+    if (!this.started || this.phase !== "racing") return null;
+    const me = this.cars.find((c) => c.isPlayer);
+    if (!me) return null;
+    let gapM = Infinity;
+    let ahead = null;
+    for (const c of this.cars) {
+      if (c !== me && c.distM > me.distM && c.distM - me.distM < gapM) {
+        gapM = c.distM - me.distM;
+        ahead = c;
+      }
+    }
+    if (!ahead) return null;
+    return this.splitTimer.gapS(this.raceTimeS, ahead.id, me.distM) ?? gapM / Math.max(5, me.sim.vxMs);
+  }
+  /**
+   * The race rules for the player's overtaking aids apply (the start lights included); after the player's flag they
+   * are free, and never before the race has started
+   */
+  get raceRulesActive() {
+    return this.started && (this.phase === "lights" || this.phase === "racing");
+  }
+  /**
+   * The race rules for one car of the field: from the start until that car's own flag. The player taking the flag
+   * ends the race for the player only; the AI cars still running stay under the rules until they finish.
+   */
+  raceRulesActiveFor(sim2) {
+    if (!this.started) return false;
+    const car = this.cars.find((c) => c.sim === sim2);
+    return car ? car.finishTimeS === null : this.raceRulesActive;
+  }
+  /** Race laps the leader has completed */
+  leaderLapsCompleted() {
+    let lead = -Infinity;
+    for (const c of this.cars) if (c.distM > lead) lead = c.distM;
+    return Number.isFinite(lead) ? Math.max(0, Math.floor(lead / this.track.totalLengthM)) : 0;
+  }
+  /**
+   * Time to the car directly ahead of `car` on the road (s), a lapped car or a leader a lap up included, as a timing
+   * loop sees it: the time since that car passed this point. Finished cars do not count; null when there is none.
+   */
+  gapAheadOnRoadS(car) {
+    const others = this.cars.filter((c) => c !== car && c.finishTimeS === null);
+    const ahead = carAheadOnRoad(car.distM, others, this.track.totalLengthM);
+    if (!ahead) return null;
+    return this.splitTimer.gapS(this.raceTimeS, ahead.car.id, ahead.passedHereAtDistM) ?? ahead.roadGapM / Math.max(5, car.sim.vxMs);
+  }
+  /** Race control's call at a detection point: within 1 s of the car ahead, and for DRS once the leader has done two laps */
+  detectionEarnedFor(sim2) {
+    const car = this.cars.find((c) => c.sim === sim2);
+    const rules = sim2.overtakingRules;
+    if (!car || !rules) return false;
+    if (rules === "drs-rear" && this.wetDrsLockout.locked) return false;
+    return earnedAtDetection({ rules, gapAheadS: this.gapAheadOnRoadS(car), leaderLapsCompleted: this.leaderLapsCompleted() });
+  }
+  /** Race control for a car of this field */
+  raceControlFor(sim2) {
+    const field2 = this;
+    return {
+      get racing() {
+        return field2.raceRulesActiveFor(sim2);
+      },
+      get aidsLocked() {
+        return field2.aidsLockedFor(sim2);
+      },
+      earnedAtDetection: () => field2.detectionEarnedFor(sim2)
+    };
+  }
+  /**
+   * One car's state by its code as built ('YOU' for the player, whatever the race shows): the driver's mode, damage,
+   * retirement, incidents
+   */
+  carInfo(code) {
+    const c = this.cars.find((x) => x.code === code);
+    return c ? { mode: c.control?.mode ?? "racing", damage: c.damage, retired: c.retired, removed: c.removed, sim: c.sim, stats: c.stats } : null;
+  }
+  /** Race control's messages for the HUD: the player's own, and the race's retirements and penalties */
+  raceControlFeed() {
+    const live = this.raceControl.live(this.raceTimeS).filter((m) => m.player || m.kind === "retired" || m.kind === "penalty");
+    return live.length ? live.slice(0, 2).map(({ id, kind, text: text2, detail }) => ({ id, kind, text: text2, detail })) : void 0;
+  }
+  playerDamageStatus() {
+    const d = this.cars.find((c) => c.isPlayer)?.damage;
+    if (!d || d.pristine || d.overall < 0.03 && !d.terminal && !d.punctured.some(Boolean)) return void 0;
+    return {
+      front: d.front,
+      rear: d.rear,
+      left: d.left,
+      right: d.right,
+      suspension: [...d.suspension],
+      punctured: [...d.punctured],
+      overall: d.overall,
+      terminal: d.terminal,
+      steerPull: d.steeringPull()
+    };
+  }
+  /** The player's damage (for the HUD) */
+  playerDamage() {
+    return this.cars.find((c) => c.isPlayer)?.damage ?? null;
+  }
+  /**
+   * The AI cars in grid order: their render state, their physics, and whether the marshals have taken them away
+   * (the simulation worker sends every one, `runtime/field-frame.ts`)
+   */
+  aiSlots() {
+    return this.aiCarsInGridOrder ??= this.cars.filter((c) => c.ai !== null);
+  }
+  aiCarsInGridOrder = null;
+  /** Render / HUD states of the AI cars (the player is drawn by the caller) */
+  peers() {
+    return this.cars.filter((c) => c.ai !== null && !c.removed).map((c) => c.peer);
+  }
+  /** Time penalties the player serves at the flag (track limits), in seconds */
+  playerPenaltyS = 0;
+  manualStart = false;
+  /** The grid from qualifying (qualifying.ts); undefined: none. Read at `startRace` */
+  qualifying = void 0;
+  /** The qualifying classification the race lined up in; null without qualifying */
+  qualiResults = null;
+  /** The grid's pause before the first red light after qualifying (s left) */
+  preStartS = 0;
+  playerDq = false;
+  penalisePlayer(seconds, reason, detail) {
+    const me = this.cars.find((c) => c.isPlayer);
+    if (me) this.raceControl.penalise(this.raceTimeS, me.code, seconds, reason, detail, true);
+  }
+  /** The pit crew repaired the player's car: the field's damage model starts over, and so do its effects on the car */
+  repairPlayerDamage() {
+    const me = this.cars.find((c) => c.isPlayer);
+    if (!me) return;
+    me.damage.reset();
+    me.sim.setDamageEffects?.(null);
+  }
+  get playerDisqualified() {
+    return this.playerDq;
+  }
+  /** Race control's black flag: the player is out, classified last (the cool-down takes the car, as on a retirement) */
+  set playerDisqualified(dq) {
+    if (!dq || this.playerDq) return;
+    this.playerDq = true;
+    const car = this.cars.find((c) => c.isPlayer);
+    if (!car || car.retired || car.finishTimeS !== null) return;
+    car.retired = true;
+    car.retiredAtS = this.raceTimeS;
+    car.retiredReason = "track_limits";
+    this.phase = "finished";
+    this.raceControl.announce(this.raceTimeS, "penalty", `${car.label} disqualified`, "Track limits");
+  }
+  rollingFormationStatus() {
+    if (!this.rollingFormation) return void 0;
+    const step2 = rollingFormationStep(this.rollingDistanceToLineM, this.rollingPaceMs, this.rollingPaceMs, this.rollingStageOrder);
+    return {
+      paceMs: this.rollingPaceMs,
+      stage: step2.stage,
+      countdown: step2.countdown,
+      limiterActive: !this.player.aiAutopilot && (this.player.speedLimiterMs ?? 0) > 0,
+      distanceToLineM: Math.round(this.rollingDistanceToLineM)
+    };
+  }
+  status() {
+    const L = this.track.totalLengthM;
+    const progress = /* @__PURE__ */ new Map();
+    for (const c of this.cars) progress.set(c, this.progressOf(c));
+    const orderedProgress = raceOrder([...progress.values()], L);
+    const byId2 = new Map(this.cars.map((c) => [c.id, c]));
+    const order = orderedProgress.map((p) => byId2.get(p.id));
+    const gapTo = (car) => this.gapTimer.gapS(this.raceTimeS, car.distM, car.sim.vxMs);
+    const leader = order[0];
+    let gapFloor = 0;
+    let prevGap = 0;
+    const playerIdx = order.findIndex((c) => c.isPlayer);
+    const player = order[playerIdx] ?? leader;
+    const playerFinished = player.finishTimeS !== null || player.retired;
+    const timeLimitS = this.timeLimitS;
+    const final = playerFinished && classificationClosed(orderedProgress, this.raceTimeS, timeLimitS !== null ? timedCloseS(leader?.bestLapMs) : void 0);
+    return {
+      phase: this.phase,
+      lightsOn: this.lightsOn,
+      countdownS: this.phase === "lights" && this.preStartS > 0 ? this.preStartS : void 0,
+      rollingFormation: this.rollingFormationStatus(),
+      qualifying: this.qualiResults ?? void 0,
+      position: playerIdx + 1,
+      fieldSize: order.length,
+      lap: Math.max(1, Math.min(this.lapCap, Math.floor(player.distM / L) + 1)),
+      // A timed race: its lap count once the time is up, and the time left until then
+      totalLaps: timeLimitS === null ? this.raceLaps : this.finalLaps ?? void 0,
+      ...timeLimitS !== null ? { timeLimitS, timeLeftS: this.phase === "lights" ? timeLimitS : Math.max(0, timeLimitS - this.raceTimeS) } : {},
+      standings: order.map((c, i) => {
+        const p = progress.get(c);
+        if (this.phase !== "lights") {
+          const ct = classifiedTimeS(p);
+          const lt = classifiedTimeS(progress.get(leader));
+          const gap = ct !== null && lt !== null ? ct - lt : gapTo(c);
+          gapFloor = Math.max(gapFloor, gap);
+        }
+        const intervalS = i > 0 ? gapFloor - prevGap : void 0;
+        prevGap = gapFloor;
+        return {
+          driverCode: c.label,
+          teamColorHex: c.teamColorHex,
+          isPlayer: c.isPlayer,
+          vehicle: c.sim.vehicleId ?? this.player.vehicleId,
+          lap: Math.max(1, Math.min(this.lapCap, Math.floor(c.distM / L) + 1)),
+          gapToLeaderS: gapFloor,
+          intervalS,
+          finished: c.finishTimeS !== null,
+          retired: c.retired || void 0,
+          dq: c.isPlayer && this.playerDq || void 0,
+          dnfReason: c.retiredReason ?? void 0,
+          damage: c.damage.pristine ? void 0 : Math.round(c.damage.overall * 100) / 100,
+          bestLapMs: c.bestLapMs,
+          lastLapMs: c.lastLapMs,
+          trackS: lapPositionM(c.distM, L),
+          raceDistM: c.distM,
+          compound: c.sim.tireCompound,
+          penaltyS: p.penaltyS || void 0,
+          inPit: c.pitRun !== null || Boolean(c.isPlayer && c.sim.telemetry.pitLane) || void 0,
+          pitStops: c.pitStops || void 0,
+          // The crew's clock while it stands in its box (the towers' live pit clock, the pit stop's card)
+          pitBox: c.pitRun?.phase === "service" ? { elapsedS: Math.round((c.pitRun.serviceTotalS - c.pitRun.serviceLeftS) * 100) / 100, totalS: c.pitRun.serviceTotalS } : void 0
+        };
+      }),
+      // polish:B each row's place on the grid (classify keeps the order it is given)
+      results: playerFinished ? classify(orderedProgress, L, this.lapCap, final).map((r, i) => ({ ...r, gridPosition: (orderedProgress[i].grid ?? 0) + 1 })) : void 0,
+      resultsFinal: final,
+      splits: this.phase === "racing" ? this.playerSplits.compute(this.splitTimer, this.raceTimeS, orderedProgress) : void 0,
+      raceControl: this.raceControlFeed(),
+      // Race control's calls on the player by lap (career scoring reads them); absent while there are none
+      playerCalls: this.playerCallsCopy(),
+      yellow: this.playerUnderYellow() || void 0,
+      doubleYellow: this.playerYellowLevel() === 2 || void 0,
+      blueFlag: (this.blueFlags.active ? this.labelOf(this.blueFlags.active.code) : this.playerBlueFlag()) ?? void 0,
+      blueFlagWarn: this.blueFlags.active?.warned || void 0,
+      vsc: this.vsc.status(),
+      giveBack: this.giveBackStatus(),
+      damage: this.playerDamageStatus()
+    };
+  }
+};
+
 // entry.ts
 var LIMITER_RPM5 = LC26_ENGINE.limiterRpm;
 var trackDir = process.env.MONZAIRE_TRACK;
@@ -71704,7 +80572,8 @@ function quietPad() {
 }
 function step(dt, throttle, brake, stick2, kb, up, down, xMode, boost) {
   const pad = Number.isFinite(stick2);
-  const t = sim.step(dt, {
+  const frozen = field?.playerFrozen === true;
+  const t = frozen ? sim.telemetry : sim.step(dt, {
     throttle: pad ? Math.pow(throttle, PAD.throttleGamma) : throttle,
     brake: pad ? Math.pow(brake, PAD.brakeGamma) : brake,
     steerLeft: 0,
@@ -71716,6 +80585,7 @@ function step(dt, throttle, brake, stick2, kb, up, down, xMode, boost) {
     shiftUp: up,
     shiftDown: down
   });
+  field?.update(dt);
   const p = sim.worldPosition;
   const q = sim.worldQuaternion;
   const v = sim.vehicle;
@@ -71802,20 +80672,99 @@ function configure(json) {
 function steerLockDeg() {
   return sim.maxSteerAngleRad * (180 / Math.PI);
 }
+var field = null;
+var rcSeen = 0;
+function startRace(json) {
+  const o = JSON.parse(json || "{}");
+  const drivers = aiDriversFor(Math.max(1, Math.min(15, o.opponents ?? 9)));
+  field = new AiOpponentField(track, sim, drivers, void 0, {
+    skill: o.skill ?? 80,
+    playerGrid: o.grid ?? "back",
+    damage: o.damage ?? "reduced"
+  });
+  if (trackRoot) field.attachTrackRoot(trackRoot);
+  field.raceLaps = Math.max(1, o.laps ?? 3);
+  field.startRace(true);
+  rcSeen = 0;
+  return { cars: field.peers().map((p) => ({ code: p.driverCode, color: p.teamColorHex })) };
+}
+function endRace() {
+  field = null;
+  sim.resetToStartGrid(false, 0);
+}
+var r3 = (x) => Math.round(x * 1e3) / 1e3;
+function raceFrame() {
+  if (!field) return { phase: "none" };
+  const st = field.status();
+  const rc = (st.raceControl ?? []).filter((m) => m.id > rcSeen);
+  for (const m of rc) rcSeen = Math.max(rcSeen, m.id);
+  return {
+    phase: st.phase,
+    lights: st.lightsOn ?? 0,
+    pos: st.position,
+    n: st.fieldSize,
+    lap: st.lap,
+    laps: st.totalLaps ?? field.raceLaps,
+    t: r3(field.timeS),
+    order: (st.standings ?? []).map((c) => ({
+      code: c.driverCode,
+      color: c.teamColorHex,
+      me: c.isPlayer,
+      lap: c.lap,
+      gap: r3(c.gapToLeaderS ?? 0),
+      int: c.intervalS === void 0 ? null : r3(c.intervalS),
+      best: c.bestLapMs,
+      last: c.lastLapMs,
+      fin: c.finished,
+      out: !!c.retired,
+      pit: !!c.inPit,
+      s: r3(c.trackS ?? 0)
+    })),
+    results: st.results?.map((r) => ({
+      pos: r.position,
+      code: r.driverCode,
+      name: r.name,
+      color: r.teamColorHex,
+      me: r.isPlayer,
+      time: r.finishTimeS,
+      gap: r.gapS,
+      down: r.lapsDown,
+      laps: r.lapsCompleted,
+      best: r.bestLapMs
+    })),
+    final: !!st.resultsFinal,
+    rc: rc.map((m) => ({ kind: m.kind, text: m.text, detail: m.detail ?? "" })),
+    yellow: st.doubleYellow ? 2 : st.yellow ? 1 : 0,
+    blue: st.blueFlag ?? null,
+    vsc: !!st.vsc?.active,
+    cars: field.peers().map((p) => ({
+      code: p.driverCode,
+      color: p.teamColorHex,
+      p: [r3(p.position.x), r3(p.position.y), r3(p.position.z)],
+      q: [r3(p.quaternion.x), r3(p.quaternion.y), r3(p.quaternion.z), r3(p.quaternion.w)],
+      steer: r3(p.steerAngle),
+      rpm: p.wheelRPMs.map(r3),
+      kmh: Math.round(p.speedKmh)
+    }))
+  };
+}
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   CAR_FIELDS,
   HAPTIC_FIELDS,
   WHEEL_FIELDS,
   configure,
+  endRace,
   onColliders,
   quietPad,
+  raceFrame,
   recover,
   reset,
   setAutoGearbox,
   setAutopilot,
   setDriving,
   setHdHaptics,
+  startRace,
   steerLockDeg,
   step,
   trackInfo

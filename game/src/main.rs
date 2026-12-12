@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Monzaire: a racing simulator on LibreCorsa's own car physics. It opens on its menu: pick the car (an F1, a GT3,
 //! a Le Mans Hypercar), the circuit and the settings, then drive; Esc or Options pauses.
 //!
@@ -19,6 +20,7 @@ mod haptics;
 mod hud;
 mod chase_camera;
 mod wheel_display;
+mod race;
 mod lc_sim;
 mod lc_track;
 mod menu;
@@ -218,6 +220,7 @@ fn main() {
         .add_plugins((menu::plugin, showroom::plugin))
         .add_plugins(hud::HudPlugin)
         .add_plugins(wheel_display::WheelDisplayPlugin)
+        .add_plugins(race::RacePlugin)
         .add_systems(OnEnter(AppState::Driving), (menu::leave_menu, start_session, setup).chain())
         .add_systems(Update, (read_input, step_physics).chain().run_if(driving.clone()).run_if(running))
         .add_systems(Update, (sync_car, suspension_arms, follow_camera, modes::track_lap, modes::update_hud, modes::late_font, shot_run, apply_settings, session_command).chain().after(step_physics).run_if(driving.clone()))
@@ -228,7 +231,7 @@ fn main() {
 }
 
 /// Start the physics process with the chosen car and circuit
-fn start_session(mut commands: Commands, settings: Res<Settings>, menu: Res<menu::Menu>, records: Res<modes::Records>, pad: NonSend<haptics::Pad>, mut mode: ResMut<CameraMode>) {
+pub fn start_session(mut commands: Commands, settings: Res<Settings>, menu: Res<menu::Menu>, records: Res<modes::Records>, pad: NonSend<haptics::Pad>, mut mode: ResMut<CameraMode>) {
     let track_dir = track_model::dir_for(&settings.track);
     let mut sim = match LcProcess::start(track_dir.as_deref(), &settings.car) {
         Ok(s) => s,
@@ -321,11 +324,18 @@ fn apply_settings(
 }
 
 /// The pause menu's restart and back-to-menu
-fn session_command(mut cmd: ResMut<SessionCommand>, mut drive: ResMut<Drive>, mut exit: MessageWriter<AppExit>) {
+fn session_command(mut cmd: ResMut<SessionCommand>, mut drive: ResMut<Drive>, race: Option<Res<race::Race>>, mut exit: MessageWriter<AppExit>) {
     match std::mem::take(&mut *cmd) {
         SessionCommand::None => {}
         SessionCommand::Restart => {
             drive.sim.reset();
+            // A race starts again from the lights
+            if let Some(r) = &race {
+                drive.sim.start_race(&r.json);
+                if drive.autopilot {
+                    drive.sim.set_autopilot(true);
+                }
+            }
             drive.timing = false;
             drive.last_progress = -1.0;
             drive.last_lap = None;
@@ -343,7 +353,7 @@ fn session_command(mut cmd: ResMut<SessionCommand>, mut drive: ResMut<Drive>, mu
 }
 
 #[allow(clippy::too_many_arguments)]
-fn setup(
+pub fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -504,7 +514,7 @@ struct FrameStats {
     sim_worst: f32,
 }
 
-fn step_physics(time: Res<Time>, mut drive: ResMut<Drive>, mut pad: NonSendMut<haptics::Pad>, mut stats: Local<FrameStats>) {
+pub fn step_physics(time: Res<Time>, mut drive: ResMut<Drive>, mut pad: NonSendMut<haptics::Pad>, mut stats: Local<FrameStats>) {
     let dt = time.delta_secs();
     let c = drive.controls;
     let t0 = std::time::Instant::now();

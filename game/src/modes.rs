@@ -16,6 +16,8 @@ pub enum Mode {
     #[default]
     TimeAttack,
     Career(usize),
+    /// A race against the AI field
+    Race,
 }
 
 pub struct Event {
@@ -180,6 +182,7 @@ impl Timing {
         match self.mode {
             Mode::TimeAttack => "TIME ATTACK".into(),
             Mode::Career(k) => format!("CARREIRA  ·  {}", EVENTS[k].name.to_uppercase()),
+            Mode::Race => "CORRIDA".into(),
         }
     }
 }
@@ -378,7 +381,7 @@ pub fn update_hud(drive: Res<Drive>, timing: Res<Timing>, records: Res<Records>,
                         let m = medal(e, mine).map(|m| format!("   ·   sua medalha: {}", MEDALS[m])).unwrap_or_default();
                         format!("Ouro {}  Prata {}  Bronze {}{}", crate::fmt_time(Some(ev.targets[0])), crate::fmt_time(Some(ev.targets[1])), crate::fmt_time(Some(ev.targets[2])), m)
                     }
-                    Mode::TimeAttack => "Voltas limpas contam para o recorde".into(),
+                    Mode::TimeAttack | Mode::Race => "Voltas limpas contam para o recorde".into(),
                 };
             }
             Field::Banner => match &timing.banner {
