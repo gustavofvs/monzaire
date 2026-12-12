@@ -11,6 +11,9 @@ use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::prelude::*;
 use bevy::gltf::GltfMaterialName;
 use serde_json::Value;
+use bevy::camera::visibility::RenderLayers;
+use bevy::camera::Viewport;
+use bevy::window::PrimaryWindow;
 
 /// Where the circuit map floats
 const MAP_AT: Vec3 = Vec3::new(70.0, 0.0, 0.0);
@@ -28,6 +31,13 @@ struct ShowCar;
 
 #[derive(Component)]
 struct MapRibbon;
+
+/// The camera that draws only the map (render layer 1), into the right part of the window
+#[derive(Component)]
+struct MapCamera;
+
+/// The map's render layer: only the map camera sees it, so a circuit model's wide terrain never spills under the text
+const MAP_LAYER: usize = 1;
 
 #[derive(Component)]
 struct EmptyPlinth;
@@ -47,7 +57,7 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<Stage>()
         .add_systems(OnEnter(AppState::Menu), spawn)
         .add_systems(OnExit(AppState::Menu), despawn)
-        .add_systems(Update, (show_car, show_map, paint, turn, glide).run_if(in_state(AppState::Menu)));
+        .add_systems(Update, (show_car, show_map, hide_physics, map_layer, paint, turn, glide).run_if(in_state(AppState::Menu)));
 }
 
 fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, mut stage: ResMut<Stage>) {
@@ -64,6 +74,19 @@ fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         Tonemapping::None,
         DistanceFog { color: air, falloff: FogFalloff::Linear { start: 60.0, end: 160.0 }, ..default() },
         Transform::from_xyz(5.5, 1.4, 5.5).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y),
+    ));
+    // The menu's text, drawn last over both 3D views
+    commands.spawn((Showroom, IsDefaultUiCamera, Camera2d, Camera { order: 2, clear_color: ClearColorConfig::None, ..default() }));
+    commands.spawn((
+        Showroom,
+        MapCamera,
+        Camera3d::default(),
+        Camera { order: 1, is_active: false, clear_color: ClearColorConfig::Custom(air), ..default() },
+        Projection::Perspective(PerspectiveProjection { fov: 30f32.to_radians(), far: 600.0, ..default() }),
+        Tonemapping::None,
+        DistanceFog { color: air, falloff: FogFalloff::Linear { start: 70.0, end: 140.0 }, ..default() },
+        RenderLayers::layer(MAP_LAYER),
+        Transform::from_translation(MAP_AT + Vec3::new(0.0, 45.0, 18.0)).looking_at(MAP_AT, Vec3::Y),
     ));
     commands.spawn((
         Showroom,
@@ -88,8 +111,9 @@ fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     commands.spawn((
         Showroom,
         DirectionalLight { illuminance: 9_000.0, shadow_maps_enabled: true, color: Color::srgb(1.0, 0.98, 0.95), ..default() },
+        RenderLayers::from_layers(&[0, MAP_LAYER]),
         Transform::from_rotation(Quat::from_euler(EulerRot::YXZ, 0.7, -1.05, 0.0)),
-        CascadeShadowConfigBuilder { maximum_distance: 60.0, ..default() }.build(),
+        CascadeShadowConfigBuilder { maximum_distance: 90.0, ..default() }.build(),
     ));
     commands.spawn((
         Showroom,
@@ -189,8 +213,41 @@ fn turn(time: Res<Time>, menu: Res<Menu>, mut table: Query<&mut Transform, With<
     }
 }
 
-/// The circuit as a glowing ribbon, from its samples
-fn show_map(mut commands: Commands, menu: Res<Menu>, settings: Res<Settings>, mut stage: ResMut<Stage>, old: Query<Entity, With<MapRibbon>>, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
+/// The circuit's own model (an imported one), shrunk onto the floor: its physics-only nodes are hidden as they load
+#[allow(clippy::type_complexity)]
+fn hide_physics(mut commands: Commands, nodes: Query<(Entity, &Name, Option<&bevy::gltf::GltfExtras>), Added<Name>>) {
+    for (e, name, extras) in &nodes {
+        let n = name.as_str();
+        let marked = extras.is_some_and(|x| {
+            serde_json::from_str::<Value>(&x.value).map(|v| v["hidden"].as_bool() == Some(true) || v["collider"].is_string()).unwrap_or(false)
+        });
+        if n.starts_with("Track_Collider_") || n.starts_with("Track_Surface_") || marked {
+            commands.entity(e).insert(Visibility::Hidden);
+        }
+    }
+}
+
+/// Everything of the map (its pieces and the circuit model's meshes as they load) goes on the map's layer
+fn map_layer(mut commands: Commands, added: Query<Entity, (Added<Mesh3d>, Without<RenderLayers>)>, parents: Query<&ChildOf>, maps: Query<(), With<MapRibbon>>) {
+    for e in &added {
+        let mut at = e;
+        loop {
+            if maps.contains(at) {
+                commands.entity(e).insert(RenderLayers::layer(MAP_LAYER));
+                break;
+            }
+            match parents.get(at) {
+                Ok(p) => at = p.parent(),
+                Err(_) => break,
+            }
+        }
+    }
+}
+
+/// The circuit on show: its real model in miniature with the sectors painted over the road; the built-in circuit,
+/// which has no model, as a white scale ribbon
+#[allow(clippy::too_many_arguments)]
+fn show_map(mut commands: Commands, menu: Res<Menu>, settings: Res<Settings>, assets: Res<AssetServer>, mut stage: ResMut<Stage>, old: Query<Entity, With<MapRibbon>>, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>) {
     let want = menu.previewed_track().unwrap_or_else(|| settings.track.clone());
     if want == stage.track {
         return;
@@ -199,11 +256,15 @@ fn show_map(mut commands: Commands, menu: Res<Menu>, settings: Res<Settings>, mu
     for e in &old {
         commands.entity(e).despawn();
     }
-    let Some((points, heights, sectors)) = centreline(&want) else { return };
+    let Some((points, heights, sectors, widths)) = centreline(&want) else { return };
     let (min, max) = points.iter().fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |(a, b), p| (a.min(*p), b.max(*p)));
     let centre = (min + max) / 2.0;
     let scale = MAP_SIZE / (max - min).max_element().max(1.0);
     let pts: Vec<Vec2> = points.iter().map(|p| (*p - centre) * scale).collect();
+    if crate::track_model::tracks_dir().join(&want).join("track.glb").exists() {
+        real_map(&mut commands, &assets, &want, &pts, &heights, &widths, &sectors, centre, scale, &mut meshes, &mut materials);
+        return;
+    }
     // The circuit as a white scale model standing on the floor, its top painted by sector
     let n = pts.len();
     let ys: Vec<f32> = heights.iter().map(|h| 0.3 + (h - heights.iter().cloned().fold(f32::MAX, f32::min)) * scale * 4.0).collect();
@@ -276,42 +337,122 @@ fn show_map(mut commands: Commands, menu: Res<Menu>, settings: Res<Settings>, mu
     ));
 }
 
+/// The real circuit in miniature: its model scaled down onto the floor, each sector painted over its road (a band a
+/// little narrower than the road, just above it), and a chequered start line across it
+#[allow(clippy::too_many_arguments)]
+fn real_map(commands: &mut Commands, assets: &AssetServer, id: &str, pts: &[Vec2], heights: &[f32], widths: &[f32], sectors: &[usize], centre: Vec2, scale: f32, meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) {
+    let low = heights.iter().cloned().fold(f32::MAX, f32::min);
+    let lift = 0.15;
+    let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(format!("tracks://{id}/track.glb")));
+    commands.spawn((
+        Showroom,
+        MapRibbon,
+        WorldAssetRoot(scene),
+        Transform { translation: MAP_AT + Vec3::new(-centre.x * scale, lift - low * scale, -centre.y * scale), scale: Vec3::splat(scale), ..default() },
+    ));
+    let n = pts.len();
+    let side = |i: usize| {
+        let d = (pts[(i + 1) % n] - pts[(i + n - 1) % n]).normalize_or_zero();
+        Vec2::new(-d.y, d.x)
+    };
+    let y_at = |i: usize| lift + (heights[i] - low) * scale + 0.04;
+    for k in 0..3usize {
+        let mut pos = Vec::new();
+        let mut idx: Vec<u32> = Vec::new();
+        let mut prev: Option<usize> = None;
+        for i in (0..=n).map(|i| i % n).filter(|i| sectors[*i] == k) {
+            let sd = side(i) * (widths[i] * scale * 0.42);
+            let y = y_at(i);
+            let base = pos.len() as u32;
+            pos.push([pts[i].x + sd.x, y, pts[i].y + sd.y]);
+            pos.push([pts[i].x - sd.x, y, pts[i].y - sd.y]);
+            if prev.is_some_and(|p| (p + 1) % n == i) {
+                idx.extend_from_slice(&[base - 2, base, base - 1, base - 1, base, base + 1]);
+            }
+            prev = Some(i);
+        }
+        if idx.is_empty() {
+            continue;
+        }
+        let normals = vec![[0.0, 1.0, 0.0]; pos.len()];
+        let m = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, pos)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+            .with_inserted_indices(Indices::U32(idx));
+        let c = crate::menu::SECTOR_COLOURS[k].with_alpha(0.88);
+        let mat = StandardMaterial { base_color: c, unlit: true, alpha_mode: AlphaMode::Blend, double_sided: true, cull_mode: None, depth_bias: 50.0, ..default() };
+        commands.spawn((Showroom, MapRibbon, Mesh3d(meshes.add(m)), MeshMaterial3d(materials.add(mat)), Transform::from_translation(MAP_AT)));
+    }
+    // The start line: a chequered bar across the road at the first sample
+    let sd = side(0);
+    let w = widths[0] * scale * 1.05;
+    let along = Vec2::new(sd.y, -sd.x);
+    let squares = 8;
+    for q in 0..squares {
+        for row in 0..2 {
+            let t = (q as f32 + 0.5) / squares as f32 - 0.5;
+            let p = pts[0] + sd * (t * w) + along * ((row as f32 - 0.5) * w / squares as f32);
+            let dark = (q + row) % 2 == 0;
+            commands.spawn((
+                Showroom,
+                MapRibbon,
+                Mesh3d(meshes.add(Cuboid::new(w / squares as f32, 0.02, w / squares as f32))),
+                MeshMaterial3d(materials.add(StandardMaterial { base_color: if dark { Color::srgb(0.05, 0.05, 0.06) } else { Color::WHITE }, unlit: true, ..default() })),
+                Transform::from_translation(MAP_AT + Vec3::new(p.x, y_at(0) + 0.01, p.y)).with_rotation(Quat::from_rotation_y(-sd.y.atan2(sd.x))),
+            ));
+        }
+    }
+}
+
 /// The circuit's line seen from above (x, z), from its samples; the built-in circuit has none on disk
-fn centreline(id: &str) -> Option<(Vec<Vec2>, Vec<f32>, Vec<usize>)> {
+fn centreline(id: &str) -> Option<(Vec<Vec2>, Vec<f32>, Vec<usize>, Vec<f32>)> {
     let text = std::fs::read_to_string(crate::track_model::tracks_dir().join(id).join("track_data.json")).ok()?;
     let v: Value = serde_json::from_str(&text).ok()?;
     let samples = v["samples"].as_array()?;
     let mut pts = Vec::new();
     let mut hs = Vec::new();
     let mut secs = Vec::new();
+    let mut ws = Vec::new();
     for s in samples {
+        ws.push(s["w"].as_f64().unwrap_or(12.0) as f32);
         let p = &s["p"];
         pts.push(Vec2::new(p[0].as_f64()? as f32, p[2].as_f64()? as f32));
         hs.push(p[1].as_f64().unwrap_or(0.0) as f32);
         secs.push((s["sec"].as_u64().unwrap_or(1).max(1) - 1).min(2) as usize);
     }
-    (pts.len() > 8).then_some((pts, hs, secs))
+    (pts.len() > 8).then_some((pts, hs, secs, ws))
 }
 
 /// Each screen has its shot; the camera glides to it
-fn glide(time: Res<Time>, menu: Res<Menu>, mut stage: ResMut<Stage>, mut cam: Query<&mut Transform, With<MenuCamera>>) {
+#[allow(clippy::type_complexity)]
+fn glide(time: Res<Time>, menu: Res<Menu>, mut stage: ResMut<Stage>, mut cam: Query<&mut Transform, (With<MenuCamera>, Without<MapCamera>)>, mut map_cam: Query<(&mut Camera, &mut Transform), (With<MapCamera>, Without<MenuCamera>)>, window: Query<&Window, With<PrimaryWindow>>) {
+    // The map camera: on the circuit screen and on the title screen's Pista, filling the window's right part
+    let show_map = matches!((menu.screen, menu.focus_index()), (Screen::Track, _) | (Screen::Main, 5));
+    if let (Ok((mut c, mut tr)), Ok(w)) = (map_cam.single_mut(), window.single()) {
+        c.is_active = show_map;
+        let (ww, wh) = (w.physical_width(), w.physical_height());
+        let left = (ww as f32 * if menu.screen == Screen::Track { 0.44 } else { 0.5 }) as u32;
+        if ww > left + 8 && wh > 8 {
+            c.viewport = Some(Viewport { physical_position: UVec2::new(left, 0), physical_size: UVec2::new(ww - left, wh), ..default() });
+        }
+        let t = time.elapsed_secs() * 0.04;
+        let eye = MAP_AT + Vec3::new(t.sin() * 3.0, 54.0, 21.0 + t.cos() * 2.0);
+        *tr = Transform::from_translation(eye).looking_at(MAP_AT + Vec3::new(0.0, 0.0, 1.0), Vec3::Y);
+    }
     let t = time.elapsed_secs();
-    // Over the map, turning slowly round it
-    let a = t * 0.05;
-    let right = Vec3::new(a.cos(), 0.0, -a.sin());
-    let map = (MAP_AT + Vec3::new(a.sin() * 40.0, 34.0, a.cos() * 40.0) - right * 7.0, MAP_AT - right * 7.0 + Vec3::new(a.sin(), 0.0, a.cos()) * 3.0);
     let (eye, look) = match (menu.screen, menu.focus_index()) {
         // Each place on the title screen is its own shot: the car low in front, its side, the map, a close rear view, far away
         (Screen::Main, 0) => (Vec3::new(4.8, 1.0, 8.2), Vec3::new(-1.6, 0.9, 0.0)),
         (Screen::Main, 1) => (Vec3::new(-5.5, 1.3, 8.5), Vec3::new(-0.6, 0.7, 0.0)),
         (Screen::Main, 2 | 3) => (Vec3::new(0.5, 0.6, 7.0), Vec3::new(-2.2, 0.6, 0.0)),
         (Screen::Main, 4) => (Vec3::new(-1.0, 1.6, 11.0), Vec3::new(-2.6, 0.6, 0.0)),
-        (Screen::Main, 5) => map,
+        (Screen::Main, 5) => (Vec3::new(-1.0, 1.6, 11.0), Vec3::new(-2.6, 0.6, 0.0)),
         (Screen::Main, 6) => (Vec3::new(-6.4, 2.4, -5.2), Vec3::new(-0.8, 0.6, 1.4)),
         (Screen::Career, _) => (Vec3::new(-2.0, 1.4, 10.0), Vec3::new(-2.4, 0.7, 0.0)),
         (Screen::Main, _) => (Vec3::new(16.0, 7.0, 20.0), Vec3::new(-3.0, 1.5, 0.0)),
         (Screen::Car, _) => (Vec3::new(1.5, 1.7, 10.5), Vec3::new(-1.4, 0.8, 0.0)),
-        (Screen::Track, _) => map,
+        // The map has its own camera on the right; this one rests on the empty white floor behind the text
+        (Screen::Track, _) => (Vec3::new(30.0, 8.0, 40.0), Vec3::new(30.0, 0.0, 0.0)),
         // The car on the left of the settings column
         _ => (Vec3::new(-1.0, 2.4, 12.0), Vec3::new(1.9, 0.5, 0.0)),
     };

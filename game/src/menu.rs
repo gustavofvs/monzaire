@@ -263,6 +263,48 @@ pub struct TrackInfo {
     pub description: String,
     /// Each sector's length (m)
     pub sectors: Vec<f32>,
+    /// Each sector's corners: "curvas 5 a 14 · Hairpin, Cunningham"
+    pub sector_turns: Vec<String>,
+}
+
+/// The corners in each sector, from the samples (each knows its sector and corner) and the corners' names
+fn sector_turns(data: &Value) -> Vec<String> {
+    let names: Vec<String> = data["turns"].as_array().map_or(Vec::new(), |a| {
+        a.iter().map(|t| t["complexName"].as_str().or(t["name"].as_str()).unwrap_or("").to_string()).collect()
+    });
+    let mut per: Vec<Vec<usize>> = vec![Vec::new(); 3];
+    for x in data["samples"].as_array().map_or(&[][..], |a| a.as_slice()) {
+        let (sec, turn) = (x["sec"].as_u64().unwrap_or(0) as usize, x["turn"].as_u64().unwrap_or(0) as usize);
+        if (1..=3).contains(&sec) && turn > 0 && !per[sec - 1].contains(&turn) {
+            per[sec - 1].push(turn);
+        }
+    }
+    per.iter()
+        .map(|t| {
+            let (Some(a), Some(b)) = (t.iter().min(), t.iter().max()) else { return String::new() };
+            let range = if a == b { format!("curva {a}") } else { format!("curvas {a} a {b}") };
+            let mut named: Vec<String> = Vec::new();
+            for i in t {
+                if let Some(n) = names.get(i - 1).and_then(|n| n.split('—').nth(1)) {
+                    let n = n.trim().replace("Hairpin", "Grampo");
+                    if !named.contains(&n) {
+                        named.push(n);
+                    }
+                }
+            }
+            if named.is_empty() { range } else { format!("{range}  ·  {}", named.join(", ")) }
+        })
+        .collect()
+}
+
+/// A description in Portuguese for the circuits we know; others keep the one they came with
+fn description_pt(id: &str, fallback: String) -> String {
+    match id {
+        "sebring" => "Na Flórida, sobre as pistas de um antigo aeródromo militar: 5,85 km de concreto e asfalto emendados, \
+                       famosos pelas ondulações na curva 1 e na Sunset Bend. Casa das 12 Horas de Sebring."
+            .into(),
+        _ => fallback,
+    }
 }
 
 /// The sectors' colours, on the map and in its key
@@ -295,7 +337,8 @@ pub fn track_list() -> &'static [TrackInfo] {
                         Some(_) => "Sentido anti-horário".into(),
                         None => String::new(),
                     },
-                    description: str_of("description"),
+                    description: description_pt(&id, str_of("description")),
+                    sector_turns: sector_turns(&data),
                     sectors: data["sectors"].as_array().map_or(Vec::new(), |a| a.iter().map(|x| (x["endS"].as_f64().unwrap_or(0.0) - x["startS"].as_f64().unwrap_or(0.0)) as f32).collect()),
                 });
             }
@@ -309,6 +352,7 @@ pub fn track_list() -> &'static [TrackInfo] {
             direction: String::new(),
             description: "O circuito embutido, gerado pelo jogo.".into(),
             sectors: Vec::new(),
+            sector_turns: Vec::new(),
         });
         out
     })
@@ -538,6 +582,7 @@ enum Detail {
     TrackStat(usize, bool),
     TrackText,
     Sector(usize),
+    SectorTurns(usize),
     Class,
     Name,
     Stat(usize, bool),
@@ -1115,8 +1160,9 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
                         }
                     });
                 });
-                // What it is, small, top right
-                root.spawn((Node { position_type: PositionType::Absolute, right: Val::Px(90.0), top: Val::Px(110.0), width: Val::Px(380.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|d| {
+                // What it is, small: top right for a car; for a circuit, top left, so nothing lies over its map
+                let side = if car { Node { position_type: PositionType::Absolute, right: Val::Px(90.0), top: Val::Px(110.0), width: Val::Px(380.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default() } } else { Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(120.0), width: Val::Px(520.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default() } };
+                root.spawn((side, Enter(0.0), UiTransform::IDENTITY)).with_children(|d| {
                     if car {
                         d.spawn((Detail::Specs, text("", 15.0, FontWeight::SEMIBOLD, LABEL)));
                         d.spawn((Detail::Behaviour, text("", 15.0, FontWeight::NORMAL, SECONDARY)));
@@ -1126,9 +1172,12 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
                         // The key to the sectors drawn on the map
                         d.spawn(Node { height: Val::Px(8.0), ..default() });
                         for k in 0..3 {
-                            d.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(12.0), ..default() }).with_children(|r| {
-                                r.spawn((Node { width: Val::Px(28.0), height: Val::Px(5.0), border_radius: radius(2.5), ..default() }, BackgroundColor(SECTOR_COLOURS[k])));
-                                r.spawn((Detail::Sector(k), text("", 15.0, FontWeight::SEMIBOLD, LABEL)));
+                            d.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::FlexStart, column_gap: Val::Px(14.0), ..default() }).with_children(|r| {
+                                r.spawn((Node { width: Val::Px(5.0), height: Val::Px(38.0), border_radius: radius(2.5), margin: UiRect::top(Val::Px(2.0)), ..default() }, BackgroundColor(SECTOR_COLOURS[k])));
+                                r.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(3.0), ..default() }).with_children(|c| {
+                                    c.spawn((Detail::Sector(k), text("", 15.0, FontWeight::SEMIBOLD, LABEL)));
+                                    c.spawn((Detail::SectorTurns(k), text("", 13.0, FontWeight::NORMAL, SECONDARY)));
+                                });
                             });
                         }
                     }
@@ -1565,6 +1614,7 @@ fn refresh(
                 Some(m) => format!("Setor {}   {:.2} km", k + 1, m / 1000.0).replace('.', ","),
                 None => String::new(),
             },
+            Detail::SectorTurns(k) => track.sector_turns.get(*k).cloned().unwrap_or_default(),
             Detail::Model => {
                 if crate::car_model::cars_dir().join(car.id).join("car.json").exists() {
                     "Modelo 3D importado".into()
