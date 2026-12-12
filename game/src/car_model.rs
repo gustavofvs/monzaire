@@ -153,7 +153,7 @@ pub fn rig(
             commands.entity(e).insert(Visibility::Hidden);
         } else if let Some(i) = names.iter().position(|w| n == format!("SUSP_{w}")) {
             commands.entity(e).remove::<ChildOf>().insert(Upright(i));
-        } else if n == "STEER_BASE" {
+        } else if n == "STEER_BASE" || n == "STEER" {
             commands.entity(e).insert(SteeringWheel(*t));
         } else if let Some(x) = extras {
             if let Ok(v) = serde_json::from_str::<Value>(&x.value) {
