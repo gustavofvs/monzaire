@@ -16,6 +16,7 @@ mod car_visual;
 mod engine_audio;
 mod graphics;
 mod haptics;
+mod hud;
 mod lc_sim;
 mod lc_track;
 mod menu;
@@ -119,16 +120,7 @@ pub enum CameraMode {
 }
 
 #[derive(Component)]
-struct MainCamera;
-
-#[derive(Component)]
-struct Hud;
-
-#[derive(Component)]
-struct RpmBar;
-
-#[derive(Component)]
-struct ErsBar;
+pub struct MainCamera;
 
 #[derive(Component)]
 struct HudPanel;
@@ -184,9 +176,10 @@ fn main() {
         // The screenshot run skips the menu
         .insert_state(if shots { AppState::Driving } else { AppState::Menu })
         .add_plugins((menu::plugin, showroom::plugin))
+        .add_plugins(hud::HudPlugin)
         .add_systems(OnEnter(AppState::Driving), (menu::leave_menu, start_session, setup).chain())
         .add_systems(Update, (read_input, step_physics).chain().run_if(driving.clone()).run_if(running))
-        .add_systems(Update, (sync_car, suspension_arms, follow_camera, update_hud, modes::track_lap, modes::update_hud, modes::late_font, shot_run, apply_settings, session_command).chain().after(step_physics).run_if(driving.clone()))
+        .add_systems(Update, (sync_car, suspension_arms, follow_camera, modes::track_lap, modes::update_hud, modes::late_font, shot_run, apply_settings, session_command).chain().after(step_physics).run_if(driving.clone()))
         .add_systems(Update, (graphics::speed_post, graphics::speed_streaks).after(follow_camera).run_if(in_state(AppState::Driving)))
         .add_systems(PostUpdate, graphics::cull_far_props.run_if(in_state(AppState::Driving)))
         .add_systems(Update, (track_model::prepare, car_model::rig, car_model::animate, update_tyres, tyre_visual::fly_marbles, engine_audio::update).chain().after(sync_car).run_if(driving))
@@ -374,7 +367,7 @@ fn setup(
     if let Ok(dir) = std::env::var("MONZAIRE_SHOTS") {
         let dir = std::path::PathBuf::from(dir);
         let _ = std::fs::create_dir_all(&dir);
-        commands.insert_resource(ShotRun { dir, next: 3.0, count: 0 });
+        commands.insert_resource(ShotRun { dir, next: std::env::var("MONZAIRE_SHOTS_AT").ok().and_then(|v| v.parse().ok()).unwrap_or(3.0), count: 0 });
         drive.sim.set_autopilot(true);
         drive.autopilot = true;
     }
@@ -410,23 +403,6 @@ fn shot_run(mut commands: Commands, drive: Res<Drive>, circuit: Res<Circuit>, ru
 }
 
 fn spawn_hud(commands: &mut Commands) {
-    let panel = Color::srgba(0.02, 0.03, 0.08, 0.72);
-    commands
-        .spawn(Node { position_type: PositionType::Absolute, bottom: Val::Px(24.0), left: Val::Percent(50.0), margin: UiRect::left(Val::Px(-390.0)), width: Val::Px(780.0), flex_direction: FlexDirection::Column, padding: UiRect::all(Val::Px(12.0)), row_gap: Val::Px(6.0), ..default() })
-        .insert((BackgroundColor(panel), HudPanel))
-        .with_children(|p| {
-            p.spawn((Text::new(""), TextFont { font_size: FontSize::Px(18.0), ..default() }, TextColor(Color::WHITE), Hud));
-            // Rev bar
-            p.spawn((Node { width: Val::Percent(100.0), height: Val::Px(8.0), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.12))))
-                .with_children(|b| {
-                    b.spawn((Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::srgb(1.0, 0.78, 0.0)), RpmBar));
-                });
-            // Energy store
-            p.spawn((Node { width: Val::Percent(100.0), height: Val::Px(5.0), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.12))))
-                .with_children(|b| {
-                    b.spawn((Node { width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::srgb(0.2, 0.75, 1.0)), ErsBar));
-                });
-        });
     commands.spawn((
         HelpText,
         Text::new("W/S acelerar/frear | A/D virar | E/Q marchas | X modo reta | Espaco boost | T auto/manual | C camera | R volta a pista | Backspace grid | P piloto automatico | Esc pausa\nControle: analogico, R2/L2, R1/L1 marchas, X boost, Quadrado modo reta, Triangulo camera, Options pausa"),
@@ -790,39 +766,6 @@ fn fmt_time(t: Option<f64>) -> String {
     match t {
         Some(t) => format!("{}:{:06.3}", (t / 60.0) as u32, t % 60.0),
         None => "-:--.---".into(),
-    }
-}
-
-fn update_hud(drive: Res<Drive>, settings: Res<Settings>, mut text: Query<&mut Text, With<Hud>>, mut rpm: Query<&mut Node, (With<RpmBar>, Without<ErsBar>)>, mut ers: Query<&mut Node, (With<ErsBar>, Without<RpmBar>)>) {
-    let f = &drive.frame;
-    let gear = match f.gear {
-        -1 => "R".to_string(),
-        0 => "N".to_string(),
-        g => g.to_string(),
-    };
-    if let Ok(mut txt) = text.single_mut() {
-        txt.0 = format!(
-            "{gear}  {:>3} {}  {:>5.0} rpm  {}{}{}\nVolta {}  Melhor {}  Ultima {}\nPneus C  {:>3.0} {:>3.0} / {:>3.0} {:>3.0}   Desgaste {:>4.1}% {:>4.1}% / {:>4.1}% {:>4.1}%   G {:>4.1} lat {:>4.1} long",
-            (f.speed_ms * if settings.kmh { 3.6 } else { 2.236_94 }).round(),
-            if settings.kmh { "km/h" } else { "mph" },
-            f.rpm,
-            if f.auto_gearbox { "AUTO" } else { "MANUAL" },
-            if f.x_mode { "  MODO X" } else { "" },
-            if drive.autopilot { "  PILOTO AUTO" } else { "" },
-            fmt_time(drive.timing.then(|| drive.elapsed - drive.lap_start)),
-            fmt_time(drive.best_lap),
-            fmt_time(drive.last_lap),
-            f.tyre_temp_c[0], f.tyre_temp_c[1], f.tyre_temp_c[2], f.tyre_temp_c[3],
-            f.tyre_wear_pct[0], f.tyre_wear_pct[1], f.tyre_wear_pct[2], f.tyre_wear_pct[3],
-            f.lat_g, f.long_g,
-        );
-    }
-    if let Ok(mut n) = rpm.single_mut() {
-        let lim = f.limiter_rpm.max(1.0);
-        n.width = Val::Percent(((f.rpm - 0.35 * lim) / (0.65 * lim) * 100.0).clamp(0.0, 100.0));
-    }
-    if let Ok(mut n) = ers.single_mut() {
-        n.width = Val::Percent(f.ers_pct.clamp(0.0, 100.0));
     }
 }
 

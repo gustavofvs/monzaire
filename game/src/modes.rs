@@ -276,26 +276,30 @@ pub enum Field {
 }
 
 pub fn spawn_hud(commands: &mut Commands) {
-    let panel = Color::srgba(0.02, 0.03, 0.08, 0.72);
+    let ink = Color::WHITE;
     commands
-        .spawn((TimingHud, Node { position_type: PositionType::Absolute, top: Val::Px(70.0), right: Val::Px(28.0), width: Val::Px(360.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(4.0), padding: UiRect::all(Val::Px(14.0)), ..default() }, BackgroundColor(panel)))
+        .spawn((
+            TimingHud,
+            Node { position_type: PositionType::Absolute, top: Val::Px(24.0), right: Val::Px(24.0), width: Val::Px(250.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(4.0), padding: UiRect::new(Val::Px(14.0), Val::Px(14.0), Val::Px(10.0), Val::Px(12.0)), border: UiRect::all(Val::Px(1.0)), border_radius: BorderRadius::all(Val::Px(16.0)), ..default() },
+            crate::hud::glass(0.62),
+        ))
         .with_children(|p| {
             let t = |s: &str, size: f32, c: Color| (Text::new(s), crate::menu::font(size, FontWeight::SEMIBOLD), TextColor(c));
-            p.spawn((Field::Mode, t("", 13.0, Color::srgb(0.95, 0.25, 0.2))));
+            p.spawn((Field::Mode, t("", 11.0, Color::srgba(1.0, 1.0, 1.0, 0.55))));
             p.spawn(Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Baseline, ..default() }).with_children(|r| {
-                r.spawn((Field::Lap, t("", 38.0, Color::WHITE)));
-                r.spawn((Field::Gap, t("", 22.0, Color::WHITE)));
+                r.spawn((Field::Lap, t("", 28.0, ink)));
+                r.spawn((Field::Gap, t("", 16.0, ink)));
             });
             p.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(6.0), margin: UiRect::vertical(Val::Px(4.0)), ..default() }).with_children(|r| {
                 for k in 0..3 {
-                    r.spawn((Field::SectorBox(k), Node { flex_grow: 1.0, flex_direction: FlexDirection::Column, padding: UiRect::axes(Val::Px(8.0), Val::Px(5.0)), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.08)))).with_children(|b| {
-                        b.spawn(t(&format!("S{}", k + 1), 11.0, Color::srgba(1.0, 1.0, 1.0, 0.6)));
-                        b.spawn((Field::Sector(k), t("--.---", 17.0, Color::WHITE)));
+                    r.spawn((Field::SectorBox(k), Node { flex_grow: 1.0, flex_direction: FlexDirection::Column, padding: UiRect::axes(Val::Px(7.0), Val::Px(4.0)), border_radius: BorderRadius::all(Val::Px(8.0)), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.07)))).with_children(|b| {
+                        b.spawn(t(&format!("S{}", k + 1), 9.0, Color::srgba(1.0, 1.0, 1.0, 0.5)));
+                        b.spawn((Field::Sector(k), t("--.---", 13.0, ink)));
                     });
                 }
             });
-            p.spawn((Field::Best, t("", 15.0, Color::srgba(1.0, 1.0, 1.0, 0.85))));
-            p.spawn((Field::Target, t("", 14.0, Color::srgba(1.0, 1.0, 1.0, 0.7))));
+            p.spawn((Field::Best, t("", 11.0, Color::srgba(1.0, 1.0, 1.0, 0.85))));
+            p.spawn((Field::Target, t("", 10.0, Color::srgba(1.0, 1.0, 1.0, 0.6))));
         });
     commands.spawn((
         TimingHud,
@@ -322,11 +326,11 @@ pub fn update_hud(drive: Res<Drive>, timing: Res<Timing>, records: Res<Records>,
                     let shown = if done { timing.sectors.get(*k).copied() } else if !timing.running { None } else { None };
                     let rec = timing.best.as_ref().and_then(|b| b.sectors.get(*k).copied());
                     bg.0 = match (shown, rec) {
-                        (Some(t), Some(r)) if t < r => Color::srgba(0.55, 0.2, 0.95, 0.6),
-                        (Some(t), _) if timing.best_sectors.get(*k).copied().flatten().is_some_and(|b| t <= b) => Color::srgba(0.1, 0.75, 0.3, 0.55),
-                        (Some(_), _) => Color::srgba(0.95, 0.75, 0.1, 0.45),
-                        _ if timing.running && *k == timing.sector => Color::srgba(1.0, 1.0, 1.0, 0.16),
-                        _ => Color::srgba(1.0, 1.0, 1.0, 0.08),
+                        (Some(t), Some(r)) if t < r => Color::srgba(0.72, 0.64, 1.0, 0.85),
+                        (Some(t), _) if timing.best_sectors.get(*k).copied().flatten().is_some_and(|b| t <= b) => crate::hud::MINT.with_alpha(0.85),
+                        (Some(_), _) => Color::srgba(1.0, 0.8, 0.35, 0.8),
+                        _ if timing.running && *k == timing.sector => Color::srgba(1.0, 1.0, 1.0, 0.2),
+                        _ => Color::srgba(1.0, 1.0, 1.0, 0.07),
                     };
                 }
                 continue;
@@ -338,12 +342,12 @@ pub fn update_hud(drive: Res<Drive>, timing: Res<Timing>, records: Res<Records>,
             Field::Mode => text.0 = timing.lap_name(),
             Field::Lap => {
                 text.0 = crate::fmt_time(lap_now);
-                colour.0 = if timing.running && !timing.clean { Color::srgb(1.0, 0.35, 0.3) } else { Color::WHITE };
+                colour.0 = if timing.running && !timing.clean { Color::srgb(1.0, 0.4, 0.35) } else { Color::WHITE };
             }
             Field::Gap => match timing.gap.filter(|_| timing.running) {
                 Some(g) => {
                     text.0 = format!("{}{:.2}", if g >= 0.0 { "+" } else { "−" }, g.abs());
-                    colour.0 = if g < 0.0 { Color::srgb(0.25, 0.9, 0.4) } else { Color::srgb(1.0, 0.35, 0.3) };
+                    colour.0 = if g < 0.0 { Color::srgb(0.3, 0.92, 0.6) } else { Color::srgb(1.0, 0.4, 0.35) };
                 }
                 None => text.0 = String::new(),
             },

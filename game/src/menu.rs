@@ -62,6 +62,20 @@ pub struct Settings {
     pub hud: bool,
     pub help: bool,
     pub kmh: bool,
+    // HUD: what it shows and how it looks
+    /// 0 off, 1 tilted 3D, 2 flat from above
+    pub hud_map: i32,
+    pub hud_radar: bool,
+    pub hud_tyres: bool,
+    pub hud_gmeter: bool,
+    pub hud_pedals: bool,
+    /// Panels glide in, the gear pops, the radar sweeps; off for a still HUD
+    pub hud_motion: bool,
+    pub hud_scale: f32,
+    /// Index into `hud::ACCENTS`
+    pub hud_accent: i32,
+    /// The panels' glass, 0.2 (clear) .. 1 (solid)
+    pub hud_opacity: f32,
 }
 
 impl Default for Settings {
@@ -97,6 +111,15 @@ impl Default for Settings {
             hud: true,
             help: true,
             kmh: true,
+            hud_map: 1,
+            hud_radar: true,
+            hud_tyres: true,
+            hud_gmeter: true,
+            hud_pedals: true,
+            hud_motion: true,
+            hud_scale: 1.0,
+            hud_accent: 0,
+            hud_opacity: 0.6,
         }
     }
 }
@@ -141,6 +164,8 @@ impl Settings {
             "volume": self.volume, "quality": self.quality, "shadowQ": self.shadow_q, "aa": self.aa, "bloom": self.bloom,
             "motionBlur": self.motion_blur, "reflections": self.reflections, "fog": self.fog, "speedFx": self.speed_fx,
             "camera": self.camera, "fovOffset": self.fov_offset, "hud": self.hud, "help": self.help, "kmh": self.kmh,
+            "hudMap": self.hud_map, "hudRadar": self.hud_radar, "hudTyres": self.hud_tyres, "hudGmeter": self.hud_gmeter,
+            "hudPedals": self.hud_pedals, "hudMotion": self.hud_motion, "hudScale": self.hud_scale, "hudAccent": self.hud_accent, "hudOpacity": self.hud_opacity,
         })
     }
 
@@ -198,6 +223,15 @@ impl Settings {
         b("hud", &mut self.hud);
         b("help", &mut self.help);
         b("kmh", &mut self.kmh);
+        i("hudMap", &mut self.hud_map);
+        b("hudRadar", &mut self.hud_radar);
+        b("hudTyres", &mut self.hud_tyres);
+        b("hudGmeter", &mut self.hud_gmeter);
+        b("hudPedals", &mut self.hud_pedals);
+        b("hudMotion", &mut self.hud_motion);
+        f("hudScale", &mut self.hud_scale);
+        i("hudAccent", &mut self.hud_accent);
+        f("hudOpacity", &mut self.hud_opacity);
     }
 
     /// A graphics preset sets everything under it
@@ -445,9 +479,10 @@ pub enum Tab {
     Graphics,
     AudioVideo,
     CameraHud,
+    Hud,
 }
 
-const TABS: [Tab; 5] = [Tab::Driving, Tab::Pad, Tab::Graphics, Tab::AudioVideo, Tab::CameraHud];
+const TABS: [Tab; 6] = [Tab::Driving, Tab::Pad, Tab::Graphics, Tab::AudioVideo, Tab::CameraHud, Tab::Hud];
 
 impl Tab {
     fn label(self) -> &'static str {
@@ -456,7 +491,8 @@ impl Tab {
             Tab::Pad => "DualSense",
             Tab::Graphics => "Gráficos",
             Tab::AudioVideo => "Áudio",
-            Tab::CameraHud => "Câmera e HUD",
+            Tab::CameraHud => "Câmera",
+            Tab::Hud => "HUD",
         }
     }
     fn footer(self) -> &'static str {
@@ -466,6 +502,7 @@ impl Tab {
             Tab::Graphics => "Baixa roda bem em computadores fracos; Ultra quer uma placa de vídeo forte. Mudar uma opção abaixo deixa a qualidade como Personalizada.",
             Tab::AudioVideo => "O som do motor vem gravado de cada carro.",
             Tab::CameraHud => "Troque a câmera durante a corrida com C ou Triângulo. A câmera de capacete segue a cabeça do piloto: ela olha para a curva e sente as forças G.",
+            Tab::Hud => "Monte o seu painel: escolha o que aparece, a cor de destaque, o tamanho e a transparência. O radar só aparece quando há outro carro perto de você.",
         }
     }
 }
@@ -500,6 +537,15 @@ enum Key {
     Hud,
     Help,
     Units,
+    HudMap,
+    HudRadar,
+    HudTyres,
+    HudGmeter,
+    HudPedals,
+    HudMotion,
+    HudAccent,
+    HudScale,
+    HudOpacity,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -719,7 +765,8 @@ fn items_for(screen: Screen) -> Vec<Item> {
             Tab::Pad => &[Key::AdaptiveTriggers, Key::TriggerStrength, Key::RumbleStrength, Key::HapticStrength, Key::EngineHaptics, Key::RevLeds, Key::Lightbar],
             Tab::Graphics => &[Key::Quality, Key::Shadows, Key::Aa, Key::Bloom, Key::MotionBlur, Key::Reflections, Key::Fog, Key::SpeedFx],
             Tab::AudioVideo => &[Key::Volume],
-            Tab::CameraHud => &[Key::Camera, Key::Fov, Key::Hud, Key::Help, Key::Units],
+            Tab::CameraHud => &[Key::Camera, Key::Fov],
+            Tab::Hud => &[Key::Hud, Key::HudMap, Key::HudRadar, Key::HudTyres, Key::HudGmeter, Key::HudPedals, Key::HudMotion, Key::HudAccent, Key::HudScale, Key::HudOpacity, Key::Units, Key::Help],
         };
         v.extend(keys.iter().map(|k| Item::Setting(*k)));
         v
@@ -840,6 +887,15 @@ fn row(item: &Item, s: &Settings) -> (String, Control) {
                 Key::Hud => ("Painel na tela", Toggle(s.hud)),
                 Key::Help => ("Ajuda dos controles", Toggle(s.help)),
                 Key::Units => ("Velocidade em", Choice(if s.kmh { "km/h".into() } else { "mph".into() })),
+                Key::HudMap => ("Mapa", Choice(["Desligado", "3D inclinado", "Plano"][s.hud_map.clamp(0, 2) as usize].into())),
+                Key::HudRadar => ("Radar de proximidade", Toggle(s.hud_radar)),
+                Key::HudTyres => ("Pneus", Toggle(s.hud_tyres)),
+                Key::HudGmeter => ("Medidor de força G", Toggle(s.hud_gmeter)),
+                Key::HudPedals => ("Acelerador e freio", Toggle(s.hud_pedals)),
+                Key::HudMotion => ("Animações", Toggle(s.hud_motion)),
+                Key::HudAccent => ("Cor de destaque", Choice(crate::hud::ACCENTS[s.hud_accent.rem_euclid(crate::hud::ACCENTS.len() as i32) as usize].0.into())),
+                Key::HudScale => ("Tamanho", Slider((s.hud_scale - 0.7) / 0.6, pct(s.hud_scale))),
+                Key::HudOpacity => ("Opacidade dos painéis", Slider((s.hud_opacity - 0.2) / 0.8, pct(s.hud_opacity))),
             };
             (name.into(), c)
         }
@@ -916,6 +972,15 @@ fn change(k: Key, s: &mut Settings, dir: i32) {
         Key::Hud => s.hud = !s.hud,
         Key::Help => s.help = !s.help,
         Key::Units => s.kmh = !s.kmh,
+        Key::HudMap => s.hud_map = (s.hud_map + dir).rem_euclid(3),
+        Key::HudRadar => s.hud_radar = !s.hud_radar,
+        Key::HudTyres => s.hud_tyres = !s.hud_tyres,
+        Key::HudGmeter => s.hud_gmeter = !s.hud_gmeter,
+        Key::HudPedals => s.hud_pedals = !s.hud_pedals,
+        Key::HudMotion => s.hud_motion = !s.hud_motion,
+        Key::HudAccent => s.hud_accent = (s.hud_accent + dir).rem_euclid(crate::hud::ACCENTS.len() as i32),
+        Key::HudScale => stepf(&mut s.hud_scale, 0.05, 0.7, 1.3),
+        Key::HudOpacity => stepf(&mut s.hud_opacity, 0.05, 0.2, 1.0),
     }
 }
 
