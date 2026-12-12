@@ -1,0 +1,11 @@
+{
+  "name": "monzaire-sim-js",
+  "private": true,
+  "description": "LibreCorsa's car physics (MIT, 70b4bf7fb) for Monzaire",
+  "license": "MIT",
+  "scripts": {
+    "build": "esbuild entry.ts --bundle --format=cjs --platform=node --main-fields=module,main --alias:@=./src --loader:.json=json --outfile=lc_sim.cjs --log-level=warning"
+  },
+  "dependencies": { "three": "0.187.0" },
+  "devDependencies": { "esbuild": "^0.28.2", "@types/three": "^0.187.0" }
+}

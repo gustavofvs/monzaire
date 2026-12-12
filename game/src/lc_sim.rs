@@ -1,0 +1,265 @@
+//! LibreCorsa's car physics, run as it is: `sim-js/` holds its TypeScript (MIT, commit 70b4bf7fb) bundled into
+//! `lc_sim.cjs`, and `server.cjs` serves it to the game over a line protocol on a Node child process.
+//!
+//! One call a frame: the controls go in, the car's pose, wheels and telemetry come out. Edit the physics in
+//! `sim-js/src`, run `npm run build` there, and the game drives the new car.
+
+use serde_json::Value;
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+/// The controls of one frame, as LibreCorsa's drive session hands them to the car
+#[derive(Clone, Copy, Default)]
+pub struct Controls {
+    pub throttle: f32,
+    pub brake: f32,
+    /// The controller's raw left stick (−1..1, + right); `None` with no controller
+    pub stick: Option<f32>,
+    /// The steering keys' direction: −1 left, 0, +1 right
+    pub keys: f32,
+    pub shift_up: bool,
+    pub shift_down: bool,
+    /// Straight-line mode (X) toggled this frame
+    pub aero: bool,
+    /// Overtake / boost held
+    pub boost: bool,
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Wheel {
+    /// Bottom of the tyre in the car frame (+X left, +Y up, +Z forward)
+    pub contact: [f32; 3],
+    pub loaded_radius: f32,
+    pub deflection: f32,
+    /// Lateral force in the wheel frame (N, + left)
+    pub fy: f32,
+    pub carcass_x: f32,
+    pub carcass_y: f32,
+    /// Spin (rad/s)
+    pub spin_vel: f32,
+    pub fz: f32,
+    pub slide_speed: f32,
+    pub combined_slip: f32,
+}
+
+/// The car after a frame. Arrays by corner are FL, FR, RL, RR (the game's order)
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Frame {
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+    pub speed_ms: f32,
+    pub rpm: f32,
+    pub gear: i32,
+    /// Road-wheel angle over the lock, −1..1 (+ right)
+    pub steering: f32,
+    pub lat_g: f32,
+    pub long_g: f32,
+    pub ers_pct: f32,
+    /// Position on the lap 0..1 (negative: off the circuit's map)
+    pub progress: f32,
+    pub auto_gearbox: bool,
+    pub tyre_temp_c: [f32; 4],
+    pub tyre_wear_pct: [f32; 4],
+    pub throttle: f32,
+    pub brake: f32,
+    pub x_mode: bool,
+    pub limiter_rpm: f32,
+    pub wheels: [Wheel; 4],
+}
+
+/// One sample of the circuit: centre, unit vectors (right across the road, up) and the widths LibreCorsa gives it
+#[derive(Clone, Debug)]
+pub struct Sample {
+    pub s: f32,
+    pub p: [f32; 3],
+    pub t: [f32; 3],
+    pub b: [f32; 3],
+    pub w: f32,
+    pub kerb_left: bool,
+    pub kerb_right: bool,
+    pub runoff: [f32; 2],
+    pub gravel: [f32; 2],
+    pub wall: [f32; 2],
+    /// Heights across the road at −12, −8, −5, −2.5, 0, 2.5, 5, 8, 12 m (+ right)
+    pub y: Option<[f32; 9]>,
+}
+
+pub struct TrackInfo {
+    pub length: f32,
+    pub samples: Vec<Sample>,
+    pub lock_deg: f32,
+}
+
+pub struct LcProcess {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    line: String,
+    car_fields: usize,
+    wheel_fields: usize,
+}
+
+/// `sim-js/`: `MONZAIRE_SIM_JS`, else beside the game's sources, else beside the executable
+fn sim_dir() -> PathBuf {
+    if let Ok(d) = std::env::var("MONZAIRE_SIM_JS") {
+        return d.into();
+    }
+    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sim-js");
+    if src.join("server.cjs").exists() {
+        return src;
+    }
+    std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("sim-js"))).unwrap_or(src)
+}
+
+/// Node: `MONZAIRE_NODE`, else on the PATH, else the usual install folders
+fn node() -> PathBuf {
+    if let Ok(n) = std::env::var("MONZAIRE_NODE") {
+        return n.into();
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::env::var("PATH").unwrap_or_default().split(':').map(PathBuf::from).collect();
+    dirs.extend([format!("{home}/.local/node/bin"), "/opt/homebrew/bin".into(), "/usr/local/bin".into()].map(PathBuf::from));
+    dirs.into_iter().map(|d| d.join("node")).find(|p| p.exists()).unwrap_or_else(|| "node".into())
+}
+
+fn f(v: &Value) -> f32 {
+    v.as_f64().unwrap_or(0.0) as f32
+}
+
+fn f3(v: &Value) -> [f32; 3] {
+    [f(&v[0]), f(&v[1]), f(&v[2])]
+}
+
+impl LcProcess {
+    pub fn start() -> Result<Self, String> {
+        let dir = sim_dir();
+        if !dir.join("lc_sim.cjs").exists() {
+            return Err(format!("{} has no lc_sim.cjs: run `npm install && npm run build` there", dir.display()));
+        }
+        let mut child = Command::new(node())
+            .arg("server.cjs")
+            .current_dir(&dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| format!("could not start Node for the physics: {e}"))?;
+        let stdin = child.stdin.take().unwrap();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        Ok(Self { child, stdin, stdout, line: String::new(), car_fields: 28, wheel_fields: 12 })
+    }
+
+    fn call(&mut self, cmd: &str) -> &str {
+        let _ = writeln!(self.stdin, "{cmd}");
+        let _ = self.stdin.flush();
+        self.line.clear();
+        if self.stdout.read_line(&mut self.line).unwrap_or(0) == 0 {
+            panic!("the physics process stopped (see the messages above)");
+        }
+        if self.line.starts_with("err") {
+            eprintln!("physics: {}", self.line.trim());
+        }
+        self.line.trim_end()
+    }
+
+    pub fn track(&mut self) -> TrackInfo {
+        let v: Value = serde_json::from_str(self.call("I")).expect("the circuit from the physics");
+        self.car_fields = v["carFields"].as_u64().unwrap_or(28) as usize;
+        self.wheel_fields = v["wheelFields"].as_u64().unwrap_or(12) as usize;
+        let samples = v["samples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| Sample {
+                s: f(&s["s"]),
+                p: f3(&s["p"]),
+                t: f3(&s["t"]),
+                b: f3(&s["b"]),
+                w: f(&s["w"]),
+                kerb_left: s["kL"].as_i64() == Some(1),
+                kerb_right: s["kR"].as_i64() == Some(1),
+                runoff: [f(&s["rL"]), f(&s["rR"])],
+                gravel: [f(&s["gL"]), f(&s["gR"])],
+                wall: [f(&s["wL"]), f(&s["wR"])],
+                y: s["y"].as_array().filter(|a| a.len() == 9).map(|a| std::array::from_fn(|k| f(&a[k]))),
+            })
+            .collect();
+        TrackInfo { length: f(&v["length"]), samples, lock_deg: f(&v["lockDeg"]) }
+    }
+
+    pub fn step(&mut self, dt: f32, c: &Controls) -> Frame {
+        let b = |x: bool| if x { 1 } else { 0 };
+        let stick = c.stick.map_or("NaN".to_string(), |s| s.to_string());
+        let cmd = format!(
+            "S {dt} {} {} {stick} {} {} {} {} {}",
+            c.throttle, c.brake, c.keys, b(c.shift_up), b(c.shift_down), b(c.aero), b(c.boost)
+        );
+        let (cf, wf) = (self.car_fields, self.wheel_fields);
+        let n: Vec<f32> = self.call(&cmd).split(',').map(|x| x.parse().unwrap_or(0.0)).collect();
+        if n.len() < cf + 4 * wf {
+            return Frame::default();
+        }
+        let a4 = |k: usize| [n[k], n[k + 1], n[k + 2], n[k + 3]];
+        // The sim orders the wheels FR, FL, RR, RL: the game's corner i is the sim's i ^ 1
+        let wheels = std::array::from_fn(|i| {
+            let o = cf + (i ^ 1) * wf;
+            Wheel {
+                contact: [n[o], n[o + 1], n[o + 2]],
+                loaded_radius: n[o + 3],
+                deflection: n[o + 4],
+                fy: n[o + 5],
+                carcass_x: n[o + 6],
+                carcass_y: n[o + 7],
+                spin_vel: n[o + 8],
+                fz: n[o + 9],
+                slide_speed: n[o + 10],
+                combined_slip: n[o + 11],
+            }
+        });
+        Frame {
+            position: [n[0], n[1], n[2]],
+            rotation: a4(3),
+            speed_ms: n[7],
+            rpm: n[8],
+            gear: n[9] as i32,
+            steering: n[10],
+            lat_g: n[11],
+            long_g: n[12],
+            ers_pct: n[13],
+            progress: n[14],
+            auto_gearbox: n[15] > 0.5,
+            tyre_temp_c: a4(16),
+            tyre_wear_pct: a4(20),
+            throttle: n[24],
+            brake: n[25],
+            x_mode: n[26] > 0.5,
+            limiter_rpm: n[27],
+            wheels,
+        }
+    }
+
+    /// Back on the start grid
+    pub fn reset(&mut self) {
+        self.call("R");
+    }
+
+    /// Back on the track where the car is, standing
+    pub fn recover(&mut self) {
+        self.call("V");
+    }
+
+    pub fn set_autopilot(&mut self, on: bool) {
+        self.call(if on { "A 1" } else { "A 0" });
+    }
+
+    pub fn set_auto_gearbox(&mut self, on: bool) {
+        self.call(if on { "G 1" } else { "G 0" });
+    }
+}
+
+impl Drop for LcProcess {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+    }
+}

@@ -1,0 +1,28 @@
+// The game's physics process: LibreCorsa's car (lc_sim.cjs) behind a line protocol on stdin/stdout.
+//   I                              -> the circuit, one JSON line
+//   S dt th br stick kb up dn x b  -> one row of numbers (comma separated)
+//   R | V | A 0/1 | G 0/1          -> reset to grid | recover | autopilot | auto gearbox; answered "ok"
+const sim = require('./lc_sim.cjs');
+const rl = require('readline').createInterface({ input: process.stdin });
+const out = (s) => process.stdout.write(s + '\n');
+rl.on('line', (line) => {
+  const a = line.split(' ');
+  try {
+    switch (a[0]) {
+      case 'S': {
+        const n = a.slice(1).map(Number);
+        const row = sim.step(n[0], n[1], n[2], n[3], n[4], n[5] > 0, n[6] > 0, n[7] > 0, n[8] > 0);
+        out(row.map((x) => (Number.isFinite(x) ? +x.toPrecision(9) : 0)).join(','));
+        break;
+      }
+      case 'I': out(JSON.stringify({ ...sim.trackInfo(), lockDeg: sim.steerLockDeg(), carFields: sim.CAR_FIELDS, wheelFields: sim.WHEEL_FIELDS })); break;
+      case 'R': sim.reset(); out('ok'); break;
+      case 'V': sim.recover(); out('ok'); break;
+      case 'A': sim.setAutopilot(a[1] === '1'); out('ok'); break;
+      case 'G': sim.setAutoGearbox(a[1] === '1'); out('ok'); break;
+      default: out('err unknown ' + a[0]);
+    }
+  } catch (e) {
+    out('err ' + String(e && e.stack || e).replace(/\n/g, ' | '));
+  }
+});

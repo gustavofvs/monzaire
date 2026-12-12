@@ -9,14 +9,14 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 /// Small deterministic hash noise in 0..1
-fn hash(x: u32, y: u32, seed: u32) -> f32 {
+pub(crate) fn hash(x: u32, y: u32, seed: u32) -> f32 {
     let mut h = x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263) ^ seed.wrapping_mul(2_147_483_647);
     h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
     ((h ^ (h >> 16)) & 0xffff) as f32 / 65535.0
 }
 
 /// Value noise, smoothed, tiling over `size`
-fn value_noise(x: f32, y: f32, period: u32, seed: u32) -> f32 {
+pub(crate) fn value_noise(x: f32, y: f32, period: u32, seed: u32) -> f32 {
     let (xi, yi) = (x.floor() as i64, y.floor() as i64);
     let (fx, fy) = (x - x.floor(), y - y.floor());
     let s = |t: f32| t * t * (3.0 - 2.0 * t);
@@ -31,7 +31,7 @@ fn value_noise(x: f32, y: f32, period: u32, seed: u32) -> f32 {
 }
 
 /// A tiling texture from a per-pixel colour function, with a repeating, filtered sampler
-fn make_texture(size: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> Image {
+pub(crate) fn make_texture(size: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> Image {
     let mut data = Vec::with_capacity((size * size * 4) as usize);
     for y in 0..size {
         for x in 0..size {
@@ -57,7 +57,7 @@ fn make_texture(size: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> Image {
     img
 }
 
-fn asphalt_texture() -> Image {
+pub(crate) fn asphalt_texture() -> Image {
     make_texture(256, |x, y| {
         let (fx, fy) = (x as f32, y as f32);
         let grain = hash(x, y, 7) * 0.5 + value_noise(fx / 4.0, fy / 4.0, 64, 3) * 0.5;
@@ -68,7 +68,7 @@ fn asphalt_texture() -> Image {
     })
 }
 
-fn grass_texture() -> Image {
+pub(crate) fn grass_texture() -> Image {
     make_texture(256, |x, y| {
         let (fx, fy) = (x as f32, y as f32);
         let blade = hash(x, y, 21);
@@ -80,16 +80,16 @@ fn grass_texture() -> Image {
 }
 
 #[derive(Default)]
-struct MeshBuilder {
-    positions: Vec<[f32; 3]>,
-    normals: Vec<[f32; 3]>,
-    uvs: Vec<[f32; 2]>,
-    colors: Vec<[f32; 4]>,
-    indices: Vec<u32>,
+pub(crate) struct MeshBuilder {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub colors: Vec<[f32; 4]>,
+    pub indices: Vec<u32>,
 }
 
 impl MeshBuilder {
-    fn vertex(&mut self, p: Vec3, n: Vec3, uv: Vec2, c: [f32; 4]) -> u32 {
+    pub fn vertex(&mut self, p: Vec3, n: Vec3, uv: Vec2, c: [f32; 4]) -> u32 {
         self.positions.push(p.into());
         self.normals.push(n.into());
         self.uvs.push(uv.into());
@@ -97,7 +97,7 @@ impl MeshBuilder {
         (self.positions.len() - 1) as u32
     }
 
-    fn build(self) -> Mesh {
+    pub fn build(self) -> Mesh {
         Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD)
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)

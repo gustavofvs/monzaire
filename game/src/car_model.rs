@@ -173,25 +173,23 @@ pub fn rig(
 
 /// Uprights, steering wheel and wing flaps follow the car
 pub fn animate(
-    sim: Res<crate::Sim>,
+    car: Res<crate::CarState>,
     time: Res<Time>,
     mut open: Local<f32>,
     mut uprights: Query<(&Upright, &mut Transform), (Without<SteeringWheel>, Without<AeroFlap>)>,
     mut wheel: Query<(&SteeringWheel, &mut Transform), (Without<Upright>, Without<AeroFlap>)>,
     mut flaps: Query<(&AeroFlap, &mut Transform), (Without<Upright>, Without<SteeringWheel>)>,
 ) {
-    let car = &sim.car;
     for (u, mut t) in &mut uprights {
         let w = &car.wheels[u.0];
-        let (c, _) = car.wheel_pose(u.0);
-        t.translation = crate::v3(c);
-        t.rotation = crate::q4(car.orientation * glam::DQuat::from_rotation_y(w.steer_rad));
+        t.translation = w.hub;
+        t.rotation = w.carrier;
     }
     for (s, mut t) in &mut wheel {
         // About 150° of wheel for full lock
-        *t = s.0 * Transform::from_rotation(Quat::from_rotation_z(sim.inputs.steer as f32 * 2.6));
+        *t = s.0 * Transform::from_rotation(Quat::from_rotation_z(car.steering * 2.6));
     }
-    let want = if car.telemetry.straight_mode { 1.0 } else { 0.0 };
+    let want = if car.straight_mode { 1.0 } else { 0.0 };
     *open += (want - *open) * (1.0 - (-time.delta_secs() * 6.0).exp());
     for (f, mut t) in &mut flaps {
         t.translation = f.closed.translation.lerp(f.open.translation, *open);

@@ -115,14 +115,12 @@ impl EngineSound {
 }
 
 /// Crossfade, pitch and fire the car's sounds from the physics
-pub fn update(mut commands: Commands, time: Res<Time>, sound: Option<ResMut<EngineSound>>, sim: Res<crate::Sim>, cam: Res<crate::CameraMode>, mut sinks: Query<&mut AudioSink>) {
+pub fn update(mut commands: Commands, time: Res<Time>, sound: Option<ResMut<EngineSound>>, car: Res<crate::CarState>, cam: Res<crate::CameraMode>, mut sinks: Query<&mut AudioSink>) {
     let Some(mut s) = sound else { return };
-    let car = &sim.car;
-    let t = &car.telemetry;
-    let rpm = t.rpm as f32;
+    let rpm = car.rpm;
     let dt = time.delta_secs();
     let inside = matches!(*cam, crate::CameraMode::Cockpit);
-    s.throttle_smooth += (t.throttle as f32 - s.throttle_smooth) * (1.0 - (-dt * 20.0).exp());
+    s.throttle_smooth += (car.throttle - s.throttle_smooth) * (1.0 - (-dt * 20.0).exp());
     let on_w = lerp_curve(&s.curve[inside as usize], s.throttle_smooth);
     let master = s.master;
 
@@ -167,14 +165,14 @@ pub fn update(mut commands: Commands, time: Res<Time>, sound: Option<ResMut<Engi
             set(&mut sink, vol, 0.6 + 0.6 * spool);
         }
     }
-    let speed = t.speed_ms as f32;
+    let speed = car.speed_ms;
     for l in &s.trans {
         let vol = master * l.gain * 0.2 * (speed / 60.0).min(1.0) * if l.on { on_w } else { 1.0 - on_w };
         if let Ok(mut sink) = sinks.get_mut(l.entity) {
             set(&mut sink, vol, 0.5 + speed / 70.0);
         }
     }
-    let slide = car.wheels.iter().filter(|w| w.grounded).map(|w| w.combined_slip as f32).fold(0.0, f32::max);
+    let slide = car.wheels.iter().filter(|w| w.grounded).map(|w| w.combined_slip).fold(0.0, f32::max);
     let scrub = ((slide - 0.85) * 2.5).clamp(0.0, 1.0) * (speed / 8.0).min(1.0);
     for l in &s.skid {
         let vol = master * l.gain * 0.5 * scrub * if l.interior == inside { 1.0 } else { 0.0 };
@@ -185,23 +183,23 @@ pub fn update(mut commands: Commands, time: Res<Time>, sound: Option<ResMut<Engi
 
     // One-shots: gear changes, the limiter, pops on a lift at high revs
     let suffix = if inside { "_int" } else { "_ext" };
-    if t.gear != s.last_gear {
-        let up = t.gear > s.last_gear;
+    if car.gear != s.last_gear {
+        let up = car.gear > s.last_gear;
         s.play(&mut commands, if up { "gear_up" } else { "gear_down" }, 0.6);
         if up {
             s.play(&mut commands, "shift_cut", 0.5);
         } else if rpm > s.pop_min_rpm {
             s.play(&mut commands, &format!("backfire{suffix}"), 0.5);
         }
-        s.last_gear = t.gear;
+        s.last_gear = car.gear;
     }
     s.limiter_wait -= dt;
-    if rpm > car.cfg.engine.limiter_rpm as f32 - 120.0 && s.throttle_smooth > 0.5 && s.limiter_wait <= 0.0 {
+    if rpm > car.limiter_rpm - 120.0 && s.throttle_smooth > 0.5 && s.limiter_wait <= 0.0 {
         s.play(&mut commands, "limiter", 0.5);
         s.limiter_wait = 0.85;
     }
-    if s.last_throttle > 0.7 && (t.throttle as f32) < 0.1 && rpm > s.pop_min_rpm {
+    if s.last_throttle > 0.7 && car.throttle < 0.1 && rpm > s.pop_min_rpm {
         s.play(&mut commands, &format!("backfire{suffix}"), 0.45);
     }
-    s.last_throttle = t.throttle as f32;
+    s.last_throttle = car.throttle;
 }
