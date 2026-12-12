@@ -14,6 +14,7 @@
 mod car_model;
 mod car_visual;
 mod engine_audio;
+mod graphics;
 mod haptics;
 mod lc_sim;
 mod lc_track;
@@ -26,10 +27,7 @@ mod track;
 mod track_model;
 mod tyre_visual;
 
-use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::light::CascadeShadowConfigBuilder;
-use bevy::pbr::{DistanceFog, FogFalloff};
-use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
 use bevy::window::{PresentMode, WindowResolution};
@@ -177,7 +175,8 @@ fn main() {
             primary_window: Some(Window {
                 title: "Monzaire".into(),
                 resolution: WindowResolution::new(1600, 900),
-                present_mode: PresentMode::AutoVsync,
+                // No waiting on the display: a frame that misses 16 ms is shown at 18 ms, not held to 33 ms (the stutter)
+                present_mode: PresentMode::AutoNoVsync,
                 ..default()
             }),
             ..default()
@@ -188,6 +187,8 @@ fn main() {
         .add_systems(OnEnter(AppState::Driving), (menu::leave_menu, start_session, setup).chain())
         .add_systems(Update, (read_input, step_physics).chain().run_if(driving.clone()).run_if(running))
         .add_systems(Update, (sync_car, suspension_arms, follow_camera, update_hud, modes::track_lap, modes::update_hud, modes::late_font, shot_run, apply_settings, session_command).chain().after(step_physics).run_if(driving.clone()))
+        .add_systems(Update, (graphics::speed_post, graphics::speed_streaks).after(follow_camera).run_if(in_state(AppState::Driving)))
+        .add_systems(PostUpdate, graphics::cull_far_props.run_if(in_state(AppState::Driving)))
         .add_systems(Update, (track_model::prepare, car_model::rig, car_model::animate, update_tyres, tyre_visual::fly_marbles, engine_audio::update).chain().after(sync_car).run_if(driving))
         .run();
 }
@@ -243,7 +244,9 @@ fn apply_settings(
     sound: Option<ResMut<engine_audio::EngineSound>>,
     mut was_paused: Local<bool>,
     cam: Query<Entity, With<MainCamera>>,
-    mut sun: Query<&mut DirectionalLight, With<Sun>>,
+    mut sun: Query<(Entity, &mut DirectionalLight), With<Sun>>,
+    sky: Option<Res<graphics::SkyMap>>,
+    mut window: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
     mut hud: Query<&mut Visibility, (With<HudPanel>, Without<HelpText>)>,
     mut help: Query<&mut Visibility, (With<HelpText>, Without<HudPanel>)>,
 ) {
@@ -266,26 +269,20 @@ fn apply_settings(
     }
     drive.sim.configure(&settings.physics_json());
     drive.sim.set_auto_gearbox(settings.auto_gearbox);
-    if let Ok(e) = cam.single() {
-        let mut e = commands.entity(e);
-        if settings.bloom {
-            e.insert(Bloom { intensity: 0.06, ..Bloom::NATURAL });
-        } else {
-            e.remove::<Bloom>();
-        }
-        if settings.fog {
-            e.insert(DistanceFog {
-                color: Color::srgba(0.62, 0.74, 0.9, 1.0),
-                directional_light_color: Color::srgba(1.0, 0.92, 0.75, 0.5),
-                directional_light_exponent: 24.0,
-                falloff: FogFalloff::from_visibility_colors(2200.0, Color::srgb(0.4, 0.5, 0.65), Color::srgb(0.8, 0.85, 0.95)),
-            });
-        } else {
-            e.remove::<DistanceFog>();
+    // Retina screens: only Ultra draws every physical pixel (four times the work); the rest draw at the window's
+    // own size, which is what keeps the frame rate up on a laptop
+    if let Ok(mut w) = window.single_mut() {
+        let want = if settings.quality == 3 { None } else { Some(1.0) };
+        if w.resolution.scale_factor_override() != want {
+            w.resolution.set_scale_factor_override(want);
         }
     }
-    for mut l in &mut sun {
-        l.shadow_maps_enabled = settings.shadows;
+    let sun_e = sun.iter().next().map(|(e, _)| e);
+    if let Ok(e) = cam.single() {
+        graphics::apply(&mut commands, e, sun_e, &settings, sky.as_deref());
+    }
+    for (_, mut l) in &mut sun {
+        l.shadow_maps_enabled = settings.shadow_q > 0;
     }
     let vis = |on: bool| if on { Visibility::Inherited } else { Visibility::Hidden };
     for mut v in &mut hud {
@@ -358,24 +355,17 @@ fn setup(
     // Sun with three shadow cascades over the near 300 m: sharp at the car, cheap on a weak GPU
     commands.spawn((
         Sun,
-        DirectionalLight { illuminance: 11_000.0, shadow_maps_enabled: true, color: Color::srgb(1.0, 0.96, 0.9), ..default() },
-        Transform::from_rotation(Quat::from_euler(EulerRot::YXZ, 0.9, -0.85, 0.0)),
+        DirectionalLight { illuminance: 14_000.0, shadow_maps_enabled: true, color: Color::srgb(1.0, 0.94, 0.84), ..default() },
+        Transform::from_rotation(graphics::sun_rotation()),
         CascadeShadowConfigBuilder { num_cascades: 3, first_cascade_far_bound: 18.0, maximum_distance: 300.0, ..default() }.build(),
     ));
+    commands.insert_resource(graphics::SkyMap(graphics::sky(&mut images)));
 
     let start = Vec3::from(rest.position);
     commands.spawn((
         Camera3d::default(),
         MainCamera,
         Projection::Perspective(PerspectiveProjection { fov: 62f32.to_radians(), far: 4000.0, ..default() }),
-        Tonemapping::AgX,
-        Bloom { intensity: 0.06, ..Bloom::NATURAL },
-        DistanceFog {
-            color: Color::srgba(0.62, 0.74, 0.9, 1.0),
-            directional_light_color: Color::srgba(1.0, 0.92, 0.75, 0.5),
-            directional_light_exponent: 24.0,
-            falloff: FogFalloff::from_visibility_colors(2200.0, Color::srgb(0.4, 0.5, 0.65), Color::srgb(0.8, 0.85, 0.95)),
-        },
         Transform::from_translation(start + Vec3::new(0.0, 3.0, -8.0)).looking_at(start, Vec3::Y),
     ));
 
@@ -508,10 +498,33 @@ fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut drive:
     }
 }
 
-fn step_physics(time: Res<Time>, mut drive: ResMut<Drive>, mut pad: NonSendMut<haptics::Pad>) {
+/// `MONZAIRE_FPS=1`: every two seconds, the frame time (mean and worst) and how much of it the physics took
+#[derive(Default)]
+struct FrameStats {
+    t: f32,
+    n: u32,
+    worst: f32,
+    sim: f32,
+    sim_worst: f32,
+}
+
+fn step_physics(time: Res<Time>, mut drive: ResMut<Drive>, mut pad: NonSendMut<haptics::Pad>, mut stats: Local<FrameStats>) {
     let dt = time.delta_secs();
     let c = drive.controls;
+    let t0 = std::time::Instant::now();
     drive.frame = drive.sim.step(dt, &c);
+    if std::env::var("MONZAIRE_FPS").is_ok() {
+        let sim = t0.elapsed().as_secs_f32() * 1000.0;
+        stats.t += dt;
+        stats.n += 1;
+        stats.worst = stats.worst.max(dt * 1000.0);
+        stats.sim += sim;
+        stats.sim_worst = stats.sim_worst.max(sim);
+        if stats.t > 2.0 {
+            println!("fps {:.0}  quadro {:.1} ms (pior {:.1})  fisica {:.1} ms (pior {:.1})", stats.n as f32 / stats.t, stats.t * 1000.0 / stats.n as f32, stats.worst, stats.sim / stats.n as f32, stats.sim_worst);
+            *stats = FrameStats::default();
+        }
+    }
     let had = pad.haptics.is_some();
     let usb = drive.frame.pad == 2;
     let now = time.elapsed_secs_f64();
@@ -657,14 +670,60 @@ fn onboard(car: &CarState, model: Option<&car_model::CarModel>, name: &str, fall
     (Transform::from_translation(car.position + car.rotation * pos).with_rotation(rot), fov)
 }
 
-fn follow_camera(time: Res<Time>, car: Res<CarState>, circuit: Res<Circuit>, mode: Res<CameraMode>, settings: Res<Settings>, model: Option<Res<car_model::CarModel>>, mut cam: Query<(&mut Transform, &mut Projection), With<MainCamera>>) {
+/// The driver's head: where it is pushed by the forces, where it looks
+#[derive(Default)]
+struct Head {
+    last_pos: Option<Vec3>,
+    last_fwd: Vec3,
+    vel: Vec3,
+    accel: Vec3,
+    offset: Vec3,
+    offset_vel: Vec3,
+    look: f32,
+}
+
+/// A cheap smooth noise: a few sines at odd rates
+fn wobble(t: f32, seed: f32) -> f32 {
+    (t * 31.0 + seed).sin() * 0.5 + (t * 53.7 + seed * 2.3).sin() * 0.3 + (t * 89.1 + seed * 4.1).sin() * 0.2
+}
+
+#[allow(clippy::too_many_arguments)]
+fn follow_camera(time: Res<Time>, car: Res<CarState>, circuit: Res<Circuit>, mode: Res<CameraMode>, settings: Res<Settings>, model: Option<Res<car_model::CarModel>>, mut cam: Query<(&mut Transform, &mut Projection), With<MainCamera>>, mut head: Local<Head>) {
     let model = model.as_deref();
     let Ok((mut t, mut proj)) = cam.single_mut() else { return };
     let pos = car.position;
     let rot = car.rotation;
     let fwd = rot * Vec3::Z;
     let flat_fwd = Vec3::new(fwd.x, 0.0, fwd.z).normalize_or(Vec3::Z);
-    let dt = time.delta_secs();
+    let dt = time.delta_secs().max(1e-4);
+    // The car's acceleration (from its path) and how fast it turns: what the driver's body feels
+    if let Some(last) = head.last_pos {
+        let v = (pos - last) / dt;
+        if (v - head.vel).length() < 80.0 {
+            let a = (v - head.vel) / dt;
+            let k = 1.0 - (-dt * 6.0).exp();
+            head.accel = head.accel.lerp(a.clamp_length_max(60.0), k);
+        }
+        head.vel = v;
+    }
+    head.last_pos = Some(pos);
+    let yaw_rate = if head.last_fwd.length_squared() > 0.5 { head.last_fwd.cross(flat_fwd).y.asin() / dt } else { 0.0 };
+    head.last_fwd = flat_fwd;
+    // The head on its neck: a spring, pushed against the acceleration (back under power, forward on the brakes,
+    // out of the corner), in the car's frame
+    let felt = rot.inverse() * head.accel;
+    let push = Vec3::new(-felt.x * 0.0035, -felt.y * 0.0015, -felt.z * 0.0045).clamp_length_max(0.09);
+    let (stiff, damp) = (90.0, 13.0);
+    let force = (push - head.offset) * stiff - head.offset_vel * damp;
+    head.offset_vel += force * dt;
+    let step = head.offset_vel * dt;
+    head.offset += step;
+    // Eyes into the corner, ahead of the car's own turning
+    let want_look = (yaw_rate * 0.32).clamp(-0.22, 0.22);
+    head.look += (want_look - head.look) * (1.0 - (-dt * 5.0).exp());
+    let rush = ((car.speed_ms - 15.0) / 70.0).clamp(0.0, 1.0);
+    let tm = time.elapsed_secs();
+    let shake = |amp: f32| Vec3::new(wobble(tm, 1.0), wobble(tm, 7.0), wobble(tm * 0.7, 3.0)) * amp * rush * rush;
     let fov = match *mode {
         CameraMode::Chase => {
             let speed = car.speed_ms;
@@ -675,20 +734,33 @@ fn follow_camera(time: Res<Time>, car: Res<CarState>, circuit: Res<Circuit>, mod
             62.0 + speed * 0.06
         }
         CameraMode::Cockpit => {
-            // LibreCorsa's driver's-eye anchor, a touch wider with speed as it does
+            // The helmet camera: the driver's eyes, carried by the head. It sways with the forces, turns into the
+            // corner before the car does, keeps the horizon steadier than the chassis (a neck does that), and
+            // buzzes at speed. The view widens as the speed climbs and narrows a touch under braking
             let (tr, fov) = onboard(&car, model, "cockpit", (Vec3::new(0.0, 0.74, 0.0), -5.9f32.to_radians(), 55.0));
-            *t = tr;
-            fov + (car.speed_ms / 90.0).min(1.0) * 4.0
+            let eye = tr.translation + rot * (Vec3::new(0.0, 0.07, 0.04) + head.offset + shake(0.0035));
+            let chassis = tr.rotation;
+            let (yaw, _, _) = chassis.to_euler(EulerRot::YXZ);
+            let (_, pitch0, _) = chassis.to_euler(EulerRot::YXZ);
+            let level = Quat::from_euler(EulerRot::YXZ, yaw, pitch0, 0.0);
+            let steady = chassis.slerp(level, 0.55);
+            let sway = Quat::from_rotation_z(-head.offset.x * 1.4) * Quat::from_rotation_x(head.offset.z * 0.8);
+            let buzz = Quat::from_euler(EulerRot::YXZ, wobble(tm, 11.0) * 0.0025 * rush, wobble(tm, 5.0) * 0.003 * rush, 0.0);
+            *t = Transform::from_translation(eye).with_rotation(Quat::from_rotation_y(head.look) * steady * sway * buzz);
+            let braking = (felt.z.min(0.0) / -30.0).clamp(0.0, 1.0);
+            fov + 4.0 + rush.powf(1.4) * 16.0 - braking * 3.0
         }
         CameraMode::TCam => {
             let (tr, fov) = onboard(&car, model, "tcam", (Vec3::new(0.09, 1.06, -0.36), -12.3f32.to_radians(), 55.0));
             *t = tr;
-            fov + (car.speed_ms / 90.0).min(1.0) * 5.0
+            t.translation += rot * shake(0.006);
+            fov + rush.powf(1.4) * 12.0
         }
         CameraMode::Nose => {
             let (tr, fov) = onboard(&car, model, "bumper", (Vec3::new(0.0, 0.71, 2.38), 0.0, 55.0));
             *t = tr;
-            fov + 10.0
+            t.translation += rot * shake(0.008);
+            fov + 10.0 + rush.powf(1.4) * 12.0
         }
         CameraMode::Tyre => {
             // Bolted to the car ahead of and outside the front-left wheel, at hub height

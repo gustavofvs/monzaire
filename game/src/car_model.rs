@@ -72,6 +72,51 @@ pub fn find(id: &str) -> Option<CarModel> {
     })
 }
 
+/// How each part of a car is finished (`finish` in its car.json): its paint and its bare carbon, by material name
+#[derive(Clone, Default)]
+pub struct Finish {
+    pub paint: Vec<String>,
+    pub carbon: Vec<String>,
+    /// Real metal (rims, discs, exhausts, chrome): keeps its metalness
+    pub metal: Vec<String>,
+}
+
+pub fn finish_of(id: &str) -> Finish {
+    let meta: Value = std::fs::read_to_string(cars_dir().join(id).join("car.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let list = |k: &str| meta["finish"][k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+    Finish { paint: list("paint"), carbon: list("carbon"), metal: list("metal") }
+}
+
+/// Paint as a car wears it: a glossy clear coat over a non-metallic colour (the livery textures stay), so the sky
+/// and the sun slide across the bodywork; bare carbon gets a thinner lacquer. Everything else that is not real metal
+/// is made non-metallic: model exports often leave plastics, rubber and even the paint at full metalness (the glTF
+/// default), which turns a car silver and tints it with the sky. Returns whether it touched the material
+pub fn finish_material(name: &str, finish: &Finish, mat: &mut StandardMaterial) -> bool {
+    let has = |l: &[String]| l.iter().any(|p| p == name);
+    if has(&finish.paint) {
+        mat.metallic = 0.0;
+        mat.perceptual_roughness = 0.42;
+        mat.metallic_roughness_texture = None;
+        mat.clearcoat = 1.0;
+        mat.clearcoat_perceptual_roughness = 0.05;
+        mat.reflectance = 0.5;
+    } else if has(&finish.carbon) {
+        mat.metallic = 0.0;
+        mat.perceptual_roughness = 0.4;
+        mat.metallic_roughness_texture = None;
+        mat.clearcoat = 0.8;
+        mat.clearcoat_perceptual_roughness = 0.1;
+    } else if has(&finish.metal) {
+        mat.perceptual_roughness = mat.perceptual_roughness.max(0.15);
+    } else if !matches!(mat.alpha_mode, AlphaMode::Blend | AlphaMode::Add) && mat.metallic_roughness_texture.is_none() {
+        mat.metallic = 0.0;
+        mat.perceptual_roughness = mat.perceptual_roughness.max(0.35);
+    } else {
+        return false;
+    }
+    true
+}
+
 /// Make `user://` read from the imported cars' folder. Call before adding the default plugins
 pub fn register_source(app: &mut App) {
     let dir = cars_dir();
@@ -161,6 +206,13 @@ pub fn rig(
                     commands.entity(e).insert(AeroFlap { closed, open });
                 }
             }
+        }
+    }
+    // The finish: clear-coated paint and carbon
+    let finish = finish_of(&model.id);
+    for (name, m) in &mats {
+        if let Some(mut mat) = materials.get_mut(&m.0) {
+            finish_material(&name.0, &finish, &mut mat);
         }
     }
     // Livery: the three paint materials

@@ -1,0 +1,277 @@
+//! The picture: the graphics presets (from light enough for a weak laptop to everything on), the sky and its
+//! reflections, the colour grade, and the speed effects that make the onboard cameras feel fast.
+
+use crate::menu::Settings;
+use crate::{CameraMode, CarState, MainCamera};
+use bevy::anti_alias::fxaa::Fxaa;
+use bevy::asset::RenderAssetUsages;
+use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, GeneratedEnvironmentMapLight, Skybox};
+use bevy::pbr::{DistanceFog, FogFalloff};
+use bevy::post_process::bloom::Bloom;
+use bevy::post_process::effect_stack::{ChromaticAberration, Vignette};
+use bevy::post_process::motion_blur::MotionBlur;
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureViewDescriptor, TextureViewDimension};
+use bevy::render::view::{ColorGrading, ColorGradingGlobal, ColorGradingSection, Msaa};
+
+/// Where the sun is (the light's rotation, as `setup` spawns it)
+pub fn sun_rotation() -> Quat {
+    Quat::from_euler(EulerRot::YXZ, 0.9, -0.85, 0.0)
+}
+
+/// The sky as a small cubemap, painted on the CPU once: deep blue overhead, a pale warm haze at the horizon (the
+/// fog's colour, so the far scenery melts into it), a glow round the sun, and a dull ground below. It is drawn
+/// behind everything and, filtered on the GPU, lights and reflects off the cars.
+pub fn sky(images: &mut Assets<Image>) -> Handle<Image> {
+    let n = 256u32;
+    let sun = sun_rotation() * Vec3::Z;
+    let zenith = Vec3::new(0.16, 0.36, 0.78);
+    let upper = Vec3::new(0.36, 0.58, 0.9);
+    let horizon = Vec3::new(0.78, 0.84, 0.9);
+    let ground = Vec3::new(0.32, 0.31, 0.29);
+    let mut data = Vec::with_capacity((n * n * 6 * 4) as usize);
+    for face in 0..6 {
+        for y in 0..n {
+            for x in 0..n {
+                let u = 2.0 * (x as f32 + 0.5) / n as f32 - 1.0;
+                let v = 2.0 * (y as f32 + 0.5) / n as f32 - 1.0;
+                let d = match face {
+                    0 => Vec3::new(1.0, -v, -u),
+                    1 => Vec3::new(-1.0, -v, u),
+                    2 => Vec3::new(u, 1.0, v),
+                    3 => Vec3::new(u, -1.0, -v),
+                    4 => Vec3::new(u, -v, 1.0),
+                    _ => Vec3::new(-u, -v, -1.0),
+                }
+                .normalize();
+                let h = d.y;
+                let mut c = if h >= 0.0 {
+                    let t = h.powf(0.45);
+                    if t < 0.5 { horizon.lerp(upper, t / 0.5) } else { upper.lerp(zenith, (t - 0.5) / 0.5) }
+                } else {
+                    horizon.lerp(ground, (-h * 6.0).min(1.0))
+                };
+                let s = d.dot(sun).max(0.0);
+                c += Vec3::new(1.0, 0.86, 0.62) * (s.powf(8.0) * 0.25 + s.powf(64.0) * 0.5);
+                if s > 0.9993 {
+                    c = Vec3::ONE;
+                }
+                for k in 0..3 {
+                    data.push((c[k].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8);
+                }
+                data.push(255);
+            }
+        }
+    }
+    let mut img = Image::new(Extent3d { width: n, height: n, depth_or_array_layers: 6 }, TextureDimension::D2, data, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
+    img.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::Cube), ..default() });
+    images.add(img)
+}
+
+/// The sky's handle, made once
+#[derive(Resource)]
+pub struct SkyMap(pub Handle<Image>);
+
+/// The grade: richer colour, a little more contrast, warm highlights, cool shadows. A film look, not a filter
+pub fn grade() -> ColorGrading {
+    ColorGrading {
+        global: ColorGradingGlobal { post_saturation: 1.04, ..default() },
+        shadows: ColorGradingSection { saturation: 1.0, contrast: 1.06, lift: -0.01, ..default() },
+        midtones: ColorGradingSection { saturation: 1.05, contrast: 1.12, ..default() },
+        highlights: ColorGradingSection { saturation: 1.0, gain: 1.04, ..default() },
+    }
+}
+
+fn fog() -> DistanceFog {
+    DistanceFog {
+        color: Color::srgba(0.72, 0.8, 0.9, 1.0),
+        directional_light_color: Color::srgba(1.0, 0.9, 0.7, 0.55),
+        directional_light_exponent: 24.0,
+        falloff: FogFalloff::from_visibility_colors(2600.0, Color::srgb(0.45, 0.55, 0.68), Color::srgb(0.82, 0.86, 0.93)),
+    }
+}
+
+/// The settings onto the driving camera and the sun
+pub fn apply(commands: &mut Commands, cam: Entity, sun: Option<Entity>, settings: &Settings, sky: Option<&SkyMap>) {
+    let mut e = commands.entity(cam);
+    e.insert((Tonemapping::TonyMcMapface, grade()));
+    e.insert(match settings.aa {
+        2 => Msaa::Sample4,
+        _ => Msaa::Off,
+    });
+    if settings.aa == 1 {
+        e.insert(Fxaa::default());
+    } else {
+        e.remove::<Fxaa>();
+    }
+    if settings.bloom {
+        e.insert(Bloom { intensity: 0.12, low_frequency_boost: 0.6, ..Bloom::NATURAL });
+    } else {
+        e.remove::<Bloom>();
+    }
+    if settings.motion_blur {
+        e.insert(MotionBlur { shutter_angle: 0.0, samples: if settings.quality >= 3 { 6 } else { 3 } });
+    } else {
+        e.remove::<MotionBlur>();
+    }
+    if settings.fog {
+        e.insert(fog());
+    } else {
+        e.remove::<DistanceFog>();
+    }
+    if settings.speed_fx {
+        e.insert((Vignette { intensity: 0.0, radius: 0.9, smoothness: 3.0, roundness: 1.6, ..default() }, ChromaticAberration { intensity: 0.0, max_samples: 6, ..default() }));
+    } else {
+        e.remove::<(Vignette, ChromaticAberration)>();
+    }
+    match sky {
+        Some(s) => {
+            e.insert(Skybox { image: Some(s.0.clone()), brightness: 1100.0, ..default() });
+            if settings.reflections {
+                e.insert(GeneratedEnvironmentMapLight { environment_map: s.0.clone(), intensity: 260.0, ..default() });
+            } else {
+                e.remove::<GeneratedEnvironmentMapLight>();
+            }
+        }
+        None => {
+            e.remove::<(Skybox, GeneratedEnvironmentMapLight)>();
+        }
+    }
+    commands.insert_resource(GlobalAmbientLight { color: Color::srgb(0.85, 0.9, 1.0), brightness: if settings.reflections { 260.0 } else { 700.0 }, ..default() });
+    // Shadows: the map's size and how far its cascades reach
+    let (size, cascades, reach) = match settings.shadow_q {
+        1 => (1024, 1, 60.0),
+        2 => (2048, 2, 110.0),
+        3 => (2048, 3, 200.0),
+        _ => (4096, 4, 350.0),
+    };
+    commands.insert_resource(DirectionalLightShadowMap { size });
+    if let Some(sun) = sun {
+        commands.entity(sun).insert(CascadeShadowConfigBuilder { num_cascades: cascades, first_cascade_far_bound: 16.0, maximum_distance: reach, ..default() }.build());
+    }
+}
+
+/// How fast it feels: 0 standing, 1 from about 300 km/h
+fn rush(speed_ms: f32) -> f32 {
+    ((speed_ms - 15.0) / 70.0).clamp(0.0, 1.0)
+}
+
+fn onboard(mode: CameraMode) -> bool {
+    matches!(mode, CameraMode::Cockpit | CameraMode::TCam | CameraMode::Nose)
+}
+
+/// The speed effects: motion blur on the world rushing past, the edges of the view closing in and splitting into
+/// colour as the speed climbs, strongest from inside the car
+pub fn speed_post(car: Res<CarState>, mode: Res<CameraMode>, settings: Res<Settings>, mut cam: Query<(Option<&mut MotionBlur>, Option<&mut Vignette>, Option<&mut ChromaticAberration>), With<MainCamera>>) {
+    let Ok((blur, vig, ca)) = cam.single_mut() else { return };
+    let r = rush(car.speed_ms);
+    let inside = onboard(*mode);
+    if let Some(mut b) = blur {
+        // The camera cuts on the TV view: no blur, or every cut smears
+        b.shutter_angle = match *mode {
+            CameraMode::TV => 0.0,
+            CameraMode::Chase => 0.25 + 0.2 * r,
+            _ => 0.35 + 0.45 * r,
+        };
+    }
+    if !settings.speed_fx {
+        return;
+    }
+    if let Some(mut v) = vig {
+        v.intensity = if inside { 0.25 + 0.55 * r * r } else { 0.15 + 0.2 * r };
+    }
+    if let Some(mut c) = ca {
+        c.intensity = if inside { 0.004 + 0.022 * r * r } else { 0.006 * r };
+    }
+}
+
+/// A streak of air: hangs still in the world, stretched along the car's path, fading in with speed
+#[derive(Component)]
+pub struct Streak;
+
+const STREAKS: usize = 44;
+
+/// Thin bright streaks around the camera that the car flies through: cheap (a few dozen tiny boxes) and they
+/// give the eye the speed the scenery alone does not
+#[allow(clippy::too_many_arguments)]
+pub fn speed_streaks(
+    mut commands: Commands,
+    car: Res<CarState>,
+    mode: Res<CameraMode>,
+    settings: Res<Settings>,
+    cam: Query<&Transform, (With<MainCamera>, Without<Streak>)>,
+    mut streaks: Query<(&mut Transform, &mut Visibility, &MeshMaterial3d<StandardMaterial>), With<Streak>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut seed: Local<u32>,
+    mut shown: Local<f32>,
+) {
+    let Ok(cam) = cam.single() else { return };
+    let mut rnd = || {
+        *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (*seed >> 8) as f32 / (1u32 << 24) as f32
+    };
+    if streaks.is_empty() {
+        let mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
+        // One material for all of them: changing it is one upload, not one per streak
+        let mat = materials.add(StandardMaterial { base_color: Color::srgba(1.0, 1.0, 1.0, 0.0), unlit: true, alpha_mode: AlphaMode::Add, ..default() });
+        for _ in 0..STREAKS {
+            commands.spawn((Streak, Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), Transform::from_translation(Vec3::splat(-1e4)), Visibility::Hidden, bevy::light::NotShadowCaster));
+        }
+        return;
+    }
+    let r = rush(car.speed_ms);
+    let fwd = (car.rotation * Vec3::Z).normalize();
+    let on = settings.speed_fx && r > 0.25 && *mode != CameraMode::TV;
+    let alpha = ((r - 0.25) / 0.75).clamp(0.0, 1.0) * if *mode == CameraMode::Cockpit { 0.3 } else { 0.12 };
+    let len = 0.6 + car.speed_ms * 0.045;
+    for (mut t, mut vis, _) in &mut streaks {
+        if !on {
+            *vis = Visibility::Hidden;
+            continue;
+        }
+        let rel = t.translation - cam.translation;
+        let ahead = rel.dot(fwd);
+        let side = (rel - fwd * ahead).length();
+        // Behind the camera or too far: put it back ahead, somewhere round the view's edge
+        if ahead < -2.0 || ahead > 70.0 || side > 9.0 || side < 0.8 {
+            let a = rnd() * std::f32::consts::TAU;
+            let rad = 1.6 + rnd() * 5.5;
+            let right = fwd.cross(Vec3::Y).normalize_or(Vec3::X);
+            let up = right.cross(fwd);
+            let off = right * a.cos() * rad + up * (a.sin() * rad * 0.55).max(-0.6);
+            t.translation = cam.translation + fwd * (15.0 + rnd() * 50.0) + off;
+        }
+        t.rotation = Quat::from_rotation_arc(Vec3::Z, fwd);
+        t.scale = Vec3::new(0.012, 0.012, len);
+        *vis = Visibility::Visible;
+    }
+    // Touch the shared material only when its brightness really changes
+    if on && (alpha - *shown).abs() > 0.01 {
+        if let Some((_, _, m)) = streaks.iter().next() {
+            if let Some(mut mat) = materials.get_mut(&m.0) {
+                mat.base_color = Color::srgba(1.0, 1.0, 1.0, alpha);
+            }
+        }
+        *shown = alpha;
+    }
+}
+
+/// Small things far away (barrier tyres, flags, parked trucks, fence panels) stop being drawn past a distance that
+/// grows with the quality: a circuit model holds millions of vertices in them, and from 400 m they are a few pixels.
+/// Roads, terrain and buildings, anything big, are always drawn
+pub fn cull_far_props(mut commands: Commands, settings: Res<Settings>, added: Query<(Entity, &bevy::camera::primitives::Aabb, &GlobalTransform), (Added<bevy::camera::primitives::Aabb>, Without<bevy::camera::visibility::VisibilityRange>)>) {
+    let far = match settings.quality {
+        0 => 220.0,
+        1 => 350.0,
+        2 => 550.0,
+        _ => 900.0,
+    };
+    for (e, aabb, gt) in &added {
+        let size = (Vec3::from(aabb.half_extents) * gt.compute_transform().scale.abs()).max_element() * 2.0;
+        if size < 20.0 {
+            commands.entity(e).insert(bevy::camera::visibility::VisibilityRange { start_margin: 0.0..0.0, end_margin: far..far * 1.1, use_aabb: true });
+        }
+    }
+}

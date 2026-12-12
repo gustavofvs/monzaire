@@ -60,7 +60,8 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, (show_car, show_map, hide_physics, map_layer, paint, turn, glide).run_if(in_state(AppState::Menu)));
 }
 
-fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, mut stage: ResMut<Stage>) {
+fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>, mut stage: ResMut<Stage>) {
+    let sky = crate::graphics::sky(&mut images);
     *stage = Stage::default();
     // A bright, endless white studio: the floor fades into the sky with no horizon line
     let air = Color::srgb(0.975, 0.975, 0.978);
@@ -70,6 +71,8 @@ fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         MenuCamera,
         Camera3d::default(),
         Camera { clear_color: ClearColorConfig::Custom(air), ..default() },
+        // The sky in the paint: the clear coat needs something to reflect
+        bevy::light::GeneratedEnvironmentMapLight { environment_map: sky, intensity: 700.0, ..default() },
         Projection::Perspective(PerspectiveProjection { fov: 30f32.to_radians(), far: 600.0, ..default() }),
         Tonemapping::None,
         DistanceFog { color: air, falloff: FogFalloff::Linear { start: 60.0, end: 160.0 }, ..default() },
@@ -181,6 +184,16 @@ fn show_car(
 fn paint(mut stage: ResMut<Stage>, livery: Res<Livery>, cars: Query<(), With<ShowCar>>, mats: Query<(&GltfMaterialName, &MeshMaterial3d<StandardMaterial>)>, mut materials: ResMut<Assets<StandardMaterial>>) {
     if stage.painted || cars.is_empty() {
         return;
+    }
+    let finish = crate::car_model::finish_of(&stage.car);
+    let mut touched = false;
+    for (name, m) in &mats {
+        if let Some(mut mat) = materials.get_mut(&m.0) {
+            touched |= crate::car_model::finish_material(&name.0, &finish, &mut mat);
+        }
+    }
+    if touched {
+        stage.painted = true;
     }
     for (name, m) in &mats {
         let colour = match name.0.as_str() {
@@ -453,8 +466,8 @@ fn glide(time: Res<Time>, menu: Res<Menu>, mut stage: ResMut<Stage>, mut cam: Qu
         (Screen::Car, _) => (Vec3::new(1.5, 1.7, 10.5), Vec3::new(-1.4, 0.8, 0.0)),
         // The map has its own camera on the right; this one rests on the empty white floor behind the text
         (Screen::Track, _) => (Vec3::new(30.0, 8.0, 40.0), Vec3::new(30.0, 0.0, 0.0)),
-        // The car on the left of the settings column
-        _ => (Vec3::new(-1.0, 2.4, 12.0), Vec3::new(1.9, 0.5, 0.0)),
+        // The car small, up on the left, between the title and the settings column
+        _ => (Vec3::new(-2.0, 3.6, 16.0), Vec3::new(4.6, -0.9, 0.0)),
     };
     // A slow breath in the shot
     let eye = eye + Vec3::new((t * 0.21).sin() * 0.25, (t * 0.17).sin() * 0.08, 0.0);
