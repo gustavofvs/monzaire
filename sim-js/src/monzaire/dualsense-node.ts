@@ -20,7 +20,7 @@ import {
 } from '@/lib/input/dualsense-protocol';
 
 /** LibreCorsa's defaults, turned up: Monzaire's player wants every detail through the pad */
-export const MONZAIRE_DUALSENSE: DualSenseSettings = {
+export const MONZAIRE_DUALSENSE_DEFAULTS: DualSenseSettings = {
   adaptiveTriggers: true,
   triggerStrength: 1,
   rumbleStrength: 1.3,
@@ -32,6 +32,9 @@ export const MONZAIRE_DUALSENSE: DualSenseSettings = {
 } as DualSenseSettings;
 
 const RETRY_MS = 2000;
+
+/** The live settings (the menu changes them) */
+export const MONZAIRE_DUALSENSE: DualSenseSettings = { ...MONZAIRE_DUALSENSE_DEFAULTS };
 
 export class NodeDualSense {
   private hid: any = null;
@@ -131,6 +134,16 @@ export class NodeDualSense {
     });
     this.send(f.output);
     return f;
+  }
+
+  /** The menu's DualSense settings (see `configure` in entry.ts) */
+  configure(o: Record<string, any>) {
+    const s = MONZAIRE_DUALSENSE as any;
+    for (const k of ['triggerStrength', 'rumbleStrength', 'hapticStrength', 'engineHaptics']) {
+      if (typeof o[k] === 'number') s[k] = Math.max(0, Math.min(1.5, o[k]));
+    }
+    for (const k of ['adaptiveTriggers', 'revLeds']) if (typeof o[k] === 'boolean') s[k] = o[k];
+    if (o.lightbar === 'revs' || o.lightbar === 'driver' || o.lightbar === 'off') s.lightbar = o.lightbar;
   }
 
   /** Triggers free, motors still (on quit) */

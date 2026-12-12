@@ -1,4 +1,5 @@
-//! Monzaire: drive the LC26 on LibreCorsa's own car physics, around the RISE Motordrome.
+//! Monzaire: a racing simulator on LibreCorsa's own car physics. It opens on its menu: pick the car (an F1, a GT3,
+//! a Le Mans Hypercar), the circuit and the settings, then drive; Esc or Options pauses.
 //!
 //! The physics is LibreCorsa's (MIT, commit 70b4bf7fb), unchanged, in `sim-js/` (see `lc_sim.rs`). The controls are
 //! its defaults: W/↑ throttle, S/↓ brake, A/D or ←/→ steer, E/Q gear up/down, X straight-line mode, Space/Shift boost,
@@ -6,7 +7,7 @@
 //! left stick, R2/L2, R1/L1 gears, ✕ boost, □ straight-line mode, △ camera, Share/View back to the grid.
 //!
 //! A car imported with `tools/import_car.mjs` (your own model and sound, kept in your user data folder) is drawn:
-//! `MONZAIRE_CAR=<id>` picks it (default `lc26`), `MONZAIRE_CAR=none` keeps the built-in car.
+//! `MONZAIRE_CAR=<id>` / `MONZAIRE_TRACK=<id>` override the menu's choice.
 //!
 //! `MONZAIRE_SHOTS=<folder>` drives a lap on the autopilot, saves screenshots along it from every camera and quits.
 
@@ -16,7 +17,9 @@ mod engine_audio;
 mod haptics;
 mod lc_sim;
 mod lc_track;
+mod menu;
 mod scenery;
+mod showroom;
 #[allow(dead_code)]
 mod track;
 mod track_model;
@@ -32,6 +35,7 @@ use bevy::window::{PresentMode, WindowResolution};
 use car_visual::{CarBody, CarWheel, Livery, WheelSpin};
 use lc_sim::{Controls, Frame, LcProcess};
 use lc_track::Circuit;
+use menu::{AppState, Paused, Settings};
 
 /// The physics process and the lap clock
 #[derive(Resource)]
@@ -127,44 +131,39 @@ struct RpmBar;
 #[derive(Component)]
 struct ErsBar;
 
+#[derive(Component)]
+struct HudPanel;
+
+#[derive(Component)]
+struct HelpText;
+
+#[derive(Component)]
+struct Sun;
+
+/// What the pause menu asked of the session
+#[derive(Resource, Default, PartialEq)]
+pub enum SessionCommand {
+    #[default]
+    None,
+    Restart,
+    BackToMenu,
+}
+
 fn main() {
-    let track_dir = track_model::chosen();
-    let mut sim = match LcProcess::start(track_dir.as_deref()) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("Monzaire: {e}");
-            std::process::exit(1);
-        }
-    };
-    let circuit = Circuit::new(sim.track());
+    let settings = Settings::load();
+    let shots = std::env::var("MONZAIRE_SHOTS").is_ok();
     // The DualSense's HD haptics on its USB audio, when it is plugged in
     let pad = haptics::Pad { haptics: haptics::Haptics::start(), ..default() };
-    sim.set_hd_haptics(pad.haptics.is_some());
     let mut app = App::new();
     app.insert_non_send(pad);
     // `user://` reads the cars you imported; it has to exist before the asset plugin starts
     car_model::register_source(&mut app);
     track_model::register_source(&mut app);
-    if let Some(dir) = &track_dir {
-        app.insert_resource(track_model::TrackModel { id: dir.file_name().unwrap().to_string_lossy().into_owned() });
-    }
-    if let Some(model) = car_model::find() {
-        app.insert_resource(model);
-    }
+    let driving = in_state(AppState::Driving);
+    let running = |p: Res<Paused>| !p.0;
     app.insert_resource(Livery::navy_bull())
-        .insert_resource(circuit)
-        .insert_resource(Drive {
-            sim,
-            controls: Controls::default(),
-            frame: Frame::default(),
-            lap_start: 0.0,
-            last_lap: None,
-            best_lap: None,
-            last_progress: -1.0,
-            elapsed: 0.0,
-            autopilot: false,
-            timing: false,
-        })
+        .insert_resource(settings)
+        .init_resource::<SessionCommand>()
         .init_resource::<CarState>()
         .init_resource::<car_model::Rigged>()
         .init_resource::<track_model::Prepared>()
@@ -180,10 +179,139 @@ fn main() {
             }),
             ..default()
         }))
-        .add_systems(Startup, setup)
-        .add_systems(Update, (read_input, step_physics, sync_car, follow_camera, update_hud, shot_run).chain())
-        .add_systems(Update, (track_model::prepare, car_model::rig, car_model::animate, update_tyres, tyre_visual::fly_marbles, engine_audio::update).chain().after(sync_car))
+        // The screenshot run skips the menu
+        .insert_state(if shots { AppState::Driving } else { AppState::Menu })
+        .add_plugins((menu::plugin, showroom::plugin))
+        .add_systems(OnEnter(AppState::Driving), (menu::leave_menu, start_session, setup).chain())
+        .add_systems(Update, (read_input, step_physics).chain().run_if(driving.clone()).run_if(running))
+        .add_systems(Update, (sync_car, follow_camera, update_hud, shot_run, apply_settings, session_command).chain().after(step_physics).run_if(driving.clone()))
+        .add_systems(Update, (track_model::prepare, car_model::rig, car_model::animate, update_tyres, tyre_visual::fly_marbles, engine_audio::update).chain().after(sync_car).run_if(driving))
         .run();
+}
+
+/// Start the physics process with the chosen car and circuit
+fn start_session(mut commands: Commands, settings: Res<Settings>, pad: NonSend<haptics::Pad>, mut mode: ResMut<CameraMode>) {
+    let track_dir = track_model::dir_for(&settings.track);
+    let mut sim = match LcProcess::start(track_dir.as_deref(), &settings.car) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Monzaire: {e}");
+            std::process::exit(1);
+        }
+    };
+    sim.set_hd_haptics(pad.haptics.is_some());
+    commands.insert_resource(Circuit::new(sim.track()));
+    if let Some(dir) = &track_dir {
+        commands.insert_resource(track_model::TrackModel { id: dir.file_name().unwrap().to_string_lossy().into_owned() });
+    }
+    if let Some(model) = car_model::find(&settings.car) {
+        commands.insert_resource(model);
+    }
+    commands.insert_resource(Drive {
+        sim,
+        controls: Controls::default(),
+        frame: Frame::default(),
+        lap_start: 0.0,
+        last_lap: None,
+        best_lap: None,
+        last_progress: -1.0,
+        elapsed: 0.0,
+        autopilot: false,
+        timing: false,
+    });
+    *mode = match settings.camera.as_str() {
+        "tcam" => CameraMode::TCam,
+        "cockpit" => CameraMode::Cockpit,
+        "nose" => CameraMode::Nose,
+        "tv" => CameraMode::TV,
+        "tyre" => CameraMode::Tyre,
+        _ => CameraMode::Chase,
+    };
+}
+
+/// The settings into the session: the physics' aids and the DualSense, the HUD, the picture, the sound
+#[allow(clippy::too_many_arguments)]
+fn apply_settings(
+    mut commands: Commands,
+    settings: Res<Settings>,
+    paused: Res<Paused>,
+    mut drive: ResMut<Drive>,
+    sound: Option<ResMut<engine_audio::EngineSound>>,
+    mut was_paused: Local<bool>,
+    cam: Query<Entity, With<MainCamera>>,
+    mut sun: Query<&mut DirectionalLight, With<Sun>>,
+    mut hud: Query<&mut Visibility, (With<HudPanel>, Without<HelpText>)>,
+    mut help: Query<&mut Visibility, (With<HelpText>, Without<HudPanel>)>,
+) {
+    let muted = std::env::var("MONZAIRE_SHOTS").is_ok() || std::env::var("MONZAIRE_MUTE").is_ok();
+    if let Some(mut s) = sound {
+        let want = if muted || paused.0 { 0.0 } else { settings.volume };
+        if s.master != want {
+            s.master = want;
+        }
+    }
+    if paused.0 != *was_paused {
+        *was_paused = paused.0;
+        drive.sim.set_driving(!paused.0);
+        if paused.0 {
+            drive.sim.quiet_pad();
+        }
+    }
+    if !settings.is_changed() {
+        return;
+    }
+    drive.sim.configure(&settings.physics_json());
+    drive.sim.set_auto_gearbox(settings.auto_gearbox);
+    if let Ok(e) = cam.single() {
+        let mut e = commands.entity(e);
+        if settings.bloom {
+            e.insert(Bloom { intensity: 0.06, ..Bloom::NATURAL });
+        } else {
+            e.remove::<Bloom>();
+        }
+        if settings.fog {
+            e.insert(DistanceFog {
+                color: Color::srgba(0.62, 0.74, 0.9, 1.0),
+                directional_light_color: Color::srgba(1.0, 0.92, 0.75, 0.5),
+                directional_light_exponent: 24.0,
+                falloff: FogFalloff::from_visibility_colors(2200.0, Color::srgb(0.4, 0.5, 0.65), Color::srgb(0.8, 0.85, 0.95)),
+            });
+        } else {
+            e.remove::<DistanceFog>();
+        }
+    }
+    for mut l in &mut sun {
+        l.shadow_maps_enabled = settings.shadows;
+    }
+    let vis = |on: bool| if on { Visibility::Inherited } else { Visibility::Hidden };
+    for mut v in &mut hud {
+        *v = vis(settings.hud);
+    }
+    for mut v in &mut help {
+        *v = vis(settings.help);
+    }
+}
+
+/// The pause menu's restart and back-to-menu
+fn session_command(mut cmd: ResMut<SessionCommand>, mut drive: ResMut<Drive>, mut exit: MessageWriter<AppExit>) {
+    match std::mem::take(&mut *cmd) {
+        SessionCommand::None => {}
+        SessionCommand::Restart => {
+            drive.sim.reset();
+            drive.timing = false;
+            drive.last_progress = -1.0;
+            drive.last_lap = None;
+        }
+        SessionCommand::BackToMenu => {
+            // A fresh start is the clean way to swap the car and circuit: the physics process, the models and the
+            // sound all go with this one
+            drive.sim.quiet_pad();
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = std::process::Command::new(exe).env_remove("MONZAIRE_CAR").env_remove("MONZAIRE_TRACK").spawn();
+            }
+            exit.write(AppExit::Success);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -225,6 +353,7 @@ fn setup(
 
     // Sun with three shadow cascades over the near 300 m: sharp at the car, cheap on a weak GPU
     commands.spawn((
+        Sun,
         DirectionalLight { illuminance: 11_000.0, shadow_maps_enabled: true, color: Color::srgb(1.0, 0.96, 0.9), ..default() },
         Transform::from_rotation(Quat::from_euler(EulerRot::YXZ, 0.9, -0.85, 0.0)),
         CascadeShadowConfigBuilder { num_cascades: 3, first_cascade_far_bound: 18.0, maximum_distance: 300.0, ..default() }.build(),
@@ -289,7 +418,7 @@ fn spawn_hud(commands: &mut Commands) {
     let panel = Color::srgba(0.02, 0.03, 0.08, 0.72);
     commands
         .spawn(Node { position_type: PositionType::Absolute, bottom: Val::Px(24.0), left: Val::Percent(50.0), margin: UiRect::left(Val::Px(-390.0)), width: Val::Px(780.0), flex_direction: FlexDirection::Column, padding: UiRect::all(Val::Px(12.0)), row_gap: Val::Px(6.0), ..default() })
-        .insert(BackgroundColor(panel))
+        .insert((BackgroundColor(panel), HudPanel))
         .with_children(|p| {
             p.spawn((Text::new(""), TextFont { font_size: FontSize::Px(18.0), ..default() }, TextColor(Color::WHITE), Hud));
             // Rev bar
@@ -304,14 +433,15 @@ fn spawn_hud(commands: &mut Commands) {
                 });
         });
     commands.spawn((
-        Text::new("W/S acelerar/frear | A/D virar | E/Q marchas | X modo reta | Espaco boost | T auto/manual | C camera | R volta a pista | Backspace grid | P piloto automatico\nControle: analogico, R2/L2, R1/L1 marchas, X boost, Quadrado modo reta, Triangulo camera"),
+        HelpText,
+        Text::new("W/S acelerar/frear | A/D virar | E/Q marchas | X modo reta | Espaco boost | T auto/manual | C camera | R volta a pista | Backspace grid | P piloto automatico | Esc pausa\nControle: analogico, R2/L2, R1/L1 marchas, X boost, Quadrado modo reta, Triangulo camera, Options pausa"),
         TextFont { font_size: FontSize::Px(14.0), ..default() },
         TextColor(Color::srgba(1.0, 1.0, 1.0, 0.75)),
         Node { position_type: PositionType::Absolute, top: Val::Px(12.0), left: Val::Px(14.0), ..default() },
     ));
 }
 
-fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut drive: ResMut<Drive>, mut cam: ResMut<CameraMode>, mut exit: MessageWriter<AppExit>) {
+fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut drive: ResMut<Drive>, mut cam: ResMut<CameraMode>, mut settings: ResMut<Settings>) {
     let down = |k: &[KeyCode]| k.iter().any(|k| keys.pressed(*k));
     let hit = |k: &[KeyCode]| k.iter().any(|k| keys.just_pressed(*k));
     let mut c = Controls {
@@ -350,8 +480,8 @@ fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut drive:
         drive.sim.set_autopilot(on);
     }
     if keys.just_pressed(KeyCode::KeyT) {
-        let on = !drive.frame.auto_gearbox;
-        drive.sim.set_auto_gearbox(on);
+        // Through the settings, so the menu shows it and it is kept
+        settings.auto_gearbox = !drive.frame.auto_gearbox;
     }
     if camera {
         *cam = match *cam {
@@ -370,9 +500,6 @@ fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut drive:
         drive.sim.reset();
         drive.timing = false;
         drive.last_progress = -1.0;
-    }
-    if keys.just_pressed(KeyCode::Escape) {
-        exit.write(AppExit::Success);
     }
 }
 
@@ -525,7 +652,7 @@ fn onboard(car: &CarState, model: Option<&car_model::CarModel>, name: &str, fall
     (Transform::from_translation(car.position + car.rotation * pos).with_rotation(rot), fov)
 }
 
-fn follow_camera(time: Res<Time>, car: Res<CarState>, circuit: Res<Circuit>, mode: Res<CameraMode>, model: Option<Res<car_model::CarModel>>, mut cam: Query<(&mut Transform, &mut Projection), With<MainCamera>>) {
+fn follow_camera(time: Res<Time>, car: Res<CarState>, circuit: Res<Circuit>, mode: Res<CameraMode>, settings: Res<Settings>, model: Option<Res<car_model::CarModel>>, mut cam: Query<(&mut Transform, &mut Projection), With<MainCamera>>) {
     let model = model.as_deref();
     let Ok((mut t, mut proj)) = cam.single_mut() else { return };
     let pos = car.position;
@@ -578,7 +705,7 @@ fn follow_camera(time: Res<Time>, car: Res<CarState>, circuit: Res<Circuit>, mod
         }
     };
     if let Projection::Perspective(p) = &mut *proj {
-        p.fov = fov.to_radians();
+        p.fov = (fov + settings.fov_offset).clamp(10.0, 110.0).to_radians();
     }
 }
 
@@ -589,7 +716,7 @@ fn fmt_time(t: Option<f64>) -> String {
     }
 }
 
-fn update_hud(drive: Res<Drive>, mut text: Query<&mut Text, With<Hud>>, mut rpm: Query<&mut Node, (With<RpmBar>, Without<ErsBar>)>, mut ers: Query<&mut Node, (With<ErsBar>, Without<RpmBar>)>) {
+fn update_hud(drive: Res<Drive>, settings: Res<Settings>, mut text: Query<&mut Text, With<Hud>>, mut rpm: Query<&mut Node, (With<RpmBar>, Without<ErsBar>)>, mut ers: Query<&mut Node, (With<ErsBar>, Without<RpmBar>)>) {
     let f = &drive.frame;
     let gear = match f.gear {
         -1 => "R".to_string(),
@@ -598,8 +725,9 @@ fn update_hud(drive: Res<Drive>, mut text: Query<&mut Text, With<Hud>>, mut rpm:
     };
     if let Ok(mut txt) = text.single_mut() {
         txt.0 = format!(
-            "{gear}  {:>3} km/h  {:>5.0} rpm  {}{}{}\nVolta {}  Melhor {}  Ultima {}\nPneus C  {:>3.0} {:>3.0} / {:>3.0} {:>3.0}   Desgaste {:>4.1}% {:>4.1}% / {:>4.1}% {:>4.1}%   G {:>4.1} lat {:>4.1} long",
-            (f.speed_ms * 3.6).round(),
+            "{gear}  {:>3} {}  {:>5.0} rpm  {}{}{}\nVolta {}  Melhor {}  Ultima {}\nPneus C  {:>3.0} {:>3.0} / {:>3.0} {:>3.0}   Desgaste {:>4.1}% {:>4.1}% / {:>4.1}% {:>4.1}%   G {:>4.1} lat {:>4.1} long",
+            (f.speed_ms * if settings.kmh { 3.6 } else { 2.236_94 }).round(),
+            if settings.kmh { "km/h" } else { "mph" },
             f.rpm,
             if f.auto_gearbox { "AUTO" } else { "MANUAL" },
             if f.x_mode { "  MODO X" } else { "" },

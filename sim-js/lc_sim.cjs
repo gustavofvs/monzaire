@@ -32,6 +32,7 @@ __export(entry_exports, {
   CAR_FIELDS: () => CAR_FIELDS,
   HAPTIC_FIELDS: () => HAPTIC_FIELDS,
   WHEEL_FIELDS: () => WHEEL_FIELDS,
+  configure: () => configure,
   onColliders: () => onColliders,
   quietPad: () => quietPad,
   recover: () => recover,
@@ -30533,7 +30534,7 @@ var DualSenseFeedback = class {
 };
 
 // src/monzaire/dualsense-node.ts
-var MONZAIRE_DUALSENSE = {
+var MONZAIRE_DUALSENSE_DEFAULTS = {
   adaptiveTriggers: true,
   triggerStrength: 1,
   rumbleStrength: 1.3,
@@ -30544,6 +30545,7 @@ var MONZAIRE_DUALSENSE = {
   revLeds: true
 };
 var RETRY_MS = 2e3;
+var MONZAIRE_DUALSENSE = { ...MONZAIRE_DUALSENSE_DEFAULTS };
 var NodeDualSense = class {
   hid = null;
   dev = null;
@@ -30632,6 +30634,15 @@ var NodeDualSense = class {
     });
     this.send(f.output);
     return f;
+  }
+  /** The menu's DualSense settings (see `configure` in entry.ts) */
+  configure(o) {
+    const s = MONZAIRE_DUALSENSE;
+    for (const k of ["triggerStrength", "rumbleStrength", "hapticStrength", "engineHaptics"]) {
+      if (typeof o[k] === "number") s[k] = Math.max(0, Math.min(1.5, o[k]));
+    }
+    for (const k of ["adaptiveTriggers", "revLeds"]) if (typeof o[k] === "boolean") s[k] = o[k];
+    if (o.lightbar === "revs" || o.lightbar === "driver" || o.lightbar === "off") s.lightbar = o.lightbar;
   }
   /** Triggers free, motors still (on quit) */
   quiet() {
@@ -30761,6 +30772,30 @@ function setAutopilot(on) {
 function setAutoGearbox(on) {
   sim.autoGearbox = on;
 }
+function configure(json) {
+  const o = JSON.parse(json);
+  const patch = {};
+  for (const k of ["tcLevel", "tc2Level", "absLevel", "brakeBiasPct", "diffEntry", "diffMid", "diffExit", "engineMap", "ersMode"]) {
+    if (o[k] !== void 0) patch[k] = o[k];
+  }
+  if (Object.keys(patch).length) sim.setLiveTuner(patch);
+  if (typeof o.steeringAssist === "boolean") sim.gamepadAssistEnabled = o.steeringAssist;
+  dualSense.configure(o);
+  const st = sim.getLiveTunerState();
+  return {
+    tcLevel: st.tcLevel,
+    absLevel: st.absLevel,
+    brakeBiasPct: st.brakeBiasPct,
+    diffEntry: st.diffEntry,
+    diffMid: st.diffMid,
+    diffExit: st.diffExit,
+    engineMap: st.engineMap,
+    ersMode: st.ersMode,
+    hasErs: st.hasErs,
+    steeringAssist: sim.gamepadAssistEnabled,
+    car: sim.profile?.id ?? "lc26"
+  };
+}
 function steerLockDeg() {
   return sim.maxSteerAngleRad * (180 / Math.PI);
 }
@@ -30769,6 +30804,7 @@ function steerLockDeg() {
   CAR_FIELDS,
   HAPTIC_FIELDS,
   WHEEL_FIELDS,
+  configure,
   onColliders,
   quietPad,
   recover,

@@ -144,7 +144,7 @@ fn f3(v: &Value) -> [f32; 3] {
 
 impl LcProcess {
     /// `track`: an imported circuit's folder, else the built-in RISE Motordrome
-    pub fn start(track: Option<&std::path::Path>) -> Result<Self, String> {
+    pub fn start(track: Option<&std::path::Path>, car: &str) -> Result<Self, String> {
         let dir = sim_dir();
         if !dir.join("lc_sim.cjs").exists() {
             return Err(format!("{} has no lc_sim.cjs: run `npm install && npm run build` there", dir.display()));
@@ -154,6 +154,7 @@ impl LcProcess {
             Some(t) => cmd.env("MONZAIRE_TRACK", t),
             None => cmd.env_remove("MONZAIRE_TRACK"),
         };
+        cmd.env("MONZAIRE_CAR", car);
         let mut child = cmd
             .arg("server.cjs")
             .current_dir(&dir)
@@ -284,6 +285,19 @@ impl LcProcess {
     /// The game's HD haptics stream plays on the pad (LibreCorsa's feedback then leaves the rumble emulation off)
     pub fn set_hd_haptics(&mut self, on: bool) {
         self.call(if on { "H 1" } else { "H 0" });
+    }
+
+    /// The menu's settings (aids, the DualSense), one JSON object: see `configure` in sim-js/entry.ts
+    pub fn configure(&mut self, json: &str) {
+        let r = self.call(&format!("C {json}")).to_string();
+        if r.starts_with("err") {
+            eprintln!("physics settings: {r}");
+        }
+    }
+
+    /// Whether the player is driving (a paused session leaves the pad's effects off)
+    pub fn set_driving(&mut self, on: bool) {
+        self.call(if on { "D 1" } else { "D 0" });
     }
 
     /// Triggers free, motors still, lights off

@@ -35,9 +35,8 @@ pub struct CarModel {
     pub cameras: std::collections::HashMap<String, (Vec3, f32, f32)>,
 }
 
-/// The car to load: `MONZAIRE_CAR=<id>`, else `lc26` if imported, else none (the built-in car)
-pub fn find() -> Option<CarModel> {
-    let id = std::env::var("MONZAIRE_CAR").unwrap_or_else(|_| "lc26".into());
+/// The imported model of car `id`, if there is one (`none`: the built-in car)
+pub fn find(id: &str) -> Option<CarModel> {
     if id.is_empty() || id == "none" {
         return None;
     }
@@ -65,7 +64,7 @@ pub fn find() -> Option<CarModel> {
         .unwrap_or_default();
     Some(CarModel {
         cameras,
-        id: id.clone(),
+        id: id.to_string(),
         wheel_centres,
         tyre_radius: [radius("WHEEL_LF"), radius("WHEEL_LR")],
         tyre_half_width: [half("LF", 0.167), half("LR", 0.212)],

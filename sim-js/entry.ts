@@ -157,6 +157,39 @@ export function setAutoGearbox(on: boolean) {
 }
 
 /** The front tyres' steering lock (deg), for the drawn wheels */
+/**
+ * The menu's settings, one JSON object, any subset:
+ *  - car: tcLevel, absLevel (0 off .. 12), brakeBiasPct, diffEntry/diffMid/diffExit (1..12), engineMap, ersMode,
+ *    steeringAssist (the pad's steering help on or off)
+ *  - pad: triggerStrength, rumbleStrength, hapticStrength, engineHaptics (0..1.5), adaptiveTriggers, revLeds (bool),
+ *    lightbar ('revs' | 'driver' | 'off')
+ * Answers the car's tuner state after.
+ */
+export function configure(json: string) {
+  const o = JSON.parse(json) as Record<string, any>;
+  const patch: Record<string, unknown> = {};
+  for (const k of ['tcLevel', 'tc2Level', 'absLevel', 'brakeBiasPct', 'diffEntry', 'diffMid', 'diffExit', 'engineMap', 'ersMode']) {
+    if (o[k] !== undefined) patch[k] = o[k];
+  }
+  if (Object.keys(patch).length) sim.setLiveTuner(patch as any);
+  if (typeof o.steeringAssist === 'boolean') (sim as any).gamepadAssistEnabled = o.steeringAssist;
+  dualSense.configure(o);
+  const st = sim.getLiveTunerState();
+  return {
+    tcLevel: st.tcLevel,
+    absLevel: st.absLevel,
+    brakeBiasPct: st.brakeBiasPct,
+    diffEntry: st.diffEntry,
+    diffMid: st.diffMid,
+    diffExit: st.diffExit,
+    engineMap: st.engineMap,
+    ersMode: st.ersMode,
+    hasErs: st.hasErs,
+    steeringAssist: (sim as any).gamepadAssistEnabled,
+    car: (sim as any).profile?.id ?? 'lc26',
+  };
+}
+
 export function steerLockDeg() {
   return (sim as any).maxSteerAngleRad * (180 / Math.PI);
 }

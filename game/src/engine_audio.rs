@@ -27,7 +27,7 @@ pub struct EngineSound {
     oneshots: Vec<(String, Handle<AudioSource>)>,
     curve: [Vec<(f32, f32)>; 2],
     pop_min_rpm: f32,
-    master: f32,
+    pub master: f32,
     last_gear: i32,
     limiter_wait: f32,
     last_throttle: f32,

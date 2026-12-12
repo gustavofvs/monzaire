@@ -2,6 +2,7 @@
 //   I                              -> the circuit, one JSON line
 //   S dt th br stick kb up dn x b  -> one row of numbers (comma separated)
 //   R | V | A 0/1 | G 0/1          -> reset to grid | recover | autopilot | auto gearbox; answered "ok"
+//   C {json}                       -> the menu's settings (entry.ts configure); answers the car's tuner state
 const sim = require('./lc_sim.cjs');
 const rl = require('readline').createInterface({ input: process.stdin });
 const out = (s) => process.stdout.write(s + '\n');
@@ -24,6 +25,7 @@ rl.on('line', (line) => {
       case 'H': sim.setHdHaptics(a[1] === '1'); out('ok'); break;
       case 'D': sim.setDriving(a[1] === '1'); out('ok'); break;
       case 'Q': sim.quietPad(); out('ok'); break;
+      case 'C': out(JSON.stringify(sim.configure(line.slice(2)))); break;
       default: out('err unknown ' + a[0]);
     }
   } catch (e) {

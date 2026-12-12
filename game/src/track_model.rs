@@ -13,12 +13,11 @@ pub fn tracks_dir() -> PathBuf {
 
 /// The circuit to drive: `MONZAIRE_TRACK=<id>` (an imported one) or `rise` (the built-in RISE Motordrome); by
 /// default Sebring when it is imported
-pub fn chosen() -> Option<PathBuf> {
-    let id = std::env::var("MONZAIRE_TRACK").unwrap_or_else(|_| "sebring".into());
+pub fn dir_for(id: &str) -> Option<PathBuf> {
     if id.is_empty() || id == "rise" {
         return None;
     }
-    let dir = tracks_dir().join(&id);
+    let dir = tracks_dir().join(id);
     dir.join("track_data.json").exists().then_some(dir)
 }
 
