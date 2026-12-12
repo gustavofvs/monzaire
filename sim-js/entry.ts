@@ -227,6 +227,9 @@ export function startRace(json: string) {
   if (trackRoot) field.attachTrackRoot(trackRoot);
   field.raceLaps = Math.max(1, o.laps ?? 3);
   field.startRace(true);
+  // The lights run as a 3-2-1: five lights a second apart and out on the fifth (no random hold), so the countdown the
+  // game draws ends exactly on the start
+  (field as any).holdS = 0;
   rcSeen = 0;
   return { cars: field.peers().map((p) => ({ code: p.driverCode, color: p.teamColorHex })) };
 }

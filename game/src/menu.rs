@@ -81,6 +81,8 @@ pub struct Settings {
     pub race_laps: i32,
     pub race_skill: i32,
     pub race_grid: String,
+    /// The HUD's look: "neon" or "classic"
+    pub hud_style: String,
 }
 
 impl Default for Settings {
@@ -129,6 +131,7 @@ impl Default for Settings {
             race_laps: 3,
             race_skill: 80,
             race_grid: "back".into(),
+            hud_style: "neon".into(),
         }
     }
 }
@@ -175,7 +178,7 @@ impl Settings {
             "camera": self.camera, "fovOffset": self.fov_offset, "hud": self.hud, "help": self.help, "kmh": self.kmh,
             "hudMap": self.hud_map, "hudRadar": self.hud_radar, "hudTyres": self.hud_tyres, "hudGmeter": self.hud_gmeter,
             "hudPedals": self.hud_pedals, "hudMotion": self.hud_motion, "hudScale": self.hud_scale, "hudAccent": self.hud_accent, "hudOpacity": self.hud_opacity,
-            "raceOpponents": self.race_opponents, "raceLaps": self.race_laps, "raceSkill": self.race_skill, "raceGrid": self.race_grid,
+            "raceOpponents": self.race_opponents, "raceLaps": self.race_laps, "raceSkill": self.race_skill, "raceGrid": self.race_grid, "hudStyle": self.hud_style,
         })
     }
 
@@ -246,6 +249,7 @@ impl Settings {
         i("raceLaps", &mut self.race_laps);
         i("raceSkill", &mut self.race_skill);
         s("raceGrid", &mut self.race_grid);
+        s("hudStyle", &mut self.hud_style);
     }
 
     /// A graphics preset sets everything under it
@@ -558,6 +562,7 @@ impl Tab {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Key {
+    HudStyle,
     RaceOpponents,
     RaceLaps,
     RaceSkill,
@@ -820,7 +825,7 @@ fn items_for(screen: Screen) -> Vec<Item> {
             Tab::Graphics => &[Key::Quality, Key::Shadows, Key::Aa, Key::Bloom, Key::MotionBlur, Key::Reflections, Key::Fog, Key::SpeedFx],
             Tab::AudioVideo => &[Key::Volume],
             Tab::CameraHud => &[Key::Camera, Key::Fov],
-            Tab::Hud => &[Key::Hud, Key::HudMap, Key::HudRadar, Key::HudTyres, Key::HudGmeter, Key::HudPedals, Key::HudMotion, Key::HudAccent, Key::HudScale, Key::HudOpacity, Key::Units, Key::Help],
+            Tab::Hud => &[Key::Hud, Key::HudStyle, Key::HudMap, Key::HudRadar, Key::HudTyres, Key::HudGmeter, Key::HudPedals, Key::HudMotion, Key::HudAccent, Key::HudScale, Key::HudOpacity, Key::Units, Key::Help],
         };
         v.extend(keys.iter().map(|k| Item::Setting(*k)));
         v
@@ -949,6 +954,7 @@ fn row(item: &Item, s: &Settings) -> (String, Control) {
                 Key::Camera => ("Câmera inicial", Choice(camera_name(&s.camera).into())),
                 Key::Fov => ("Campo de visão", Slider((s.fov_offset + 15.0) / 35.0, format!("{:+.0}°", s.fov_offset))),
                 Key::Hud => ("Painel na tela", Toggle(s.hud)),
+                Key::HudStyle => ("Estilo do painel", Choice(if s.hud_style == "neon" { "Neon".into() } else { "Clássico".into() })),
                 Key::Help => ("Ajuda dos controles", Toggle(s.help)),
                 Key::Units => ("Velocidade em", Choice(if s.kmh { "km/h".into() } else { "mph".into() })),
                 Key::HudMap => ("Mapa do circuito", Toggle(s.hud_map > 0)),
@@ -971,6 +977,7 @@ fn change(k: Key, s: &mut Settings, dir: i32) {
     let stepi = |v: &mut i32, lo: i32, hi: i32| *v = (*v + dir).clamp(lo, hi);
     let stepf = |v: &mut f32, step: f32, lo: f32, hi: f32| *v = (((*v + dir as f32 * step) / step).round() * step).clamp(lo, hi);
     match k {
+        Key::HudStyle => s.hud_style = if s.hud_style == "neon" { "classic".into() } else { "neon".into() },
         Key::RaceOpponents => stepi(&mut s.race_opponents, 1, 15),
         Key::RaceLaps => stepi(&mut s.race_laps, 1, 50),
         Key::RaceSkill => s.race_skill = (s.race_skill + dir * 5).clamp(0, 100),

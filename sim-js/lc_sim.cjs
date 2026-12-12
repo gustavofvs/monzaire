@@ -80685,6 +80685,7 @@ function startRace(json) {
   if (trackRoot) field.attachTrackRoot(trackRoot);
   field.raceLaps = Math.max(1, o.laps ?? 3);
   field.startRace(true);
+  field.holdS = 0;
   rcSeen = 0;
   return { cars: field.peers().map((p) => ({ code: p.driverCode, color: p.teamColorHex })) };
 }

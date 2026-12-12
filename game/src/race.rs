@@ -400,7 +400,9 @@ fn update_hud(
     mut shown: Local<usize>,
 ) {
     let hud_on = settings.hud;
-    let in_lights = race.phase == "lights";
+    // The neon look draws its own 3-2-1 and list of places
+    let neon = settings.hud_style == "neon";
+    let in_lights = race.phase == "lights" && !neon;
     // Lights: red one by one, all out at the start
     for mut v in &mut lights_box {
         *v = if in_lights { Visibility::Inherited } else { Visibility::Hidden };
@@ -409,14 +411,14 @@ fn update_hud(
         let on = (l.0 as i64) < race.lights;
         c.0 = if on { CRIMSON } else { LIGHT_OFF };
     }
-    let go_on = race.phase == "racing" && race.since_go < 2.0;
+    let go_on = race.phase == "racing" && race.since_go < 2.0 && !neon;
     for (mut v, mut c) in &mut go {
         *v = if go_on { Visibility::Inherited } else { Visibility::Hidden };
         c.0 = GREEN.with_alpha((2.0 - race.since_go).clamp(0.0, 1.0));
     }
 
     // The tower: the top three, then the cars round yours
-    let show_tower = hud_on && !race.order.is_empty();
+    let show_tower = hud_on && !neon && !race.order.is_empty();
     for mut v in &mut tower {
         *v = if show_tower { Visibility::Inherited } else { Visibility::Hidden };
     }

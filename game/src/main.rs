@@ -21,6 +21,7 @@ mod hud;
 mod chase_camera;
 mod wheel_display;
 mod race;
+mod neon;
 mod lc_sim;
 mod lc_track;
 mod menu;
@@ -221,6 +222,7 @@ fn main() {
         .add_plugins(hud::HudPlugin)
         .add_plugins(wheel_display::WheelDisplayPlugin)
         .add_plugins(race::RacePlugin)
+        .add_plugins(neon::NeonPlugin)
         .add_systems(OnEnter(AppState::Driving), (menu::leave_menu, start_session, setup).chain())
         .add_systems(Update, (read_input, step_physics).chain().run_if(driving.clone()).run_if(running))
         .add_systems(Update, (sync_car, suspension_arms, follow_camera, modes::track_lap, modes::update_hud, modes::late_font, shot_run, apply_settings, session_command).chain().after(step_physics).run_if(driving.clone()))

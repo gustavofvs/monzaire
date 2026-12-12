@@ -179,7 +179,7 @@ struct Style {
 
 impl Style {
     fn of(s: &Settings) -> Self {
-        Style { on: s.hud, map: s.hud_map > 0, radar: s.hud_radar, tyres: s.hud_tyres, trace: s.hud_gmeter, delta: s.hud_pedals, motion: s.hud_motion, scale: s.hud_scale, accent: s.hud_accent, opacity: s.hud_opacity }
+        Style { on: s.hud && s.hud_style != "neon", map: s.hud_map > 0, radar: s.hud_radar, tyres: s.hud_tyres, trace: s.hud_gmeter, delta: s.hud_pedals, motion: s.hud_motion, scale: s.hud_scale, accent: s.hud_accent, opacity: s.hud_opacity }
     }
     fn px(&self, v: f32) -> Val {
         Val::Px(v * self.scale)
