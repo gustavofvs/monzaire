@@ -1,4 +1,8 @@
-"""Minimal FSB5 reader (PCM16 banks only) standing in for python-fsb5."""
+"""Minimal FSB5 reader standing in for python-fsb5: PCM16 banks directly; Vorbis banks (mode 15) through WAVs decoded
+beforehand by dump_vorbis.py + vdec, found in $FSB5_WAV_DIR by sample name."""
+import os
+import re
+import wave
 import struct
 from types import SimpleNamespace
 
@@ -45,6 +49,17 @@ class FSB5:
             end = heads[i + 1][2] if i + 1 < n else ds
             self.samples.append(SimpleNamespace(name=names[i], frequency=freq, channels=ch, samples=frames,
                                                 data=data[base + off:base + end]))
+
+        if mode == 15:
+            wav_dir = os.environ.get("FSB5_WAV_DIR")
+            if not wav_dir:
+                raise ValueError("Vorbis bank: set FSB5_WAV_DIR to the decoded WAVs")
+            for s in self.samples:
+                f = os.path.join(wav_dir, re.sub(r"[^A-Za-z0-9_]+", "_", s.name) + ".wav")
+                with wave.open(f) as w:
+                    s.channels, s.frequency, s.samples = w.getnchannels(), w.getframerate(), w.getnframes()
+                    s.data = w.readframes(s.samples)
+            self.header.mode = 2
 
     def rebuild_sample(self, s):
         if self.header.mode != 2:

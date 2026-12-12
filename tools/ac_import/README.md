@@ -9,5 +9,11 @@ Never read or decrypt `data.acd`; never convert a model whose kn5 is protected (
    `extras.cameras.cockpit` in the GLB if the eye sits badly.
 3. Sound: `python -I run_bank.py shim <LibreCorsa MIT>/scripts/audio list <bank>` lists samples; estimate root RPMs from
    pitch, write a config like LibreCorsa's `car_configs.json`, then `python -I port_sound.py shim <...>/scripts/audio
-   cfg.json`. The shim reads PCM16 FSB5 only (Vorbis samples need python-fsb5 + ffmpeg) and writes WAV loops.
+   cfg.json`. The shim writes WAV loops. PCM16 FSB5 samples are read directly. Vorbis ones (mode 15) are decoded first,
+   without libvorbis or ffmpeg:
+   - get `fsb5/vorbis_headers.py` from github.com/HearthSim/python-fsb5 (MIT; a table of the setup headers FMOD strips,
+     read only as data with `ast.literal_eval`)
+   - `python -I dump_vorbis.py <bank> vorbis_headers.py vpk/` writes each sample's headers and packets
+   - `cargo build --release --offline` in `vdec/` (lewton), then `vdec vpk/<name>.vpk wav/<name>.wav` for each
+   - run `port_sound.py` with `FSB5_WAV_DIR=wav/`
 4. Add a physics profile in `sim-js/src/monzaire/cars/`, a `CarInfo` in `game/src/menu.rs`, and `car.json` + `CREDITS.txt`.

@@ -1,0 +1,6 @@
+[package]
+name = "vdec"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+lewton = "0.10.2"
