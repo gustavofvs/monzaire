@@ -16,4 +16,6 @@ Never read or decrypt `data.acd`; never convert a model whose kn5 is protected (
    - `python -I dump_vorbis.py <bank> vorbis_headers.py vpk/` writes each sample's headers and packets
    - `cargo build --release --offline` in `vdec/` (lewton), then `vdec vpk/<name>.vpk wav/<name>.wav` for each
    - run `port_sound.py` with `FSB5_WAV_DIR=wav/`
+   Or, for a bank whose events are readable (most are), the same automatic port LibreCorsa's importer does:
+   `tools/ac_import/port_bank.sh <id> <bank> <limiter rpm> [idle rpm] [turbo 0|1]` (LibreCorsa's offline toolchain).
 4. Add a physics profile in `sim-js/src/monzaire/cars/`, a `CarInfo` in `game/src/menu.rs`, and `car.json` + `CREDITS.txt`.

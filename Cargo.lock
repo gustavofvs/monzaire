@@ -3700,6 +3700,8 @@ dependencies = [
  "block2 0.6.2",
  "cpal",
  "glam 0.30.10",
+ "hound",
+ "lewton",
  "monzaire_physics",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
