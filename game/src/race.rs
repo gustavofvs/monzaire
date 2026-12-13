@@ -173,7 +173,7 @@ impl Plugin for RacePlugin {
     fn build(&self, app: &mut App) {
         let driving = || in_state(crate::menu::AppState::Driving).and_then(resource_exists::<Race>);
         app.add_systems(OnEnter(crate::menu::AppState::Driving), start.after(crate::setup))
-            .add_systems(Update, (follow, spawn_rivals, place_rivals, rival_shadows, spawn_hud, update_hud, map_dots).chain().after(crate::step_physics).run_if(driving()));
+            .add_systems(Update, (follow, spawn_rivals, place_rivals, rival_shadows, rig_rival_wheels, roll_rival_wheels, spawn_hud, update_hud, map_dots).chain().after(crate::step_physics).run_if(driving()));
     }
 }
 
@@ -272,6 +272,57 @@ fn place_rivals(race: Res<Race>, car: Res<crate::CarState>, mut cars: Query<(&Ri
         };
         if *v != want {
             *v = want;
+        }
+    }
+}
+
+/// A rival's wheel (its rim or tyre node), turned about its axle; `base` is how the model put it
+#[derive(Component)]
+struct RivalSpin {
+    car: usize,
+    base: Quat,
+}
+
+/// Finds each rival's rims and tyres by name as its model comes in, once per node
+fn rig_rival_wheels(mut commands: Commands, nodes: Query<(Entity, &Name, &Transform), Added<Name>>, parents: Query<&ChildOf>, rivals: Query<&RivalCar>) {
+    for (e, name, t) in &nodes {
+        let n = name.as_str();
+        if !(n.starts_with("WHEEL_") && (n.ends_with("_RIM") || n.ends_with("_TYRE"))) {
+            continue;
+        }
+        if let Some(car) = parents.iter_ancestors(e).find_map(|a| rivals.get(a).ok()) {
+            commands.entity(e).insert(RivalSpin { car: car.0, base: t.rotation });
+        }
+    }
+}
+
+/// Past this a turning wheel cannot be told from a still one, so it is left alone
+const RIVAL_SPIN_M: f32 = 90.0;
+
+/// Rolls the rivals' wheels by how far each car moved along its own nose since the last frame. Cheap: one angle
+/// per car, and only the wheels of the cars near you are touched
+fn roll_rival_wheels(
+    race: Res<Race>,
+    car: Res<crate::CarState>,
+    model: Option<Res<crate::car_model::CarModel>>,
+    mut roll: Local<Vec<(f32, Vec3, bool)>>,
+    mut wheels: Query<(&RivalSpin, &mut Transform)>,
+) {
+    let radius = model.map(|m| m.tyre_radius[0]).filter(|r| *r > 0.2).unwrap_or(0.34);
+    roll.resize(race.cars.len(), (0.0, Vec3::ZERO, false));
+    for (i, (_, _, p, q)) in race.cars.iter().enumerate() {
+        let (angle, last, near) = &mut roll[i];
+        let moved = (*p - *last).dot(*q * Vec3::Z);
+        // A teleport (the grid, a reset) is not a roll
+        if moved.abs() < 5.0 {
+            *angle = (*angle + moved / radius).rem_euclid(std::f32::consts::TAU);
+        }
+        *last = *p;
+        *near = p.distance(car.position) < RIVAL_SPIN_M;
+    }
+    for (w, mut t) in &mut wheels {
+        if let Some((angle, _, true)) = roll.get(w.car) {
+            t.rotation = w.base * Quat::from_rotation_x(*angle);
         }
     }
 }
@@ -418,7 +469,10 @@ fn update_hud(
     let hud_on = settings.hud;
     // The neon look draws its own 3-2-1 and list of places
     let neon = settings.hud_style == "neon";
-    let in_lights = race.phase == "lights" && !neon;
+    // The single-seater HUD keeps the start lights but draws its own running order
+    let own_tower = neon || settings.hud_style == "f1";
+    // LibreCorsa's own HUD page (crate::webhud) draws its start lights
+    let in_lights = race.phase == "lights" && !neon && !crate::webhud::on(&settings);
     // Lights: red one by one, all out at the start
     for mut v in &mut lights_box {
         *v = if in_lights { Visibility::Inherited } else { Visibility::Hidden };
@@ -434,7 +488,7 @@ fn update_hud(
     }
 
     // The tower: the top three, then the cars round yours
-    let show_tower = hud_on && !neon && !race.order.is_empty();
+    let show_tower = hud_on && !own_tower && !race.order.is_empty();
     for mut v in &mut tower {
         *v = if show_tower { Visibility::Inherited } else { Visibility::Hidden };
     }

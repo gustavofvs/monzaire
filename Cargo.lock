@@ -3697,9 +3697,13 @@ name = "monzaire"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "block2 0.6.2",
  "cpal",
  "glam 0.30.10",
  "monzaire_physics",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
  "serde_json",
 ]
 

@@ -22,6 +22,9 @@ mod chase_camera;
 mod wheel_display;
 mod race;
 mod neon;
+mod f1like;
+mod webhud;
+mod render_scale;
 mod loading;
 mod lc_sim;
 mod lc_track;
@@ -224,14 +227,14 @@ fn main() {
         .add_plugins(hud::HudPlugin)
         .add_plugins(wheel_display::WheelDisplayPlugin)
         .add_plugins(race::RacePlugin)
-        .add_plugins(neon::NeonPlugin)
+        .add_plugins((neon::NeonPlugin, f1like::F1LikePlugin, webhud::WebHudPlugin))
         .add_plugins(loading::LoadingPlugin)
         .add_systems(OnEnter(AppState::Driving), (menu::leave_menu, start_session, setup).chain())
         .add_systems(Update, (read_input, step_physics).chain().run_if(driving.clone()).run_if(running))
-        .add_systems(Update, (sync_car, suspension_arms, follow_camera, modes::track_lap, modes::update_hud, modes::late_font, shot_run, apply_settings, session_command).chain().after(step_physics).run_if(driving.clone()))
+        .add_systems(Update, (sync_car, suspension_arms, follow_camera, modes::track_lap, modes::update_hud, modes::late_font, shot_run, bench, apply_settings, session_command).chain().after(step_physics).run_if(driving.clone()))
         .add_systems(Update, (graphics::speed_post, graphics::speed_streaks).after(follow_camera).run_if(in_state(AppState::Driving)))
         .add_systems(PostUpdate, graphics::cull_far_props.run_if(in_state(AppState::Driving)))
-        .add_systems(Update, (track_model::prepare, car_model::rig, car_model::animate, update_tyres, tyre_visual::fly_marbles, engine_audio::update).chain().after(sync_car).run_if(driving))
+        .add_systems(Update, (render_scale::follow, track_model::prepare, track_model::budget, car_model::rig, car_model::animate, update_tyres, tyre_visual::fly_marbles, engine_audio::update).chain().after(sync_car).run_if(driving))
         .run();
 }
 
@@ -304,12 +307,10 @@ fn apply_settings(
     }
     drive.sim.configure(&settings.physics_json());
     drive.sim.set_auto_gearbox(settings.auto_gearbox);
-    // Retina screens: only Ultra draws every physical pixel (four times the work); the rest draw at the window's
-    // own size, which is what keeps the frame rate up on a laptop
+    // The window always draws at the screen's own scale; the 3D view's resolution is `render_scale`'s
     if let Ok(mut w) = window.single_mut() {
-        let want = if settings.quality == 3 { None } else { Some(1.0) };
-        if w.resolution.scale_factor_override() != want {
-            w.resolution.set_scale_factor_override(want);
+        if w.resolution.scale_factor_override().is_some() {
+            w.resolution.set_scale_factor_override(None);
         }
     }
     let sun_e = sun.iter().next().map(|(e, _)| e);
@@ -422,8 +423,57 @@ pub fn setup(
     }
 }
 
+/// `MONZAIRE_BENCH=1` with the screenshot run: the chase camera only, no pictures but one at the end, and the frame
+/// times from 8 s to 38 s of driving summed up in one line (`BENCH ...`), then quit
+fn bench(time: Res<Time>, drive: Res<Drive>, mut mode: ResMut<CameraMode>, mut frames: Local<Vec<f32>>, mut exit: MessageWriter<AppExit>, mut done: Local<bool>, mut tail: Local<u32>, mut commands: Commands, run: Option<Res<ShotRun>>, windows: Query<&Window>) {
+    if std::env::var("MONZAIRE_BENCH").is_err() {
+        return;
+    }
+    if *done {
+        // A few frames for the last picture to reach the disk
+        *tail += 1;
+        if *tail > 30 {
+            exit.write(AppExit::Success);
+        }
+        return;
+    }
+    // `MONZAIRE_BENCH_CAM`: which camera to measure
+    if let Ok(c) = std::env::var("MONZAIRE_BENCH_CAM") {
+        let want = match c.as_str() {
+            "cockpit" => CameraMode::Cockpit,
+            "dash" => CameraMode::Dash,
+            "tcam" => CameraMode::TCam,
+            "tv" => CameraMode::TV,
+            "heli" => CameraMode::Helicopter,
+            "shoulder" => CameraMode::Shoulder,
+            _ => CameraMode::Chase,
+        };
+        if *mode != want {
+            *mode = want;
+        }
+    }
+    if drive.elapsed > 8.0 && drive.elapsed <= 38.0 {
+        frames.push(time.delta_secs() * 1000.0);
+    } else if drive.elapsed > 38.0 {
+        *done = true;
+        let mut v = frames.clone();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let n = v.len().max(1);
+        let avg = v.iter().sum::<f32>() / n as f32;
+        let p99 = v[(n * 99 / 100).min(n - 1)];
+        let px = windows.iter().next().map(|w| (w.physical_width(), w.physical_height())).unwrap_or_default();
+        println!("BENCH fps {:.1}  frame {:.1} ms  1% low {:.1} fps  worst {:.1} ms  frames {}  {}x{} px", 1000.0 / avg, avg, 1000.0 / p99, v.last().copied().unwrap_or(0.0), n, px.0, px.1);
+        if let Some(run) = run {
+            commands.spawn(Screenshot::primary_window()).observe(save_to_disk(run.dir.join("bench.png")));
+        }
+    }
+}
+
 fn shot_run(mut commands: Commands, drive: Res<Drive>, circuit: Res<Circuit>, run: Option<ResMut<ShotRun>>, mut mode: ResMut<CameraMode>, mut exit: MessageWriter<AppExit>) {
     let Some(mut run) = run else { return };
+    if std::env::var("MONZAIRE_BENCH").is_ok() {
+        return;
+    }
     if drive.elapsed < run.next {
         return;
     }
@@ -731,7 +781,10 @@ fn follow_camera(
         head.vel = v;
     }
     head.last_pos = Some(pos);
-    let yaw_rate = if head.last_fwd.length_squared() > 0.5 { head.last_fwd.cross(flat_fwd).y.asin() / dt } else { 0.0 };
+    if !(head.vel.is_finite() && head.accel.is_finite() && head.offset.is_finite() && head.offset_vel.is_finite() && head.look.is_finite()) {
+        *head = Head { last_pos: Some(pos), ..default() };
+    }
+    let yaw_rate = if head.last_fwd.length_squared() > 0.5 { head.last_fwd.cross(flat_fwd).y.clamp(-1.0, 1.0).asin() / dt } else { 0.0 };
     head.last_fwd = flat_fwd;
     // The head on its neck: a spring, pushed against the acceleration (back under power, forward on the brakes,
     // out of the corner), in the car's frame
@@ -752,20 +805,25 @@ fn follow_camera(
         CameraMode::Chase => {
             // LibreCorsa's dynamic chase camera
             let wheelbase = model.map(|m| (m.wheel_centres[0].z - m.wheel_centres[2].z).abs()).filter(|w| *w > 1.5).unwrap_or(3.0);
-            let o = chase.update(
-                dt,
-                &chase_camera::ChaseInput {
-                    car_pos: pos,
-                    car_rot: rot,
-                    car_vel: head.vel,
-                    long_g: drive.frame.long_g,
-                    lat_g: drive.frame.lat_g,
-                    vert_g: 1.0 + head.accel.y / 9.81,
-                    wheelbase,
-                    cg_height: 0.3,
-                    boost: drive.frame.boost,
-                },
-            );
+            // Anything not a number in (the physics' first frames, a teleport) would stick in the camera's smoothing
+            // for good: the view went flat fog
+            let fin = |x: f32| if x.is_finite() { x } else { 0.0 };
+            let input = chase_camera::ChaseInput {
+                car_pos: pos,
+                car_rot: rot,
+                car_vel: if head.vel.is_finite() { head.vel } else { Vec3::ZERO },
+                long_g: fin(drive.frame.long_g),
+                lat_g: fin(drive.frame.lat_g),
+                vert_g: 1.0 + fin(head.accel.y) / 9.81,
+                wheelbase,
+                cg_height: 0.3,
+                boost: drive.frame.boost,
+            };
+            let mut o = chase.update(dt, &input);
+            if !(o.position.is_finite() && o.look_at.is_finite() && o.up.is_finite() && o.fov_deg.is_finite()) {
+                *chase = default();
+                o = chase.update(dt, &input);
+            }
             *t = Transform::from_translation(o.position).looking_at(o.look_at, o.up);
             o.fov_deg
         }

@@ -301,3 +301,22 @@ export function raceFrame() {
     })),
   };
 }
+
+/**
+ * LibreCorsa's own telemetry object, with the race's status on it as its in-race HUD gets it (drive-session.ts): what
+ * LibreCorsa's HUD layouts read, handed as is to the HUD page the game draws over its window
+ */
+export function telemetryJson(): string {
+  const t = (sim as any).telemetry;
+  t.race = field ? (field as any).status() : undefined;
+  return JSON.stringify(t);
+}
+
+/** The circuit for the HUD's map (HudMapSource) */
+export function hudMap(): string {
+  return JSON.stringify({
+    totalLengthM: track.totalLengthM,
+    pointToPoint: (track as any).pointToPoint,
+    samples: track.samples.map((s: any) => ({ position: { x: s.position.x, z: s.position.z }, sector: s.sector })),
+  });
+}

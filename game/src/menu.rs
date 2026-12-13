@@ -131,7 +131,7 @@ impl Default for Settings {
             race_laps: 3,
             race_skill: 80,
             race_grid: "back".into(),
-            hud_style: "classic".into(),
+            hud_style: "f1".into(),
         }
     }
 }
@@ -187,7 +187,7 @@ impl Settings {
             "camera": self.camera, "fovOffset": self.fov_offset, "hud": self.hud, "help": self.help, "kmh": self.kmh,
             "hudMap": self.hud_map, "hudRadar": self.hud_radar, "hudTyres": self.hud_tyres, "hudGmeter": self.hud_gmeter,
             "hudPedals": self.hud_pedals, "hudMotion": self.hud_motion, "hudScale": self.hud_scale, "hudAccent": self.hud_accent, "hudOpacity": self.hud_opacity,
-            "raceOpponents": self.race_opponents, "raceLaps": self.race_laps, "raceSkill": self.race_skill, "raceGrid": self.race_grid, "hudLook": self.hud_style,
+            "raceOpponents": self.race_opponents, "raceLaps": self.race_laps, "raceSkill": self.race_skill, "raceGrid": self.race_grid, "hudPanel": self.hud_style,
         })
     }
 
@@ -258,7 +258,7 @@ impl Settings {
         i("raceLaps", &mut self.race_laps);
         i("raceSkill", &mut self.race_skill);
         s("raceGrid", &mut self.race_grid);
-        s("hudLook", &mut self.hud_style);
+        s("hudPanel", &mut self.hud_style);
     }
 
     /// A graphics preset sets everything under it
@@ -793,7 +793,7 @@ const TERTIARY: Color = Color::srgba(0.92, 0.95, 1.0, 0.4);
 const ROW_FOCUS: Color = Color::srgba(1.0, 1.0, 1.0, 0.09);
 const SEPARATOR: Color = Color::srgba(1.0, 1.0, 1.0, 0.16);
 /// A menu block at rest: dark glass
-const STRIP_IDLE: Color = Color::srgba(0.03, 0.035, 0.05, 0.72);
+const STRIP_IDLE: Color = Color::NONE;
 const FILL: Color = Color::srgba(1.0, 1.0, 1.0, 0.2);
 
 /// San Francisco, the Mac's own system font, read from the system at start (never shipped with the game)
@@ -975,7 +975,7 @@ fn row(item: &Item, s: &Settings) -> (String, Control) {
                 Key::Camera => ("Câmera inicial", Choice(camera_name(&s.camera).into())),
                 Key::Fov => ("Campo de visão", Slider((s.fov_offset + 15.0) / 35.0, format!("{:+.0}°", s.fov_offset))),
                 Key::Hud => ("Painel na tela", Toggle(s.hud)),
-                Key::HudStyle => ("Estilo do painel", Choice(if s.hud_style == "neon" { "Moderno".into() } else { "Clássico".into() })),
+                Key::HudStyle => ("Estilo do painel", Choice(match s.hud_style.as_str() { "neon" => "Moderno".into(), "f1" => "Monoposto".into(), _ => "Clássico".into() })),
                 Key::Help => ("Ajuda dos controles", Toggle(s.help)),
                 Key::Units => ("Velocidade em", Choice(if s.kmh { "km/h".into() } else { "mph".into() })),
                 Key::HudMap => ("Mapa do circuito", Toggle(s.hud_map > 0)),
@@ -998,7 +998,7 @@ fn change(k: Key, s: &mut Settings, dir: i32) {
     let stepi = |v: &mut i32, lo: i32, hi: i32| *v = (*v + dir).clamp(lo, hi);
     let stepf = |v: &mut f32, step: f32, lo: f32, hi: f32| *v = (((*v + dir as f32 * step) / step).round() * step).clamp(lo, hi);
     match k {
-        Key::HudStyle => s.hud_style = if s.hud_style == "neon" { "classic".into() } else { "neon".into() },
+        Key::HudStyle => s.hud_style = match s.hud_style.as_str() { "f1" => "classic".into(), "classic" => "neon".into(), _ => "f1".into() },
         Key::RaceOpponents => stepi(&mut s.race_opponents, 1, 15),
         Key::RaceLaps => stepi(&mut s.race_laps, 1, 50),
         Key::RaceSkill => s.race_skill = (s.race_skill + dir * 5).clamp(0, 100),
@@ -1113,7 +1113,27 @@ fn wallpaper() -> BackgroundGradient {
 #[derive(Component)]
 struct LiquidGlass(f32);
 
+/// The one backing the interface uses: no box, a soft dark haze that fades out to nothing before the edge, just
+/// enough to read over the picture
+pub fn soft_fade(alpha: f32) -> BackgroundGradient {
+    let d = |a: f32| Color::srgba(0.0, 0.004, 0.012, a);
+    BackgroundGradient(vec![Gradient::Radial(RadialGradient::new(
+        UiPosition::CENTER,
+        RadialGradientShape::Ellipse(Val::Percent(62.0), Val::Percent(62.0)),
+        vec![ColorStop::auto(d(alpha)), ColorStop::new(d(alpha * 0.7), Val::Percent(55.0)), ColorStop::auto(d(0.0))],
+    ))])
+}
+
+/// The same haze along one side: strongest at `from`, gone at the far side
+pub fn side_fade(alpha: f32, angle: f32) -> BackgroundGradient {
+    let d = |a: f32| Color::srgba(0.0, 0.004, 0.012, a);
+    BackgroundGradient(vec![Gradient::Linear(LinearGradient::new(angle, vec![ColorStop::auto(d(alpha)), ColorStop::new(d(alpha * 0.55), Val::Percent(60.0)), ColorStop::auto(d(0.0))]))])
+}
+
 fn glass_fill(tint: f32, angle: f32) -> BackgroundGradient {
+    let _ = angle;
+    return soft_fade((tint * 0.8).clamp(0.25, 0.5));
+    #[allow(unreachable_code)]
     let w = |a: f32| Color::srgba(1.0, 1.0, 1.0, a * 0.35);
     BackgroundGradient(vec![
         Gradient::Linear(LinearGradient::new(angle, vec![ColorStop::auto(w(0.35)), ColorStop::new(w(0.0), Val::Percent(45.0)), ColorStop::auto(w(0.15))])),
@@ -1125,8 +1145,7 @@ fn glass(px: f32) -> impl Bundle {
     (
         LiquidGlass(0.6),
         glass_fill(0.5, 0.6),
-        BorderColor::all(Color::srgba(0.6, 0.85, 1.0, 0.35)),
-        BoxShadow::new(Color::srgba(0.0, 0.0, 0.0, 0.12), Val::Px(0.0), Val::Px(20.0), Val::Px(0.0), Val::Px(60.0)),
+        BorderColor::all(Color::NONE),
         Node { padding: UiRect::all(Val::Px(px)), border: UiRect::all(Val::Px(1.0)), border_radius: radius(28.0), flex_direction: FlexDirection::Column, ..default() },
     )
 }
@@ -1302,7 +1321,7 @@ fn strip_with(parent: &mut ChildSpawnerCommands, rows: &[(usize, Item)], spread:
                 for (i, _) in rows {
                     r.spawn((
                         item_bundle(*i, RowStyle::Strip, Node { flex_direction: FlexDirection::Column, justify_content: JustifyContent::FlexEnd, flex_grow: if spread { 1.0 } else { 0.0 }, flex_basis: Val::Px(0.0), min_width: Val::Px(150.0), height: Val::Px(if tall { 128.0 } else { 78.0 }), align_items: if tall { AlignItems::Center } else { AlignItems::FlexStart }, padding: UiRect::new(Val::Px(16.0), Val::Px(16.0), Val::Px(10.0), Val::Px(12.0)), border: UiRect::all(Val::Px(1.0)), ..default() }, STRIP_IDLE),
-                        BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.16)),
+                        BorderColor::all(Color::NONE),
                     ))
                     .with_children(|c| {
                         c.spawn((Underline(*i), Node { position_type: PositionType::Absolute, top: Val::Px(0.0), left: Val::Px(0.0), width: Val::Percent(0.0), height: Val::Px(3.0), ..default() }, BackgroundColor(ACCENT)));
@@ -1345,7 +1364,7 @@ const GARAGE_STATS: [&str; 4] = ["Potência", "Velocidade máxima", "Aceleraçã
 fn garage_panel(root: &mut ChildSpawnerCommands) {
     root.spawn((
         Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(116.0), width: Val::Px(360.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(12.0), padding: UiRect::all(Val::Px(22.0)), border: UiRect::left(Val::Px(3.0)), ..default() },
-        BackgroundColor(Color::srgba(0.02, 0.022, 0.03, 0.97)),
+        side_fade(0.62, std::f32::consts::FRAC_PI_2),
         BorderColor::all(ACCENT),
         Enter(0.0),
         UiTransform::IDENTITY,
@@ -1428,10 +1447,10 @@ fn garage(menu: Res<Menu>, settings: Res<Settings>, mut texts: Query<(&Garage, O
     for (t, colour, bg) in &mut tabs {
         let on = t.0 == section;
         if let Some(mut c) = colour {
-            c.0 = if on { Color::srgb(0.02, 0.02, 0.04) } else { SECONDARY };
+            c.0 = if on { LABEL } else { TERTIARY };
         }
         if let Some(mut b) = bg {
-            b.0 = if on { LABEL } else { Color::NONE };
+            b.0 = if on { Color::srgba(1.0, 1.0, 1.0, 0.07) } else { Color::NONE };
         }
     }
     for (g, text, node) in &mut texts {
@@ -1595,7 +1614,7 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
                 }); }
                 // What it is, small: top right for a car; for a circuit, top left, so nothing lies over its map
                 let side = if car { Node { position_type: PositionType::Absolute, right: Val::Px(90.0), top: Val::Px(116.0), width: Val::Px(400.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), padding: UiRect::all(Val::Px(22.0)), ..default() } } else { Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(120.0), width: Val::Px(520.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default() } };
-                root.spawn((side, BackgroundColor(if car { Color::srgba(0.02, 0.022, 0.03, 0.97) } else { Color::NONE }), Enter(0.0), UiTransform::IDENTITY)).with_children(|d| {
+                root.spawn((side, if car { side_fade(0.55, -std::f32::consts::FRAC_PI_2) } else { BackgroundGradient::default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|d| {
                     if car {
                         d.spawn((Detail::Specs, text("", 15.0, FontWeight::SEMIBOLD, LABEL)));
                         d.spawn((Detail::Behaviour, text("", 15.0, FontWeight::NORMAL, SECONDARY)));
@@ -2145,7 +2164,7 @@ fn animate(
                 bg.0 = mix(Color::NONE, ACCENT.with_alpha(0.16), f);
             }
             RowStyle::Strip => {
-                bg.0 = mix(STRIP_IDLE, Color::srgb(0.97, 0.98, 1.0), f);
+                bg.0 = mix(STRIP_IDLE, Color::srgba(1.0, 1.0, 1.0, 0.07), f);
                 tr.translation = Val2::px(0.0, -10.0 * f);
             }
             RowStyle::Line => {
@@ -2164,7 +2183,7 @@ fn animate(
         n.width = Val::Percent(focus.get(&u.0).copied().unwrap_or(0.0) * 100.0);
     }
     for (l, mut c) in &mut strip_labels {
-        c.0 = mix(SECONDARY, Color::srgb(0.02, 0.02, 0.04), focus.get(&l.0).copied().unwrap_or(0.0));
+        c.0 = mix(TERTIARY, LABEL, focus.get(&l.0).copied().unwrap_or(0.0));
     }
     for (mut e, mut tr) in &mut enter {
         e.0 = (e.0 + dt / 0.3).min(1.0);

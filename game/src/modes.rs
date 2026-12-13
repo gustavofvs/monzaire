@@ -325,7 +325,7 @@ fn secs(t: f64) -> String {
 
 pub fn update_hud(drive: Res<Drive>, timing: Res<Timing>, records: Res<Records>, settings: Res<Settings>, mut q: Query<(&Field, Option<&mut Text>, Option<&mut TextColor>, Option<&mut BackgroundColor>)>, mut vis: Query<&mut Visibility, With<TimingHud>>) {
     for mut v in &mut vis {
-        *v = if settings.hud { Visibility::Inherited } else { Visibility::Hidden };
+        *v = if settings.hud && settings.hud_style != "f1" { Visibility::Inherited } else { Visibility::Hidden };
     }
     let lap_now = timing.running.then(|| drive.elapsed - timing.start);
     for (field, text, colour, bg) in &mut q {

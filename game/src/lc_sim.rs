@@ -126,6 +126,10 @@ pub struct LcProcess {
     pending_race: bool,
     last: Frame,
     race_line: String,
+    /// LibreCorsa's telemetry asked with each step, for its HUD page (`T`), and the last one read
+    pub want_hud: bool,
+    pending_hud: bool,
+    hud_line: String,
     car_fields: usize,
     wheel_fields: usize,
     haptic_fields: usize,
@@ -192,7 +196,7 @@ impl LcProcess {
             .map_err(|e| format!("could not start Node for the physics: {e}"))?;
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
-        Ok(Self { child, stdin, stdout, line: String::new(), pending: false, pending_race: false, last: Frame::default(), race_line: String::new(), car_fields: 28, wheel_fields: 12, haptic_fields: 0 })
+        Ok(Self { child, stdin, stdout, line: String::new(), pending: false, pending_race: false, last: Frame::default(), race_line: String::new(), want_hud: false, pending_hud: false, hud_line: String::new(), car_fields: 28, wheel_fields: 12, haptic_fields: 0 })
     }
 
     fn call(&mut self, cmd: &str) -> &str {
@@ -262,6 +266,10 @@ impl LcProcess {
             self.pending_race = false;
             self.race_line = self.read();
         }
+        if self.pending_hud {
+            self.pending_hud = false;
+            self.hud_line = self.read();
+        }
     }
 
     /// Steps the physics without waiting for it: returns the step sent last frame and sends this frame's, which the
@@ -273,9 +281,13 @@ impl LcProcess {
             if race {
                 let _ = writeln!(self.stdin, "F");
             }
+            if self.want_hud {
+                let _ = writeln!(self.stdin, "T");
+            }
             let _ = self.stdin.flush();
             self.pending = true;
             self.pending_race = race;
+            self.pending_hud = self.want_hud;
             self.collect();
         } else {
             self.collect();
@@ -284,10 +296,24 @@ impl LcProcess {
         if race {
             let _ = writeln!(self.stdin, "F");
         }
+        if self.want_hud {
+            let _ = writeln!(self.stdin, "T");
+        }
         let _ = self.stdin.flush();
         self.pending = true;
         self.pending_race = race;
+        self.pending_hud = self.want_hud;
         self.last
+    }
+
+    /// LibreCorsa's telemetry (JSON) that came with the last step read, once
+    pub fn hud_take(&mut self) -> String {
+        std::mem::take(&mut self.hud_line)
+    }
+
+    /// The circuit for LibreCorsa's HUD map (JSON)
+    pub fn hud_map(&mut self) -> String {
+        self.call("M").to_string()
     }
 
     /// The race frame that came with the last step read

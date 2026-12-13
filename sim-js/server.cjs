@@ -31,6 +31,9 @@ rl.on('line', (line) => {
       case 'P': out(JSON.stringify(sim.startRace(line.slice(2)))); break;
       case 'F': out(JSON.stringify(sim.raceFrame())); break;
       case 'E': sim.endRace(); out('ok'); break;
+      // LibreCorsa's HUD page: T its telemetry this frame, M the circuit for its map
+      case 'T': out(sim.telemetryJson()); break;
+      case 'M': out(sim.hudMap()); break;
       default: out('err unknown ' + a[0]);
     }
   } catch (e) {

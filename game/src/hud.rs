@@ -13,7 +13,7 @@
 use crate::lc_track::Circuit;
 use crate::menu::Settings;
 use crate::modes::Timing;
-use crate::{CarState, Drive, MainCamera};
+use crate::{CarState, Drive};
 use bevy::prelude::*;
 use std::f32::consts::PI;
 
@@ -165,6 +165,7 @@ struct InvalidTag;
 /// Everything the HUD's layout depends on: a change rebuilds it
 #[derive(PartialEq, Clone, Copy)]
 struct Style {
+    f1: bool,
     on: bool,
     map: bool,
     radar: bool,
@@ -179,7 +180,7 @@ struct Style {
 
 impl Style {
     fn of(s: &Settings) -> Self {
-        Style { on: s.hud && s.hud_style != "neon", map: s.hud_map > 0, radar: s.hud_radar, tyres: s.hud_tyres, trace: s.hud_gmeter, delta: s.hud_pedals, motion: s.hud_motion, scale: s.hud_scale, accent: s.hud_accent, opacity: s.hud_opacity }
+        Style { f1: s.hud_style == "f1", on: s.hud && s.hud_style != "neon" && s.hud_style != "f1", map: s.hud_map > 0, radar: s.hud_radar, tyres: s.hud_tyres, trace: s.hud_gmeter, delta: s.hud_pedals, motion: s.hud_motion, scale: s.hud_scale, accent: s.hud_accent, opacity: s.hud_opacity }
     }
     fn px(&self, v: f32) -> Val {
         Val::Px(v * self.scale)
@@ -193,9 +194,8 @@ impl Style {
     /// HUD glass: void at 74 % (the opacity setting moves it), a white/7 hairline
     fn glass(&self, radius: f32) -> impl Bundle {
         (
-            BackgroundColor(VOID.with_alpha((0.74 * self.opacity / 0.6).clamp(0.3, 0.95))),
-            BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.07)),
-            BoxShadow::new(Color::srgba(0.0, 0.0, 0.0, 0.45), Val::Px(0.0), Val::Px(10.0), Val::Px(0.0), Val::Px(30.0)),
+            crate::menu::soft_fade((0.5 * self.opacity / 0.6).clamp(0.2, 0.7)),
+            BorderColor::all(Color::NONE),
             Node { border: UiRect::all(Val::Px(1.0)), border_radius: BorderRadius::all(self.px(radius)), ..default() },
         )
     }
@@ -203,7 +203,7 @@ impl Style {
 
 /// Dark glass, used by other panels too
 pub fn glass(a: f32) -> impl Bundle {
-    (BackgroundColor(VOID.with_alpha((a * 1.2).min(0.95))), BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.07)))
+    (crate::menu::soft_fade((a * 0.8).clamp(0.2, 0.7)), BorderColor::all(Color::NONE))
 }
 
 fn ease_out(t: f32) -> f32 {
@@ -327,7 +327,7 @@ fn build(
     circuit: Res<Circuit>,
     time: Res<Time>,
     mut born: ResMut<Born>,
-    main: Query<Entity, With<MainCamera>>,
+    main: Query<Entity, With<crate::render_scale::ViewCamera>>,
     old: Query<Entity, With<HudRoot>>,
     mut last: Local<Option<Style>>,
 ) {
@@ -341,7 +341,7 @@ fn build(
     for e in &old {
         commands.entity(e).despawn();
     }
-    commands.entity(cam).insert(IsDefaultUiCamera);
+    let _ = cam;
     if !st.on {
         return;
     }
@@ -563,8 +563,8 @@ fn build(
                     });
                 });
             }
-            // The speed cluster
-            col.spawn(st.glass(24.0)).insert(Node { width: st.px(320.0), padding: UiRect::axes(st.px(14.0), st.px(12.0)), flex_direction: FlexDirection::Column, border: UiRect::all(Val::Px(1.0)), border_radius: BorderRadius::all(st.px(24.0)), ..default() }).with_children(|p| {
+            // The speed cluster (the single-seater style draws its own, in the middle)
+            if !st.f1 { col.spawn(st.glass(24.0)).insert(Node { width: st.px(320.0), padding: UiRect::axes(st.px(14.0), st.px(12.0)), flex_direction: FlexDirection::Column, border: UiRect::all(Val::Px(1.0)), border_radius: BorderRadius::all(st.px(24.0)), ..default() }).with_children(|p| {
                 // Car badge, shift call and rpm
                 p.spawn(Node { justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, ..default() }).with_children(|r| {
                     r.spawn(Node { column_gap: st.px(6.0), align_items: AlignItems::Center, ..default() }).with_children(|b| {
@@ -619,7 +619,7 @@ fn build(
                         t.spawn((Txt::Ers, data(&st, "", 17.0, CHALK)));
                     });
                 });
-            });
+            }); }
         });
 
     // ---- The proximity radar: centred just under the horizon, hidden until a car is within 25 m ----

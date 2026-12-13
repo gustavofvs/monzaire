@@ -93,7 +93,21 @@ fn fog() -> DistanceFog {
 }
 
 /// The settings onto the driving camera and the sun
+/// `MONZAIRE_NO=bloom,mblur,fog,fx,env,aa,shadows`: features turned off for measuring what each costs
+pub fn off(what: &str) -> bool {
+    std::env::var("MONZAIRE_NO").is_ok_and(|v| v.split(',').any(|w| w == what))
+}
+
 pub fn apply(commands: &mut Commands, cam: Entity, sun: Option<Entity>, settings: &Settings, sky: Option<&SkyMap>) {
+    let mut s2 = settings.clone();
+    if off("bloom") { s2.bloom = false; }
+    if off("mblur") { s2.motion_blur = false; }
+    if off("fog") { s2.fog = false; }
+    if off("fx") { s2.speed_fx = false; }
+    if off("env") { s2.reflections = false; }
+    if off("aa") { s2.aa = 0; }
+    if off("shadows") { s2.shadow_q = 1; }
+    let settings = &s2;
     let mut e = commands.entity(cam);
     e.insert((Tonemapping::TonyMcMapface, grade()));
     e.insert(match settings.aa {
@@ -143,8 +157,8 @@ pub fn apply(commands: &mut Commands, cam: Entity, sun: Option<Entity>, settings
     let (size, cascades, reach) = match settings.shadow_q {
         1 => (1024, 1, 60.0),
         2 => (2048, 2, 110.0),
-        3 => (2048, 3, 200.0),
-        _ => (4096, 4, 350.0),
+        3 => (2048, 2, 160.0),
+        _ => (2048, 3, 200.0),
     };
     commands.insert_resource(DirectionalLightShadowMap { size });
     if let Some(sun) = sun {

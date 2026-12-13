@@ -34,6 +34,7 @@ __export(entry_exports, {
   WHEEL_FIELDS: () => WHEEL_FIELDS,
   configure: () => configure,
   endRace: () => endRace,
+  hudMap: () => hudMap,
   onColliders: () => onColliders,
   quietPad: () => quietPad,
   raceFrame: () => raceFrame,
@@ -46,6 +47,7 @@ __export(entry_exports, {
   startRace: () => startRace,
   steerLockDeg: () => steerLockDeg,
   step: () => step,
+  telemetryJson: () => telemetryJson,
   trackInfo: () => trackInfo
 });
 module.exports = __toCommonJS(entry_exports);
@@ -80749,6 +80751,18 @@ function raceFrame() {
     }))
   };
 }
+function telemetryJson() {
+  const t = sim.telemetry;
+  t.race = field ? field.status() : void 0;
+  return JSON.stringify(t);
+}
+function hudMap() {
+  return JSON.stringify({
+    totalLengthM: track.totalLengthM,
+    pointToPoint: track.pointToPoint,
+    samples: track.samples.map((s) => ({ position: { x: s.position.x, z: s.position.z }, sector: s.sector }))
+  });
+}
 // Annotate the CommonJS export names for ESM import in node:
 0 && (module.exports = {
   CAR_FIELDS,
@@ -80756,6 +80770,7 @@ function raceFrame() {
   WHEEL_FIELDS,
   configure,
   endRace,
+  hudMap,
   onColliders,
   quietPad,
   raceFrame,
@@ -80768,6 +80783,7 @@ function raceFrame() {
   startRace,
   steerLockDeg,
   step,
+  telemetryJson,
   trackInfo
 });
 /*! Bundled license information:
