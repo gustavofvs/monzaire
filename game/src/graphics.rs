@@ -229,11 +229,9 @@ fn apply_toon(commands: &mut Commands, cam: Entity, sun: Option<Entity>, setting
     } else {
         e.remove::<DistanceFog>();
     }
-    if settings.speed_fx {
-        e.insert(Vignette { intensity: 0.0, radius: 0.9, smoothness: 3.0, roundness: 1.6, ..default() });
-    } else {
-        e.remove::<Vignette>();
-    }
+    // No vignette: on the 8-bit picture its dark falloff bands into rings, and onboard it closed in on the view.
+    // The speed streaks carry the sense of speed
+    e.remove::<Vignette>();
     match sky {
         Some(s) => {
             e.insert(Skybox { image: Some(s.0.clone()), brightness: 1000.0, ..default() });
