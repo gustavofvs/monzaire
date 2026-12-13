@@ -5,7 +5,8 @@
   "license": "MIT",
   "scripts": {
     "build": "esbuild entry.ts --bundle --format=cjs --platform=node --main-fields=module,main --alias:@=./src --loader:.json=json --external:node-hid --outfile=lc_sim.cjs --log-level=warning",
-    "realism": "esbuild tests/realism.ts --bundle --format=cjs --platform=node --main-fields=module,main --alias:@=./src --loader:.json=json --external:node-hid --outfile=tests/.realism.cjs --log-level=warning && node tests/.realism.cjs"
+    "realism": "esbuild tests/realism.ts --bundle --format=cjs --platform=node --main-fields=module,main --alias:@=./src --loader:.json=json --external:node-hid --outfile=tests/.realism.cjs --log-level=warning && node tests/.realism.cjs",
+    "scenarios": "esbuild tests/scenarios.ts --bundle --format=cjs --platform=node --main-fields=module,main --alias:@=./src --loader:.json=json --external:node-hid --outfile=tests/.scenarios.cjs --log-level=warning && node tests/.scenarios.cjs"
   },
   "dependencies": {
     "node-hid": "^3.4.0",
