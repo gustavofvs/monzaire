@@ -35,6 +35,7 @@ mod showroom;
 #[allow(dead_code)]
 mod track;
 mod track_model;
+mod toon;
 mod tyre_visual;
 
 use bevy::light::CascadeShadowConfigBuilder;
@@ -229,6 +230,7 @@ fn main() {
         .add_plugins(race::RacePlugin)
         .add_plugins((neon::NeonPlugin, f1like::F1LikePlugin, webhud::WebHudPlugin))
         .add_plugins(loading::LoadingPlugin)
+        .add_plugins(toon::ToonPlugin)
         .add_systems(OnEnter(AppState::Driving), (menu::leave_menu, start_session, setup).chain())
         .add_systems(Update, (read_input, step_physics).chain().run_if(driving.clone()).run_if(running))
         .add_systems(Update, (sync_car, suspension_arms, follow_camera, modes::track_lap, modes::update_hud, modes::late_font, shot_run, bench, apply_settings, session_command).chain().after(step_physics).run_if(driving.clone()))
