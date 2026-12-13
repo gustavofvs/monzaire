@@ -770,15 +770,17 @@ struct Backdrop(f32);
 struct Streak(f32);
 
 // The palette: Apple's dark system colours
-const ACCENT: Color = Color::srgb(0.93, 0.13, 0.1); // the one accent: racing red
+const ACCENT: Color = Color::srgb(0.25, 0.8, 1.0); // the one accent: neon ice blue
 const GREEN: Color = ACCENT;
 const RED: Color = Color::srgb(1.0, 0.271, 0.227); // systemRed
-const LABEL: Color = Color::srgb(0.07, 0.07, 0.08);
-const SECONDARY: Color = Color::srgba(0.07, 0.07, 0.08, 0.58);
-const TERTIARY: Color = Color::srgba(0.07, 0.07, 0.08, 0.32);
-const ROW_FOCUS: Color = Color::srgba(0.0, 0.0, 0.0, 0.07);
-const SEPARATOR: Color = Color::srgba(0.0, 0.0, 0.0, 0.12);
-const FILL: Color = Color::srgba(0.47, 0.47, 0.5, 0.22);
+const LABEL: Color = Color::srgb(0.97, 0.98, 1.0);
+const SECONDARY: Color = Color::srgba(0.92, 0.95, 1.0, 0.66);
+const TERTIARY: Color = Color::srgba(0.92, 0.95, 1.0, 0.4);
+const ROW_FOCUS: Color = Color::srgba(1.0, 1.0, 1.0, 0.09);
+const SEPARATOR: Color = Color::srgba(1.0, 1.0, 1.0, 0.16);
+/// A menu block at rest: dark glass
+const STRIP_IDLE: Color = Color::srgba(0.03, 0.035, 0.05, 0.72);
+const FILL: Color = Color::srgba(1.0, 1.0, 1.0, 0.2);
 
 /// San Francisco, the Mac's own system font, read from the system at start (never shipped with the game)
 static UI_FONT: std::sync::OnceLock<Handle<Font>> = std::sync::OnceLock::new();
@@ -1093,10 +1095,10 @@ fn wallpaper() -> BackgroundGradient {
 struct LiquidGlass(f32);
 
 fn glass_fill(tint: f32, angle: f32) -> BackgroundGradient {
-    let w = |a: f32| Color::srgba(1.0, 1.0, 1.0, a);
+    let w = |a: f32| Color::srgba(1.0, 1.0, 1.0, a * 0.35);
     BackgroundGradient(vec![
         Gradient::Linear(LinearGradient::new(angle, vec![ColorStop::auto(w(0.35)), ColorStop::new(w(0.0), Val::Percent(45.0)), ColorStop::auto(w(0.15))])),
-        Gradient::Linear(LinearGradient::to_bottom(vec![ColorStop::auto(Color::srgba(0.97, 0.97, 0.98, tint + 0.2)), ColorStop::auto(Color::srgba(0.93, 0.93, 0.95, tint + 0.25))])),
+        Gradient::Linear(LinearGradient::to_bottom(vec![ColorStop::auto(Color::srgba(0.04, 0.045, 0.07, tint + 0.35)), ColorStop::auto(Color::srgba(0.02, 0.022, 0.04, tint + 0.45))])),
     ])
 }
 
@@ -1104,7 +1106,7 @@ fn glass(px: f32) -> impl Bundle {
     (
         LiquidGlass(0.6),
         glass_fill(0.5, 0.6),
-        BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.8)),
+        BorderColor::all(Color::srgba(0.6, 0.85, 1.0, 0.35)),
         BoxShadow::new(Color::srgba(0.0, 0.0, 0.0, 0.12), Val::Px(0.0), Val::Px(20.0), Val::Px(0.0), Val::Px(60.0)),
         Node { padding: UiRect::all(Val::Px(px)), border: UiRect::all(Val::Px(1.0)), border_radius: radius(28.0), flex_direction: FlexDirection::Column, ..default() },
     )
@@ -1120,7 +1122,7 @@ fn group(parent: &mut ChildSpawnerCommands, rows: &[(usize, Item)], s: &Settings
     parent
         .spawn((
             Node { flex_direction: FlexDirection::Column, width, border_radius: radius(16.0), border: UiRect::all(Val::Px(1.0)), overflow: Overflow::clip(), ..default() },
-            BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.75)),
+            BackgroundColor(Color::srgba(0.03, 0.035, 0.06, 0.72)),
             BorderColor::all(Color::srgba(0.0, 0.0, 0.0, 0.06)),
         ))
         .with_children(|g| {
@@ -1270,12 +1272,16 @@ fn strip(parent: &mut ChildSpawnerCommands, rows: &[(usize, Item)], spread: bool
     parent
         .spawn(Node { position_type: PositionType::Absolute, left: Val::Px(90.0), right: Val::Px(90.0), bottom: Val::Px(64.0), flex_direction: FlexDirection::Column, ..default() })
         .with_children(|b| {
-            b.spawn((Node { height: Val::Px(1.0), ..default() }, BackgroundColor(SEPARATOR)));
-            b.spawn(Node { flex_direction: FlexDirection::Row, justify_content: if spread { JustifyContent::SpaceBetween } else { JustifyContent::FlexStart }, column_gap: Val::Px(56.0), ..default() }).with_children(|r| {
+            // Big blocks of dark glass side by side; the chosen one lights up solid white and rises
+            b.spawn(Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::FlexStart, align_items: AlignItems::FlexEnd, column_gap: Val::Px(10.0), ..default() }).with_children(|r| {
                 for (i, _) in rows {
-                    r.spawn(item_bundle(*i, RowStyle::Strip, Node { flex_direction: FlexDirection::Column, padding: UiRect::top(Val::Px(16.0)), ..default() }, Color::NONE)).with_children(|c| {
-                        c.spawn((Underline(*i), Node { position_type: PositionType::Absolute, top: Val::Px(-2.0), left: Val::Px(0.0), width: Val::Percent(0.0), height: Val::Px(3.0), ..default() }, BackgroundColor(ACCENT)));
-                        c.spawn((ItemLabel(*i), StripLabel(*i), text("", 18.0, FontWeight::SEMIBOLD, TERTIARY)));
+                    r.spawn((
+                        item_bundle(*i, RowStyle::Strip, Node { flex_direction: FlexDirection::Column, justify_content: JustifyContent::FlexEnd, flex_grow: if spread { 1.0 } else { 0.0 }, flex_basis: Val::Px(0.0), min_width: Val::Px(150.0), height: Val::Px(78.0), padding: UiRect::new(Val::Px(16.0), Val::Px(16.0), Val::Px(10.0), Val::Px(12.0)), border: UiRect::all(Val::Px(1.0)), ..default() }, STRIP_IDLE),
+                        BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.16)),
+                    ))
+                    .with_children(|c| {
+                        c.spawn((Underline(*i), Node { position_type: PositionType::Absolute, top: Val::Px(0.0), left: Val::Px(0.0), width: Val::Percent(0.0), height: Val::Px(3.0), ..default() }, BackgroundColor(ACCENT)));
+                        c.spawn((ItemLabel(*i), StripLabel(*i), text("", 20.0, FontWeight::BOLD, SECONDARY)));
                     });
                 }
             });
@@ -1345,12 +1351,12 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
     ));
     if in_session && matches!(screen, Screen::PauseSettings(_)) {
         // Dark type on a light veil over the paused race
-        root.insert((Backdrop(0.0), BackgroundColor(Color::srgba(0.95, 0.95, 0.96, 0.0))));
+        root.insert((Backdrop(0.0), BackgroundColor(Color::srgba(0.01, 0.012, 0.02, 0.0))));
     } else if in_session {
         root.insert((Backdrop(0.0), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.0))));
     } else {
         // A soft white wash low on the left, so the type reads over the car
-        root.insert(BackgroundGradient(vec![Gradient::Linear(LinearGradient::new(0.9, vec![ColorStop::auto(Color::srgba(0.93, 0.93, 0.94, 0.75)), ColorStop::new(Color::srgba(0.93, 0.93, 0.94, 0.0), Val::Percent(50.0)), ColorStop::auto(Color::srgba(0.93, 0.93, 0.94, 0.0))]))]));
+        root.insert(BackgroundGradient(vec![Gradient::Linear(LinearGradient::new(0.9, vec![ColorStop::auto(Color::srgba(0.0, 0.0, 0.01, 0.7)), ColorStop::new(Color::srgba(0.0, 0.0, 0.01, 0.0), Val::Percent(50.0)), ColorStop::auto(Color::srgba(0.0, 0.0, 0.01, 0.0))]))]));
     }
     root.with_children(|root| {
         let content = Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(18.0), ..default() };
@@ -1365,7 +1371,7 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
                 root.spawn((Node { position_type: PositionType::Absolute, right: Val::Px(90.0), top: Val::Px(56.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|t| {
                     t.spawn(text(format!("{}   ·   {}", car_info(&s.car).name, track_name(&s.track)), 16.0, FontWeight::MEDIUM, SECONDARY));
                 });
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(84.0), bottom: Val::Px(150.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|c| {
+                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(84.0), bottom: Val::Px(178.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|c| {
                     c.spawn((Detail::Headline, text("", 120.0, FontWeight::BOLD, LABEL)));
                     c.spawn((Detail::Subhead, text("", 22.0, FontWeight::MEDIUM, SECONDARY), Node { margin: UiRect::left(Val::Px(6.0)), ..default() }));
                 });
@@ -1386,7 +1392,7 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
                     back_link(c, 0);
                     c.spawn(text("Carreira", 19.0, FontWeight::BOLD, LABEL));
                 });
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(86.0), bottom: Val::Px(150.0), flex_direction: FlexDirection::Column, ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|d| {
+                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(86.0), bottom: Val::Px(178.0), flex_direction: FlexDirection::Column, ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|d| {
                     d.spawn((Detail::EventPlace, text("", 15.0, FontWeight::SEMIBOLD, ACCENT), Node { margin: UiRect::left(Val::Px(4.0)), ..default() }));
                     d.spawn((Detail::EventName, text("", 96.0, FontWeight::BOLD, LABEL)));
                     d.spawn((Detail::EventMine, text("", 20.0, FontWeight::MEDIUM, SECONDARY), Node { margin: UiRect::left(Val::Px(6.0)), ..default() }));
@@ -1411,7 +1417,7 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
                     c.spawn(text(if car { "Carro" } else { "Pista" }, 19.0, FontWeight::BOLD, LABEL));
                 });
                 // The sheet, low left
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(86.0), bottom: Val::Px(150.0), flex_direction: FlexDirection::Column, ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|d| {
+                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(86.0), bottom: Val::Px(178.0), flex_direction: FlexDirection::Column, ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|d| {
                     if car {
                         d.spawn((Detail::Class, text("", 15.0, FontWeight::SEMIBOLD, ACCENT), Node { margin: UiRect::left(Val::Px(4.0)), ..default() }));
                         d.spawn((Detail::Name, text("", 96.0, FontWeight::BOLD, LABEL)));
@@ -1458,7 +1464,7 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
                     back_link(c, 0);
                     c.spawn(text(format!("{}   ·   {}", car_info(&s.car).name, track_name(&s.track)), 16.0, FontWeight::MEDIUM, SECONDARY));
                 });
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(84.0), bottom: Val::Px(170.0), width: Val::Px(600.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(14.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|c| {
+                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(84.0), bottom: Val::Px(186.0), width: Val::Px(600.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(14.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|c| {
                     c.spawn(text("Corrida", 96.0, FontWeight::BOLD, LABEL));
                     c.spawn((text("Largada parada atrás das cinco luzes, contra rivais com o mesmo carro. A IA briga por posição, defende, erra sob pressão e respeita as bandeiras.", 16.0, FontWeight::NORMAL, SECONDARY), Node { margin: UiRect::left(Val::Px(6.0)), ..default() }));
                 });
@@ -1478,7 +1484,7 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
                     back_link(c, 0);
                     c.spawn(text("Ajustes", 19.0, FontWeight::SEMIBOLD, LABEL));
                 });
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(84.0), bottom: Val::Px(170.0), width: Val::Px(560.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(14.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|c| {
+                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(84.0), bottom: Val::Px(186.0), width: Val::Px(560.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(14.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|c| {
                     c.spawn(text(t.label(), 96.0, FontWeight::BOLD, LABEL));
                     c.spawn((text(t.footer(), 16.0, FontWeight::NORMAL, SECONDARY), Node { margin: UiRect::left(Val::Px(6.0)), ..default() }));
                 });
@@ -1964,24 +1970,27 @@ fn animate(
                 bg.0 = mix(Color::NONE, ROW_FOCUS, f);
             }
             RowStyle::Primary => {
-                bg.0 = mix(ACCENT, Color::srgb(1.0, 0.3, 0.24), f);
+                bg.0 = mix(ACCENT, Color::srgb(0.6, 0.92, 1.0), f);
                 tr.scale = Vec2::splat(1.0 + 0.035 * f);
                 if let Some(mut sh) = shadow {
                     if let Some(s) = sh.0.first_mut() {
-                        s.color = Color::srgba(0.93, 0.13, 0.1, 0.55 * f);
+                        s.color = Color::srgba(0.25, 0.8, 1.0, 0.6 * f);
                     }
                 }
             }
             RowStyle::Segment => {
                 let _ = current_tab;
-                bg.0 = mix(Color::NONE, Color::srgba(0.0, 0.0, 0.0, 0.06), f);
+                bg.0 = mix(Color::NONE, Color::srgba(1.0, 1.0, 1.0, 0.08), f);
             }
             RowStyle::Link => {
                 bg.0 = mix(Color::NONE, ACCENT.with_alpha(0.16), f);
             }
-            RowStyle::Strip => {}
+            RowStyle::Strip => {
+                bg.0 = mix(STRIP_IDLE, Color::srgb(0.97, 0.98, 1.0), f);
+                tr.translation = Val2::px(0.0, -10.0 * f);
+            }
             RowStyle::Line => {
-                bg.0 = mix(Color::NONE, Color::srgba(0.0, 0.0, 0.0, 0.045), f);
+                bg.0 = mix(Color::NONE, Color::srgba(1.0, 1.0, 1.0, 0.07), f);
                 tr.translation = Val2::px(10.0 * f, 0.0);
             }
             RowStyle::Big => {
@@ -1996,7 +2005,7 @@ fn animate(
         n.width = Val::Percent(focus.get(&u.0).copied().unwrap_or(0.0) * 100.0);
     }
     for (l, mut c) in &mut strip_labels {
-        c.0 = mix(TERTIARY, LABEL, focus.get(&l.0).copied().unwrap_or(0.0));
+        c.0 = mix(SECONDARY, Color::srgb(0.02, 0.02, 0.04), focus.get(&l.0).copied().unwrap_or(0.0));
     }
     for (mut e, mut tr) in &mut enter {
         e.0 = (e.0 + dt / 0.3).min(1.0);

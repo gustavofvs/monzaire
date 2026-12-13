@@ -4,7 +4,6 @@
 use crate::car_visual::Livery;
 use crate::menu::{AppState, Menu, MenuCamera, Screen, Settings};
 use bevy::core_pipeline::tonemapping::Tonemapping;
-use bevy::light::CascadeShadowConfigBuilder;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::asset::RenderAssetUsages;
 use bevy::pbr::{DistanceFog, FogFalloff};
@@ -63,67 +62,99 @@ pub fn plugin(app: &mut App) {
 fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>, mut stage: ResMut<Stage>) {
     let sky = crate::graphics::sky(&mut images);
     *stage = Stage::default();
-    // A bright, endless white studio: the floor fades into the sky with no horizon line
-    let air = Color::srgb(0.975, 0.975, 0.978);
+    // A black studio caged in white light tubes: the floor is dark glass that mirrors the car and the tubes
+    let air = Color::srgb(0.008, 0.009, 0.014);
     commands.insert_resource(ClearColor(air));
     commands.spawn((
         Showroom,
         MenuCamera,
         Camera3d::default(),
         Camera { clear_color: ClearColorConfig::Custom(air), ..default() },
-        // The sky in the paint: the clear coat needs something to reflect
-        bevy::light::GeneratedEnvironmentMapLight { environment_map: sky, intensity: 700.0, ..default() },
+        // A dim sky in the paint: the clear coat still has something to reflect besides the tubes
+        bevy::light::GeneratedEnvironmentMapLight { environment_map: sky, intensity: 45.0, ..default() },
         Projection::Perspective(PerspectiveProjection { fov: 30f32.to_radians(), far: 600.0, ..default() }),
-        Tonemapping::None,
-        DistanceFog { color: air, falloff: FogFalloff::Linear { start: 60.0, end: 160.0 }, ..default() },
+        Tonemapping::TonyMcMapface,
+        // Every camera drawing to the window shares one HDR picture: the menu's text and the map draw over the glow
+        bevy::camera::Hdr,
+        bevy::camera::Exposure::INDOOR,
+        bevy::post_process::bloom::Bloom { intensity: 0.28, low_frequency_boost: 0.7, ..bevy::post_process::bloom::Bloom::NATURAL },
+        DistanceFog { color: air, falloff: FogFalloff::Linear { start: 30.0, end: 90.0 }, ..default() },
         Transform::from_xyz(5.5, 1.4, 5.5).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y),
     ));
     // The menu's text, drawn last over both 3D views
-    commands.spawn((Showroom, IsDefaultUiCamera, Camera2d, Camera { order: 2, clear_color: ClearColorConfig::None, ..default() }));
+    commands.spawn((Showroom, IsDefaultUiCamera, Camera2d, bevy::camera::Hdr, Camera { order: 2, clear_color: ClearColorConfig::None, ..default() }));
     commands.spawn((
         Showroom,
         MapCamera,
         Camera3d::default(),
         Camera { order: 1, is_active: false, clear_color: ClearColorConfig::Custom(air), ..default() },
         Projection::Perspective(PerspectiveProjection { fov: 30f32.to_radians(), far: 600.0, ..default() }),
-        Tonemapping::None,
+        Tonemapping::TonyMcMapface,
+        bevy::camera::Hdr,
+        bevy::camera::Exposure::INDOOR,
         DistanceFog { color: air, falloff: FogFalloff::Linear { start: 70.0, end: 140.0 }, ..default() },
         RenderLayers::layer(MAP_LAYER),
         Transform::from_translation(MAP_AT + Vec3::new(0.0, 45.0, 18.0)).looking_at(MAP_AT, Vec3::Y),
     ));
+    // Matte black: it takes the car's shadow and a faint pool of light, nothing else
     commands.spawn((
         Showroom,
         Mesh3d(meshes.add(Plane3d::default().mesh().size(600.0, 600.0))),
-        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.9, 0.9, 0.905), perceptual_roughness: 0.8, reflectance: 0.2, ..default() })),
+        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.012, 0.012, 0.014), perceptual_roughness: 1.0, reflectance: 0.02, ..default() })),
     ));
-    // A low white plinth with a thin red line round its edge
+    // The turntable: no plinth, only a ring of light on the floor round the car
+    commands.spawn((Showroom, Turntable, Transform::from_xyz(0.0, 0.0, 0.0).with_rotation(Quat::from_rotation_y(-0.55)), Visibility::default()));
+    // Light that ignores the camera's exposure: the tubes burn the same white whatever the room's brightness
+    let lamp = |c: LinearRgba| StandardMaterial { base_color: Color::BLACK, emissive: c, emissive_exposure_weight: 0.0, perceptual_roughness: 1.0, reflectance: 0.0, ..default() };
+    let tube = materials.add(lamp(LinearRgba::rgb(9.0, 9.2, 10.0)));
+    let ring = materials.add(lamp(LinearRgba::rgb(0.8, 3.6, 7.0)));
+    commands.spawn((Showroom, Mesh3d(meshes.add(Torus::new(3.5, 3.53).mesh().major_resolution(160).minor_resolution(8))), MeshMaterial3d(ring), Transform::from_xyz(0.0, 0.01, 0.0)));
+    // The cage: straight tubes leaning every way round the car, each mirrored under the glass
+    let rod = meshes.add(Cylinder::new(0.035, 1.0));
+    for (a, b) in tubes() {
+        let mid = (a + b) / 2.0;
+        let d = b - a;
+        commands.spawn((
+            Showroom,
+            Mesh3d(rod.clone()),
+            MeshMaterial3d(tube.clone()),
+            Transform::from_translation(mid).with_rotation(Quat::from_rotation_arc(Vec3::Y, d.normalize())).with_scale(Vec3::new(1.0, d.length(), 1.0)),
+        ));
+    }
+    // A studio on the car: a big soft key from above in front, a dim fill, and two cold rims behind that draw its outline
+    // against the black
+    let spot = |p: Vec3, i: f32, angle: f32, c: Color| (Showroom, SpotLight { intensity: i, range: 40.0, radius: 1.5, outer_angle: angle, inner_angle: angle * 0.4, color: c, shadow_maps_enabled: true, ..default() }, Transform::from_translation(p).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y));
+    commands.spawn(spot(Vec3::new(2.5, 7.5, 6.0), 4_000_000.0, 0.55, Color::srgb(1.0, 0.98, 0.95)));
+    commands.spawn(spot(Vec3::new(-7.0, 2.5, 3.0), 900_000.0, 0.6, Color::srgb(0.9, 0.95, 1.0)));
+    commands.spawn(spot(Vec3::new(-5.0, 2.2, -7.0), 3_000_000.0, 0.45, Color::srgb(0.75, 0.88, 1.0)));
+    commands.spawn(spot(Vec3::new(6.0, 2.0, -6.5), 2_500_000.0, 0.45, Color::srgb(0.8, 0.9, 1.0)));
     commands.spawn((
         Showroom,
-        Turntable,
-        Mesh3d(meshes.add(Cylinder::new(3.4, 0.08))),
-        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.96, 0.96, 0.97), perceptual_roughness: 0.35, ..default() })),
-        Transform::from_xyz(0.0, 0.04, 0.0).with_rotation(Quat::from_rotation_y(-0.55)),
-    ));
-    commands.spawn((
-        Showroom,
-        Mesh3d(meshes.add(Torus::new(3.39, 3.43))),
-        MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.9, 0.12, 0.09), perceptual_roughness: 0.4, ..default() })),
-        Transform::from_xyz(0.0, 0.08, 0.0),
-    ));
-    // Soft daylight from high up, a gentle fill from the other side
-    commands.spawn((
-        Showroom,
-        DirectionalLight { illuminance: 9_000.0, shadow_maps_enabled: true, color: Color::srgb(1.0, 0.98, 0.95), ..default() },
+        DirectionalLight { illuminance: 400.0, shadow_maps_enabled: false, color: Color::srgb(0.9, 0.94, 1.0), ..default() },
         RenderLayers::from_layers(&[0, MAP_LAYER]),
-        Transform::from_rotation(Quat::from_euler(EulerRot::YXZ, 0.7, -1.05, 0.0)),
-        CascadeShadowConfigBuilder { maximum_distance: 90.0, ..default() }.build(),
+        Transform::from_rotation(Quat::from_euler(EulerRot::YXZ, 0.7, -1.25, 0.0)),
     ));
-    commands.spawn((
-        Showroom,
-        SpotLight { intensity: 3_000_000.0, range: 40.0, outer_angle: 0.9, color: Color::srgb(0.92, 0.95, 1.0), ..default() },
-        Transform::from_xyz(-6.0, 6.0, 5.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
-    commands.insert_resource(GlobalAmbientLight { color: Color::WHITE, brightness: 900.0, ..default() });
+    commands.insert_resource(GlobalAmbientLight { color: Color::srgb(0.7, 0.75, 0.9), brightness: 30.0, ..default() });
+}
+
+/// The light tubes' ends: a fixed, hand-placed tangle that frames the car from every shot
+fn tubes() -> Vec<(Vec3, Vec3)> {
+    let v = Vec3::new;
+    vec![
+        // A tall broken frame behind the car
+        (v(-9.0, 0.0, -8.0), v(-6.0, 7.5, -10.0)),
+        (v(-6.0, 7.5, -10.0), v(3.0, 8.5, -11.0)),
+        (v(3.0, 8.5, -11.0), v(9.5, 0.0, -9.0)),
+        (v(-3.0, 0.0, -12.0), v(1.0, 5.5, -13.0)),
+        (v(5.0, 0.0, -13.5), v(-1.0, 3.2, -14.0)),
+        // Far on each side, leaning
+        (v(-13.0, 0.0, -3.0), v(-10.0, 6.0, -6.0)),
+        (v(-15.0, 2.5, 2.0), v(-12.0, 0.0, -2.0)),
+        (v(13.0, 0.0, -4.0), v(11.0, 6.5, -7.5)),
+        (v(15.0, 3.5, 1.0), v(12.5, 0.0, -1.5)),
+        // A long one across the black ceiling
+        (v(-10.0, 9.0, -6.0), v(10.0, 9.5, -3.0)),
+    ]
 }
 
 fn despawn(mut commands: Commands, all: Query<Entity, With<Showroom>>) {
@@ -165,7 +196,7 @@ fn show_car(
     if crate::car_model::cars_dir().join(&want).join("car.glb").exists() {
         let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(format!("user://{want}/car.glb")));
         commands.entity(table).with_children(|c| {
-            c.spawn((ShowCar, WorldAssetRoot(scene), Transform::from_xyz(0.0, 0.03, 0.0)));
+            c.spawn((ShowCar, WorldAssetRoot(scene), Transform::from_xyz(0.0, 0.0, 0.0)));
         });
     } else {
         // No model yet: a softly lit cover in its place
@@ -464,7 +495,7 @@ fn glide(time: Res<Time>, menu: Res<Menu>, mut stage: ResMut<Stage>, mut cam: Qu
         (Screen::Career, _) => (Vec3::new(-2.0, 1.4, 10.0), Vec3::new(-2.4, 0.7, 0.0)),
         (Screen::Main, _) => (Vec3::new(16.0, 7.0, 20.0), Vec3::new(-3.0, 1.5, 0.0)),
         (Screen::Car, _) => (Vec3::new(1.5, 1.7, 10.5), Vec3::new(-1.4, 0.8, 0.0)),
-        // The map has its own camera on the right; this one rests on the empty white floor behind the text
+        // The map has its own camera on the right; this one rests on the empty dark floor behind the text
         (Screen::Track, _) => (Vec3::new(30.0, 8.0, 40.0), Vec3::new(30.0, 0.0, 0.0)),
         // The car small, up on the left, between the title and the settings column
         _ => (Vec3::new(-2.0, 3.6, 16.0), Vec3::new(4.6, -0.9, 0.0)),
