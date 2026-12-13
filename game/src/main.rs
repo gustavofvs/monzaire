@@ -22,6 +22,7 @@ mod chase_camera;
 mod wheel_display;
 mod race;
 mod neon;
+mod loading;
 mod lc_sim;
 mod lc_track;
 mod menu;
@@ -194,7 +195,8 @@ fn main() {
     car_model::register_source(&mut app);
     track_model::register_source(&mut app);
     let driving = in_state(AppState::Driving);
-    let running = |p: Res<Paused>| !p.0;
+    // Paused, or still behind the loading screen: the physics waits
+    let running = |p: Res<Paused>, l: Res<loading::Loading>| !p.0 && !l.on;
     app.insert_resource(Livery::navy_bull())
         .insert_resource(settings)
         .init_resource::<SessionCommand>()
@@ -223,6 +225,7 @@ fn main() {
         .add_plugins(wheel_display::WheelDisplayPlugin)
         .add_plugins(race::RacePlugin)
         .add_plugins(neon::NeonPlugin)
+        .add_plugins(loading::LoadingPlugin)
         .add_systems(OnEnter(AppState::Driving), (menu::leave_menu, start_session, setup).chain())
         .add_systems(Update, (read_input, step_physics).chain().run_if(driving.clone()).run_if(running))
         .add_systems(Update, (sync_car, suspension_arms, follow_camera, modes::track_lap, modes::update_hud, modes::late_font, shot_run, apply_settings, session_command).chain().after(step_physics).run_if(driving.clone()))
@@ -516,11 +519,12 @@ struct FrameStats {
     sim_worst: f32,
 }
 
-pub fn step_physics(time: Res<Time>, mut drive: ResMut<Drive>, mut pad: NonSendMut<haptics::Pad>, mut stats: Local<FrameStats>) {
+pub fn step_physics(time: Res<Time>, mut drive: ResMut<Drive>, mut pad: NonSendMut<haptics::Pad>, mut stats: Local<FrameStats>, race: Option<Res<race::Race>>) {
     let dt = time.delta_secs();
     let c = drive.controls;
     let t0 = std::time::Instant::now();
-    drive.frame = drive.sim.step(dt, &c);
+    // Pipelined: the physics works out the next step while this frame draws (one frame behind the pad)
+    drive.frame = drive.sim.step_ahead(dt, &c, race.is_some());
     if std::env::var("MONZAIRE_FPS").is_ok() {
         let sim = t0.elapsed().as_secs_f32() * 1000.0;
         stats.t += dt;

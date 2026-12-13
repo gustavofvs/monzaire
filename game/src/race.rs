@@ -173,7 +173,7 @@ impl Plugin for RacePlugin {
     fn build(&self, app: &mut App) {
         let driving = || in_state(crate::menu::AppState::Driving).and_then(resource_exists::<Race>);
         app.add_systems(OnEnter(crate::menu::AppState::Driving), start.after(crate::setup))
-            .add_systems(Update, (follow, spawn_rivals, place_rivals, spawn_hud, update_hud, map_dots).chain().after(crate::step_physics).run_if(driving()));
+            .add_systems(Update, (follow, spawn_rivals, place_rivals, rival_shadows, spawn_hud, update_hud, map_dots).chain().after(crate::step_physics).run_if(driving()));
     }
 }
 
@@ -198,7 +198,8 @@ fn start(mut commands: Commands, menu: Res<crate::menu::Menu>, settings: Res<Set
 
 /// This frame's race from the physics
 fn follow(time: Res<Time>, mut drive: ResMut<Drive>, mut race: ResMut<Race>, mut rivals: ResMut<crate::hud::Rivals>) {
-    let v: Value = serde_json::from_str(drive.sim.race_frame()).unwrap_or_default();
+    // The race frame comes back with each step (see `step_ahead`)
+    let v: Value = serde_json::from_str(drive.sim.race_line()).unwrap_or_default();
     race.read(&v);
     let dt = time.delta_secs();
     race.since_go += dt;
@@ -256,15 +257,30 @@ fn spawn_rivals(
     }
 }
 
-fn place_rivals(race: Res<Race>, mut cars: Query<(&RivalCar, &mut Transform, &mut Visibility)>) {
+/// Past this a rival is not drawn: a speck at that distance, and each one is a whole car model
+const RIVAL_DRAW_M: f32 = 260.0;
+
+fn place_rivals(race: Res<Race>, car: Res<crate::CarState>, mut cars: Query<(&RivalCar, &mut Transform, &mut Visibility)>) {
     for (r, mut t, mut v) in &mut cars {
-        match race.cars.get(r.0) {
+        let want = match race.cars.get(r.0) {
             Some((_, _, p, q)) => {
                 t.translation = *p;
                 t.rotation = *q;
-                *v = Visibility::Inherited;
+                if p.distance(car.position) < RIVAL_DRAW_M { Visibility::Inherited } else { Visibility::Hidden }
             }
-            None => *v = Visibility::Hidden,
+            None => Visibility::Hidden,
+        };
+        if *v != want {
+            *v = want;
+        }
+    }
+}
+
+/// The rivals cast no shadows: each shadow cascade would draw every one of them again
+fn rival_shadows(mut commands: Commands, meshes: Query<Entity, (Added<Mesh3d>, Without<bevy::light::NotShadowCaster>)>, parents: Query<&ChildOf>, rivals: Query<(), With<RivalCar>>) {
+    for e in &meshes {
+        if parents.iter_ancestors(e).any(|a| rivals.contains(a)) {
+            commands.entity(e).insert(bevy::light::NotShadowCaster);
         }
     }
 }

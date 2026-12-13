@@ -131,7 +131,7 @@ impl Default for Settings {
             race_laps: 3,
             race_skill: 80,
             race_grid: "back".into(),
-            hud_style: "neon".into(),
+            hud_style: "classic".into(),
         }
     }
 }
@@ -146,6 +146,11 @@ impl Settings {
         let mut s = Self::default();
         if let Some(v) = std::fs::read_to_string(settings_path()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
             s.apply_json(&v);
+            // A named preset is read again from its definition, so a lighter Ultra reaches saved settings too
+            if (0..=3).contains(&s.quality) {
+                let q = s.quality;
+                s.set_quality(q);
+            }
         }
         // The environment still picks, for scripts and the screenshot run
         if let Ok(c) = std::env::var("MONZAIRE_CAR") {
@@ -156,6 +161,10 @@ impl Settings {
         }
         if let Some(q) = std::env::var("MONZAIRE_QUALITY").ok().and_then(|q| q.parse().ok()) {
             s.set_quality(q);
+        }
+        // A car no longer in the garage (the GT3 296 was taken out): back to the club prototype
+        if !cars().iter().any(|c| c.id == s.car) {
+            s.car = "sr3-xxr".into();
         }
         s
     }
@@ -178,7 +187,7 @@ impl Settings {
             "camera": self.camera, "fovOffset": self.fov_offset, "hud": self.hud, "help": self.help, "kmh": self.kmh,
             "hudMap": self.hud_map, "hudRadar": self.hud_radar, "hudTyres": self.hud_tyres, "hudGmeter": self.hud_gmeter,
             "hudPedals": self.hud_pedals, "hudMotion": self.hud_motion, "hudScale": self.hud_scale, "hudAccent": self.hud_accent, "hudOpacity": self.hud_opacity,
-            "raceOpponents": self.race_opponents, "raceLaps": self.race_laps, "raceSkill": self.race_skill, "raceGrid": self.race_grid, "hudStyle": self.hud_style,
+            "raceOpponents": self.race_opponents, "raceLaps": self.race_laps, "raceSkill": self.race_skill, "raceGrid": self.race_grid, "hudLook": self.hud_style,
         })
     }
 
@@ -249,7 +258,7 @@ impl Settings {
         i("raceLaps", &mut self.race_laps);
         i("raceSkill", &mut self.race_skill);
         s("raceGrid", &mut self.race_grid);
-        s("hudStyle", &mut self.hud_style);
+        s("hudLook", &mut self.hud_style);
     }
 
     /// A graphics preset sets everything under it
@@ -259,7 +268,7 @@ impl Settings {
             0 => (1, 1, false, false),
             1 => (2, 1, true, false),
             2 => (3, 1, true, true),
-            3 => (4, 2, true, true),
+            3 => (4, 1, true, true),
             _ => return,
         };
         self.shadow_q = sh;
@@ -326,14 +335,6 @@ const OWN_CARS: &[CarInfo] = &[
         stats: [("750 kW", "motor + híbrido"), ("768 kg", "com piloto"), ("345 km/h", "velocidade máxima")],
         specs: "1,6 V6 turbo híbrido · tração traseira · aerodinâmica ativa (modo reta)",
         behaviour: "Muita pressão aerodinâmica: quanto mais rápido, mais grudado. Em curva lenta a traseira escorrega fácil na saída com o torque do híbrido. Freia de 300 a 0 em uns 100 m. A bateria acaba nas retas longas: gerencie o boost.",
-    },
-    CarInfo {
-        id: "gt3-296",
-        name: "GT3 296",
-        class: "GT3",
-        stats: [("420 kW", "com BoP"), ("1330 kg", "com piloto"), ("285 km/h", "velocidade máxima")],
-        specs: "3,0 V6 biturbo · motor central · tração traseira · ABS e controle de tração",
-        behaviour: "Motor central: entra rápido na curva e, passando do limite, a traseira gira mais depressa que num GT3 de motor dianteiro. O turbo chega com um pequeno atraso na saída: dose o pé. Bem menos aerodinâmica que um F1: as curvas lentas se decidem no pneu.",
     },
     CarInfo {
         id: "lmh-499",
@@ -974,7 +975,7 @@ fn row(item: &Item, s: &Settings) -> (String, Control) {
                 Key::Camera => ("Câmera inicial", Choice(camera_name(&s.camera).into())),
                 Key::Fov => ("Campo de visão", Slider((s.fov_offset + 15.0) / 35.0, format!("{:+.0}°", s.fov_offset))),
                 Key::Hud => ("Painel na tela", Toggle(s.hud)),
-                Key::HudStyle => ("Estilo do painel", Choice(if s.hud_style == "neon" { "Neon".into() } else { "Clássico".into() })),
+                Key::HudStyle => ("Estilo do painel", Choice(if s.hud_style == "neon" { "Moderno".into() } else { "Clássico".into() })),
                 Key::Help => ("Ajuda dos controles", Toggle(s.help)),
                 Key::Units => ("Velocidade em", Choice(if s.kmh { "km/h".into() } else { "mph".into() })),
                 Key::HudMap => ("Mapa do circuito", Toggle(s.hud_map > 0)),

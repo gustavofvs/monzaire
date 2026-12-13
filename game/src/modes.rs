@@ -31,8 +31,8 @@ pub struct Event {
 
 /// The career ladder: one car class after another, on each circuit
 pub const EVENTS: [Event; 6] = [
-    Event { name: "Primeira volta", blurb: "Um GT3 no oval misto do Motordrome: aprenda os pontos de frenagem.", car: "gt3-296", track: "rise", targets: [72.0, 75.0, 79.0] },
-    Event { name: "Concreto da Flórida", blurb: "As placas de concreto de Sebring castigam o GT3. Tração na saída da Sunset.", car: "gt3-296", track: "sebring", targets: [128.0, 132.0, 138.0] },
+    Event { name: "Primeira volta", blurb: "O protótipo leve no oval misto do Motordrome: aprenda os pontos de frenagem.", car: "sr3-xxr", track: "rise", targets: [76.0, 80.0, 85.0] },
+    Event { name: "Concreto da Flórida", blurb: "As placas de concreto de Sebring castigam o protótipo. Tração na saída da Sunset.", car: "sr3-xxr", track: "sebring", targets: [138.0, 143.0, 150.0] },
     Event { name: "Hypercar", blurb: "Híbrido, 700 cv e muito downforce. O Motordrome fica pequeno.", car: "lmh-499", track: "rise", targets: [66.0, 69.0, 73.0] },
     Event { name: "Doze Horas", blurb: "Uma volta de classificação em Sebring como nas 12 Horas.", car: "lmh-499", track: "sebring", targets: [116.0, 120.0, 126.0] },
     Event { name: "Monoposto", blurb: "O F1 no Motordrome: freadas curtíssimas, curvas de alta no limite.", car: "lc26", track: "rise", targets: [58.0, 61.0, 65.0] },

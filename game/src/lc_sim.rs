@@ -121,6 +121,11 @@ pub struct LcProcess {
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     line: String,
+    /// A step sent and not read yet (and the race frame asked with it): the physics runs while the game draws
+    pending: bool,
+    pending_race: bool,
+    last: Frame,
+    race_line: String,
     car_fields: usize,
     wheel_fields: usize,
     haptic_fields: usize,
@@ -187,10 +192,11 @@ impl LcProcess {
             .map_err(|e| format!("could not start Node for the physics: {e}"))?;
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
-        Ok(Self { child, stdin, stdout, line: String::new(), car_fields: 28, wheel_fields: 12, haptic_fields: 0 })
+        Ok(Self { child, stdin, stdout, line: String::new(), pending: false, pending_race: false, last: Frame::default(), race_line: String::new(), car_fields: 28, wheel_fields: 12, haptic_fields: 0 })
     }
 
     fn call(&mut self, cmd: &str) -> &str {
+        self.collect();
         let _ = writeln!(self.stdin, "{cmd}");
         let _ = self.stdin.flush();
         self.line.clear();
@@ -229,15 +235,76 @@ impl LcProcess {
         TrackInfo { length: f(&v["length"]), samples, lock_deg: f(&v["lockDeg"]) }
     }
 
-    pub fn step(&mut self, dt: f32, c: &Controls) -> Frame {
+    fn step_cmd(dt: f32, c: &Controls) -> String {
         let b = |x: bool| if x { 1 } else { 0 };
         let stick = c.stick.map_or("NaN".to_string(), |s| s.to_string());
-        let cmd = format!(
-            "S {dt} {} {} {stick} {} {} {} {} {}",
-            c.throttle, c.brake, c.keys, b(c.shift_up), b(c.shift_down), b(c.aero), b(c.boost)
-        );
+        format!("S {dt} {} {} {stick} {} {} {} {} {}", c.throttle, c.brake, c.keys, b(c.shift_up), b(c.shift_down), b(c.aero), b(c.boost))
+    }
+
+    /// One line from the physics
+    fn read(&mut self) -> String {
+        let mut l = String::new();
+        if self.stdout.read_line(&mut l).unwrap_or(0) == 0 {
+            panic!("the physics process stopped (see the messages above)");
+        }
+        l.trim_end().to_string()
+    }
+
+    /// Reads the answers of the step in flight, if one is
+    fn collect(&mut self) {
+        if !self.pending {
+            return;
+        }
+        self.pending = false;
+        let l = self.read();
+        self.last = self.parse(&l);
+        if self.pending_race {
+            self.pending_race = false;
+            self.race_line = self.read();
+        }
+    }
+
+    /// Steps the physics without waiting for it: returns the step sent last frame and sends this frame's, which the
+    /// physics process works out while the game draws. With `race`, the race frame comes back with each step.
+    pub fn step_ahead(&mut self, dt: f32, c: &Controls, race: bool) -> Frame {
+        if !self.pending {
+            // Nothing in flight (the first frame, or after a command): this one step waits
+            let _ = writeln!(self.stdin, "{}", Self::step_cmd(dt, c));
+            if race {
+                let _ = writeln!(self.stdin, "F");
+            }
+            let _ = self.stdin.flush();
+            self.pending = true;
+            self.pending_race = race;
+            self.collect();
+        } else {
+            self.collect();
+        }
+        let _ = writeln!(self.stdin, "{}", Self::step_cmd(dt, c));
+        if race {
+            let _ = writeln!(self.stdin, "F");
+        }
+        let _ = self.stdin.flush();
+        self.pending = true;
+        self.pending_race = race;
+        self.last
+    }
+
+    /// The race frame that came with the last step read
+    pub fn race_line(&self) -> &str {
+        &self.race_line
+    }
+
+    pub fn step(&mut self, dt: f32, c: &Controls) -> Frame {
+        let cmd = Self::step_cmd(dt, c);
+        let l = self.call(&cmd).to_string();
+        self.last = self.parse(&l);
+        self.last
+    }
+
+    fn parse(&self, line: &str) -> Frame {
         let (cf, wf) = (self.car_fields, self.wheel_fields);
-        let n: Vec<f32> = self.call(&cmd).split(',').map(|x| x.parse().unwrap_or(0.0)).collect();
+        let n: Vec<f32> = line.split(',').map(|x| x.parse().unwrap_or(0.0)).collect();
         if n.len() < cf + 4 * wf {
             return Frame::default();
         }
