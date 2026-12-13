@@ -712,6 +712,19 @@ struct Underline(usize);
 
 #[derive(Component)]
 struct StripLabel(usize);
+/// A section tab along the top of the garage: 0 race, 1 garage, 2 settings
+#[derive(Component)]
+struct TopTab(usize);
+/// The garage panel's parts
+#[derive(Component)]
+enum Garage {
+    Class,
+    Name,
+    Rating,
+    Bar(usize),
+    Value(usize),
+    Specs,
+}
 
 /// A side of the screen: click it to step left (-1) or right (1)
 #[derive(Component)]
@@ -786,8 +799,13 @@ const FILL: Color = Color::srgba(1.0, 1.0, 1.0, 0.2);
 static UI_FONT: std::sync::OnceLock<Handle<Font>> = std::sync::OnceLock::new();
 /// The display face: condensed and slanted, the look of speed (DIN Condensed, also from the system)
 static DISPLAY_FONT: std::sync::OnceLock<Handle<Font>> = std::sync::OnceLock::new();
+/// Pictograms for the menu's blocks (Apple Symbols, from the system)
+static ICON_FONT: std::sync::OnceLock<Handle<Font>> = std::sync::OnceLock::new();
 
 fn load_font(mut fonts: ResMut<Assets<Font>>) {
+    if let Ok(bytes) = std::fs::read("/System/Library/Fonts/Apple Symbols.ttf") {
+        let _ = ICON_FONT.set(fonts.add(Font::from_bytes(bytes)));
+    }
     if let Ok(bytes) = std::fs::read("/System/Library/Fonts/Supplemental/DIN Condensed Bold.ttf") {
         let _ = DISPLAY_FONT.set(fonts.add(Font::from_bytes(bytes)));
     }
@@ -1269,6 +1287,12 @@ fn big_entry(parent: &mut ChildSpawnerCommands, i: usize, item: &Item) {
 
 /// The bar along the bottom: a hairline and the names, the focused one dark with a red line over it
 fn strip(parent: &mut ChildSpawnerCommands, rows: &[(usize, Item)], spread: bool) {
+    strip_with(parent, rows, spread, None);
+}
+
+/// The blocks along the bottom; with pictograms they are tall tiles, the picture above the name
+fn strip_with(parent: &mut ChildSpawnerCommands, rows: &[(usize, Item)], spread: bool, icons: Option<&[&str]>) {
+    let tall = icons.is_some();
     parent
         .spawn(Node { position_type: PositionType::Absolute, left: Val::Px(90.0), right: Val::Px(90.0), bottom: Val::Px(64.0), flex_direction: FlexDirection::Column, ..default() })
         .with_children(|b| {
@@ -1276,12 +1300,15 @@ fn strip(parent: &mut ChildSpawnerCommands, rows: &[(usize, Item)], spread: bool
             b.spawn(Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::FlexStart, align_items: AlignItems::FlexEnd, column_gap: Val::Px(10.0), ..default() }).with_children(|r| {
                 for (i, _) in rows {
                     r.spawn((
-                        item_bundle(*i, RowStyle::Strip, Node { flex_direction: FlexDirection::Column, justify_content: JustifyContent::FlexEnd, flex_grow: if spread { 1.0 } else { 0.0 }, flex_basis: Val::Px(0.0), min_width: Val::Px(150.0), height: Val::Px(78.0), padding: UiRect::new(Val::Px(16.0), Val::Px(16.0), Val::Px(10.0), Val::Px(12.0)), border: UiRect::all(Val::Px(1.0)), ..default() }, STRIP_IDLE),
+                        item_bundle(*i, RowStyle::Strip, Node { flex_direction: FlexDirection::Column, justify_content: JustifyContent::FlexEnd, flex_grow: if spread { 1.0 } else { 0.0 }, flex_basis: Val::Px(0.0), min_width: Val::Px(150.0), height: Val::Px(if tall { 128.0 } else { 78.0 }), align_items: if tall { AlignItems::Center } else { AlignItems::FlexStart }, padding: UiRect::new(Val::Px(16.0), Val::Px(16.0), Val::Px(10.0), Val::Px(12.0)), border: UiRect::all(Val::Px(1.0)), ..default() }, STRIP_IDLE),
                         BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.16)),
                     ))
                     .with_children(|c| {
                         c.spawn((Underline(*i), Node { position_type: PositionType::Absolute, top: Val::Px(0.0), left: Val::Px(0.0), width: Val::Percent(0.0), height: Val::Px(3.0), ..default() }, BackgroundColor(ACCENT)));
-                        c.spawn((ItemLabel(*i), StripLabel(*i), text("", 20.0, FontWeight::BOLD, SECONDARY)));
+                        if let Some(icon) = icons.and_then(|v| v.get(*i)) {
+                            c.spawn((StripLabel(*i), Text::new(*icon), TextFont { font: FontSource::Handle(ICON_FONT.get().cloned().unwrap_or_default()), font_size: FontSize::Px(44.0), ..default() }, TextColor(SECONDARY), Node { margin: UiRect::bottom(Val::Px(12.0)), ..default() }));
+                        }
+                        c.spawn((ItemLabel(*i), StripLabel(*i), text("", if tall { 17.0 } else { 20.0 }, FontWeight::BOLD, SECONDARY)));
                     });
                 }
             });
@@ -1308,6 +1335,126 @@ fn header(parent: &mut ChildSpawnerCommands, title: &str, subtitle: &str) {
     parent.spawn(display(title, 60.0, LABEL));
     if !subtitle.is_empty() {
         parent.spawn(text(subtitle, 17.0, FontWeight::NORMAL, SECONDARY));
+    }
+}
+
+const GARAGE_STATS: [&str; 4] = ["Potência", "Velocidade máxima", "Aceleração", "Aderência"];
+
+/// The chosen car's figures, on a dark panel at the left
+fn garage_panel(root: &mut ChildSpawnerCommands) {
+    root.spawn((
+        Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(116.0), width: Val::Px(360.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(12.0), padding: UiRect::all(Val::Px(22.0)), border: UiRect::left(Val::Px(3.0)), ..default() },
+        BackgroundColor(Color::srgba(0.02, 0.022, 0.03, 0.97)),
+        BorderColor::all(ACCENT),
+        Enter(0.0),
+        UiTransform::IDENTITY,
+    ))
+    .with_children(|p| {
+        p.spawn(Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::FlexEnd, ..default() }).with_children(|h| {
+            h.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() }).with_children(|n| {
+                n.spawn((Garage::Class, text("", 13.0, FontWeight::BOLD, ACCENT)));
+                n.spawn((Garage::Name, text("", 30.0, FontWeight::BOLD, LABEL)));
+            });
+            h.spawn((Node { flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)), border: UiRect::all(Val::Px(1.0)), ..default() }, BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.3)))).with_children(|r| {
+                r.spawn(text("NÍVEL", 10.0, FontWeight::BOLD, TERTIARY));
+                r.spawn((Garage::Rating, text("", 24.0, FontWeight::BOLD, LABEL)));
+            });
+        });
+        p.spawn((Node { height: Val::Px(1.0), margin: UiRect::vertical(Val::Px(4.0)), ..default() }, BackgroundColor(SEPARATOR)));
+        for (k, name) in GARAGE_STATS.iter().enumerate() {
+            p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), ..default() }).with_children(|r| {
+                r.spawn(Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, ..default() }).with_children(|l| {
+                    l.spawn(text(*name, 14.0, FontWeight::SEMIBOLD, SECONDARY));
+                    l.spawn((Garage::Value(k), text("", 14.0, FontWeight::BOLD, LABEL)));
+                });
+                // Ten notches; the bar fills them
+                r.spawn((Node { height: Val::Px(8.0), width: Val::Percent(100.0), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.1)))).with_children(|b| {
+                    b.spawn((Garage::Bar(k), Node { height: Val::Percent(100.0), width: Val::Percent(0.0), ..default() }, BackgroundColor(LABEL)));
+                    for n in 1..10 {
+                        b.spawn((Node { position_type: PositionType::Absolute, left: Val::Percent(n as f32 * 10.0), width: Val::Px(2.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::srgba(0.02, 0.022, 0.03, 0.9))));
+                    }
+                });
+            });
+        }
+        p.spawn((Garage::Specs, text("", 12.0, FontWeight::MEDIUM, TERTIARY), Node { margin: UiRect::top(Val::Px(4.0)), ..default() }));
+    });
+}
+
+/// A number out of a figure such as "750 kW", "232 cv", "1330 kg" or "345 km/h"
+fn figure(s: &str, unit: &str) -> Option<f32> {
+    let t = s.trim();
+    let v = t.strip_suffix(unit)?.trim().replace('.', "").replace(',', ".");
+    v.parse().ok()
+}
+
+/// The car's four ratings out of ten, from its figures and its kind
+fn ratings(car: &CarInfo) -> Option<[f32; 4]> {
+    let mut cv = None;
+    let mut kg = None;
+    let mut kmh = None;
+    for (v, _) in car.stats {
+        cv = cv.or(figure(v, "kW").map(|k| k * 1.36)).or(figure(v, "cv"));
+        kg = kg.or(figure(v, "kg"));
+        kmh = kmh.or(figure(v, "km/h"));
+    }
+    let (cv, kg, kmh) = (cv?, kg?, kmh?);
+    let grip = match car.class {
+        c if c.contains("Fórmula") => 9.6,
+        c if c.contains("Hypercar") || c.contains("LMH") => 8.2,
+        c if c.contains("GT3") => 6.8,
+        c if c.contains("Protótipo") => 6.4,
+        _ => 5.0,
+    };
+    let f = |x: f32| (x * 10.0).round().clamp(5.0, 100.0) / 10.0;
+    Some([f(cv / 100.0), f((kmh - 150.0) / 20.0), f(cv / kg * 1000.0 / 140.0), grip])
+}
+
+#[allow(clippy::type_complexity)]
+fn garage(menu: Res<Menu>, settings: Res<Settings>, mut texts: Query<(&Garage, Option<&mut Text>, Option<&mut Node>)>, mut tabs: Query<(&TopTab, Option<&mut TextColor>, Option<&mut BackgroundColor>), Without<Garage>>) {
+    if !matches!(menu.screen, Screen::Main | Screen::Car) {
+        return;
+    }
+    let car = match menu.items.get(menu.focus) {
+        Some(Item::PickCar(i)) => &cars()[*i],
+        _ => car_info(&settings.car),
+    };
+    let r = ratings(car);
+    let section = match menu.focus {
+        0..=3 => 0,
+        4 | 5 => 1,
+        _ => 2,
+    };
+    for (t, colour, bg) in &mut tabs {
+        let on = t.0 == section;
+        if let Some(mut c) = colour {
+            c.0 = if on { Color::srgb(0.02, 0.02, 0.04) } else { SECONDARY };
+        }
+        if let Some(mut b) = bg {
+            b.0 = if on { LABEL } else { Color::NONE };
+        }
+    }
+    for (g, text, node) in &mut texts {
+        let s = match g {
+            Garage::Class => car.class.to_uppercase(),
+            Garage::Name => car.name.into(),
+            Garage::Rating => r.map(|v| format!("{:.0}", v.iter().sum::<f32>() * 10.0)).unwrap_or_else(|| "—".into()),
+            Garage::Value(k) => r.map(|v| format!("{:.1}", v[*k])).unwrap_or_else(|| "—".into()),
+            // The car screen has the full sheet on its right
+            Garage::Specs => if menu.screen == Screen::Car { String::new() } else { car.specs.into() },
+            Garage::Bar(k) => {
+                if let Some(mut n) = node {
+                    let want = r.map_or(0.0, |v| v[*k] * 10.0);
+                    let now = if let Val::Percent(p) = n.width { p } else { 0.0 };
+                    n.width = Val::Percent(now + (want - now) * 0.15);
+                }
+                continue;
+            }
+        };
+        if let Some(mut t) = text {
+            if t.0 != s {
+                t.0 = s;
+            }
+        }
     }
 }
 
@@ -1363,20 +1510,28 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
         let enter = (Enter(0.0), UiTransform::IDENTITY);
         match screen {
             Screen::Main => {
-                // The whole screen is the scene: a small name top left, the place big low left, the bar along the bottom
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(54.0), flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(10.0), ..default() }, enter)).with_children(|t| {
+                // The garage: the name and three section tabs along the top, the car's figures on a panel at the left, the
+                // car in the middle of the room and the choices as tall blocks along the bottom
+                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(48.0), flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(10.0), ..default() }, enter)).with_children(|t| {
                     t.spawn((Node { width: Val::Px(4.0), height: Val::Px(20.0), ..default() }, BackgroundColor(ACCENT)));
                     t.spawn(text("MONZAIRE", 19.0, FontWeight::BOLD, LABEL));
+                    t.spawn(Node { width: Val::Px(36.0), ..default() });
+                    for (k, name) in ["Correr", "Garagem", "Ajustes"].iter().enumerate() {
+                        t.spawn((TopTab(k), Node { padding: UiRect::axes(Val::Px(16.0), Val::Px(7.0)), ..default() }, BackgroundColor(Color::NONE))).with_children(|c| {
+                            c.spawn((TopTab(k), text(*name, 16.0, FontWeight::BOLD, SECONDARY)));
+                        });
+                    }
                 });
+                garage_panel(root);
                 root.spawn((Node { position_type: PositionType::Absolute, right: Val::Px(90.0), top: Val::Px(56.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|t| {
                     t.spawn(text(format!("{}   ·   {}", car_info(&s.car).name, track_name(&s.track)), 16.0, FontWeight::MEDIUM, SECONDARY));
                 });
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(84.0), bottom: Val::Px(178.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|c| {
-                    c.spawn((Detail::Headline, text("", 120.0, FontWeight::BOLD, LABEL)));
-                    c.spawn((Detail::Subhead, text("", 22.0, FontWeight::MEDIUM, SECONDARY), Node { margin: UiRect::left(Val::Px(6.0)), ..default() }));
+                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(90.0), bottom: Val::Px(212.0), flex_direction: FlexDirection::Row, align_items: AlignItems::Baseline, column_gap: Val::Px(14.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|c| {
+                    c.spawn((Detail::Headline, text("", 26.0, FontWeight::BOLD, LABEL)));
+                    c.spawn((Detail::Subhead, text("", 17.0, FontWeight::MEDIUM, SECONDARY)));
                 });
                 edges(root);
-                strip(root, &items, true);
+                strip_with(root, &items, true, Some(&["⧗", "★", "⚑", "♛", "⬢", "⟲", "⚙", "⎋"]));
             }
             Screen::Pause => {
                 root.spawn((glass(64.0), enter)).insert(Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(0.0), bottom: Val::Px(0.0), width: Val::Px(560.0), row_gap: Val::Px(18.0), padding: UiRect::all(Val::Px(64.0)), justify_content: JustifyContent::Center, flex_direction: FlexDirection::Column, ..default() }).with_children(|c| {
@@ -1416,8 +1571,11 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
                     back_link(c, 0);
                     c.spawn(text(if car { "Carro" } else { "Pista" }, 19.0, FontWeight::BOLD, LABEL));
                 });
-                // The sheet, low left
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(86.0), bottom: Val::Px(178.0), flex_direction: FlexDirection::Column, ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|d| {
+                // A car's figures on the garage panel; a circuit's sheet low left
+                if car {
+                    garage_panel(root);
+                }
+                if !car { root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(86.0), bottom: Val::Px(178.0), flex_direction: FlexDirection::Column, ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|d| {
                     if car {
                         d.spawn((Detail::Class, text("", 15.0, FontWeight::SEMIBOLD, ACCENT), Node { margin: UiRect::left(Val::Px(4.0)), ..default() }));
                         d.spawn((Detail::Name, text("", 96.0, FontWeight::BOLD, LABEL)));
@@ -1433,10 +1591,10 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
                             });
                         }
                     });
-                });
+                }); }
                 // What it is, small: top right for a car; for a circuit, top left, so nothing lies over its map
-                let side = if car { Node { position_type: PositionType::Absolute, right: Val::Px(90.0), top: Val::Px(110.0), width: Val::Px(380.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default() } } else { Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(120.0), width: Val::Px(520.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default() } };
-                root.spawn((side, Enter(0.0), UiTransform::IDENTITY)).with_children(|d| {
+                let side = if car { Node { position_type: PositionType::Absolute, right: Val::Px(90.0), top: Val::Px(116.0), width: Val::Px(400.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), padding: UiRect::all(Val::Px(22.0)), ..default() } } else { Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(120.0), width: Val::Px(520.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default() } };
+                root.spawn((side, BackgroundColor(if car { Color::srgba(0.02, 0.022, 0.03, 0.97) } else { Color::NONE }), Enter(0.0), UiTransform::IDENTITY)).with_children(|d| {
                     if car {
                         d.spawn((Detail::Specs, text("", 15.0, FontWeight::SEMIBOLD, LABEL)));
                         d.spawn((Detail::Behaviour, text("", 15.0, FontWeight::NORMAL, SECONDARY)));
@@ -1549,7 +1707,7 @@ pub fn plugin(app: &mut App) {
         .init_resource::<Paused>()
         .add_systems(PreStartup, load_font)
         .add_systems(OnEnter(AppState::Menu), enter_menu)
-        .add_systems(Update, (rebuild, navigate, refresh, animate, shimmer, menu_shots).chain());
+        .add_systems(Update, (rebuild, navigate, refresh, animate, shimmer, garage, menu_shots).chain());
 }
 
 fn enter_menu(mut commands: Commands, mut menu: ResMut<Menu>) {

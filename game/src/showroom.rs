@@ -76,8 +76,9 @@ fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
         Tonemapping::TonyMcMapface,
         // Every camera drawing to the window shares one HDR picture: the menu's text and the map draw over the glow
         bevy::camera::Hdr,
-        bevy::camera::Exposure::INDOOR,
-        bevy::post_process::bloom::Bloom { intensity: 0.28, low_frequency_boost: 0.7, ..bevy::post_process::bloom::Bloom::NATURAL },
+        bevy::camera::Exposure { ev100: 7.6 },
+        // Only what burns past white blooms: the tubes and the ring, never the paint
+        bevy::post_process::bloom::Bloom { intensity: 0.22, low_frequency_boost: 0.6, prefilter: bevy::post_process::bloom::BloomPrefilter { threshold: 1.6, threshold_softness: 0.3 }, ..bevy::post_process::bloom::Bloom::NATURAL },
         DistanceFog { color: air, falloff: FogFalloff::Linear { start: 30.0, end: 90.0 }, ..default() },
         Transform::from_xyz(5.5, 1.4, 5.5).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y),
     ));
@@ -106,7 +107,7 @@ fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     commands.spawn((Showroom, Turntable, Transform::from_xyz(0.0, 0.0, 0.0).with_rotation(Quat::from_rotation_y(-0.55)), Visibility::default()));
     // Light that ignores the camera's exposure: the tubes burn the same white whatever the room's brightness
     let lamp = |c: LinearRgba| StandardMaterial { base_color: Color::BLACK, emissive: c, emissive_exposure_weight: 0.0, perceptual_roughness: 1.0, reflectance: 0.0, ..default() };
-    let tube = materials.add(lamp(LinearRgba::rgb(9.0, 9.2, 10.0)));
+    let tube = materials.add(lamp(LinearRgba::rgb(12.0, 12.3, 13.0)));
     let ring = materials.add(lamp(LinearRgba::rgb(0.8, 3.6, 7.0)));
     commands.spawn((Showroom, Mesh3d(meshes.add(Torus::new(3.5, 3.53).mesh().major_resolution(160).minor_resolution(8))), MeshMaterial3d(ring), Transform::from_xyz(0.0, 0.01, 0.0)));
     // The cage: straight tubes leaning every way round the car, each mirrored under the glass
@@ -124,10 +125,10 @@ fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
     // A studio on the car: a big soft key from above in front, a dim fill, and two cold rims behind that draw its outline
     // against the black
     let spot = |p: Vec3, i: f32, angle: f32, c: Color| (Showroom, SpotLight { intensity: i, range: 40.0, radius: 1.5, outer_angle: angle, inner_angle: angle * 0.4, color: c, shadow_maps_enabled: true, ..default() }, Transform::from_translation(p).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y));
-    commands.spawn(spot(Vec3::new(2.5, 7.5, 6.0), 4_000_000.0, 0.55, Color::srgb(1.0, 0.98, 0.95)));
-    commands.spawn(spot(Vec3::new(-7.0, 2.5, 3.0), 900_000.0, 0.6, Color::srgb(0.9, 0.95, 1.0)));
-    commands.spawn(spot(Vec3::new(-5.0, 2.2, -7.0), 3_000_000.0, 0.45, Color::srgb(0.75, 0.88, 1.0)));
-    commands.spawn(spot(Vec3::new(6.0, 2.0, -6.5), 2_500_000.0, 0.45, Color::srgb(0.8, 0.9, 1.0)));
+    commands.spawn(spot(Vec3::new(2.5, 7.5, 6.0), 2_200_000.0, 0.6, Color::srgb(1.0, 0.98, 0.95)));
+    commands.spawn(spot(Vec3::new(-7.0, 2.5, 3.0), 500_000.0, 0.6, Color::srgb(0.9, 0.95, 1.0)));
+    commands.spawn(spot(Vec3::new(-5.0, 2.2, -7.0), 1_800_000.0, 0.45, Color::srgb(0.75, 0.88, 1.0)));
+    commands.spawn(spot(Vec3::new(6.0, 2.0, -6.5), 1_500_000.0, 0.45, Color::srgb(0.8, 0.9, 1.0)));
     commands.spawn((
         Showroom,
         DirectionalLight { illuminance: 400.0, shadow_maps_enabled: false, color: Color::srgb(0.9, 0.94, 1.0), ..default() },
