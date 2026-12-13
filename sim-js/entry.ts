@@ -98,10 +98,13 @@ export function quietPad() {
   dualSense.quiet();
 }
 
+const PROF = process.env.MONZAIRE_SIMPROF ? { car: 0, ai: 0, n: 0, dt: 0 } : null;
+
 export function step(dt: number, throttle: number, brake: number, stick: number, kb: number, up: boolean, down: boolean, xMode: boolean, boost: boolean): number[] {
   const pad = Number.isFinite(stick);
   // On the grid behind the lights the car stands, as in LibreCorsa's drive session (the field holds it)
   const frozen = field?.playerFrozen === true;
+  const pt0 = PROF ? performance.now() : 0;
   const t = frozen ? (sim as any).telemetry : sim.step(dt, {
     throttle: pad ? Math.pow(throttle, PAD.throttleGamma) : throttle,
     brake: pad ? Math.pow(brake, PAD.brakeGamma) : brake,
@@ -114,8 +117,17 @@ export function step(dt: number, throttle: number, brake: number, stick: number,
     shiftUp: up,
     shiftDown: down,
   });
+  const pt1 = PROF ? performance.now() : 0;
   // The AI field: its cars driven, the start, the order, the flags (the player's car was stepped above)
   field?.update(dt);
+  if (PROF) {
+    const pt2 = performance.now();
+    PROF.car += pt1 - pt0; PROF.ai += pt2 - pt1; PROF.n++; PROF.dt += dt;
+    if (PROF.n === 300) {
+      process.stderr.write(`SIMSPLIT car ${(PROF.car / PROF.n).toFixed(2)}ms ai ${(PROF.ai / PROF.n).toFixed(2)}ms dt ${(PROF.dt / PROF.n * 1000).toFixed(1)}ms rivals ${field ? (field as any).peers?.().length : 0}\n`);
+      PROF.car = PROF.ai = PROF.dt = 0; PROF.n = 0;
+    }
+  }
   const p = sim.worldPosition;
   const q = sim.worldQuaternion;
   const v = sim.vehicle as any;

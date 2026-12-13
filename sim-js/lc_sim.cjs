@@ -34395,11 +34395,11 @@ var managementLuts = (m) => {
 };
 var AI_LITE_LEVERS = {
   /** The suspension kinematics (wishbone LUT) solved on an outer step's first substep only, the others reusing it */
-  kinematicsOncePerStep: false,
+  kinematicsOncePerStep: true,
   /** The rear axle's solve (no steer: compression and loaded radius alone) reused while those stay within 0.5 mm */
   rearKinematicsCache: true,
   /** No road micro-texture (`roadTextureHeightM`) under an AI car's tyres: the collider's own surface alone */
-  skipRoadTexture: false,
+  skipRoadTexture: true,
   /**
    * The plank's ground probed on an outer step's first substep only; the others take the height of the plane found
    * there (as an AI car's wheels already do), halving an AI car's collider queries
@@ -80572,9 +80572,11 @@ function setHdHaptics(on) {
 function quietPad() {
   dualSense.quiet();
 }
+var PROF = process.env.MONZAIRE_SIMPROF ? { car: 0, ai: 0, n: 0, dt: 0 } : null;
 function step(dt, throttle, brake, stick2, kb, up, down, xMode, boost) {
   const pad = Number.isFinite(stick2);
   const frozen = field?.playerFrozen === true;
+  const pt0 = PROF ? performance.now() : 0;
   const t = frozen ? sim.telemetry : sim.step(dt, {
     throttle: pad ? Math.pow(throttle, PAD.throttleGamma) : throttle,
     brake: pad ? Math.pow(brake, PAD.brakeGamma) : brake,
@@ -80587,7 +80589,21 @@ function step(dt, throttle, brake, stick2, kb, up, down, xMode, boost) {
     shiftUp: up,
     shiftDown: down
   });
+  const pt1 = PROF ? performance.now() : 0;
   field?.update(dt);
+  if (PROF) {
+    const pt2 = performance.now();
+    PROF.car += pt1 - pt0;
+    PROF.ai += pt2 - pt1;
+    PROF.n++;
+    PROF.dt += dt;
+    if (PROF.n === 300) {
+      process.stderr.write(`SIMSPLIT car ${(PROF.car / PROF.n).toFixed(2)}ms ai ${(PROF.ai / PROF.n).toFixed(2)}ms dt ${(PROF.dt / PROF.n * 1e3).toFixed(1)}ms rivals ${field ? field.peers?.().length : 0}
+`);
+      PROF.car = PROF.ai = PROF.dt = 0;
+      PROF.n = 0;
+    }
+  }
   const p = sim.worldPosition;
   const q = sim.worldQuaternion;
   const v = sim.vehicle;

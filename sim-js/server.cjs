@@ -8,8 +8,11 @@ const sim = require('./lc_sim.cjs');
 const rl = require('readline').createInterface({ input: process.stdin });
 const out = (s) => process.stdout.write(s + '\n');
 rl.on('close', () => { try { sim.quietPad(); } catch {} process.exit(0); });
+const prof = process.env.MONZAIRE_SIMPROF ? {} : null;
+let profN = 0;
 rl.on('line', (line) => {
   const a = line.split(' ');
+  const t0 = prof ? performance.now() : 0;
   try {
     switch (a[0]) {
       case 'S': {
@@ -38,5 +41,15 @@ rl.on('line', (line) => {
     }
   } catch (e) {
     out('err ' + String(e && e.stack || e).replace(/\n/g, ' | '));
+  }
+  if (prof) {
+    const k = a[0];
+    (prof[k] ??= [0, 0, 0]);
+    const ms = performance.now() - t0;
+    prof[k][0] += ms; prof[k][1]++; prof[k][2] = Math.max(prof[k][2], ms);
+    if (++profN % 600 === 0) {
+      process.stderr.write('SIMPROF ' + Object.entries(prof).map(([c, [t, n, w]]) => `${c} ${(t / n).toFixed(2)}ms max ${w.toFixed(1)} x${n}`).join(' | ') + '\n');
+      for (const c in prof) delete prof[c];
+    }
   }
 });

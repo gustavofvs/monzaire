@@ -6,8 +6,9 @@
 
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 
 /// The controls of one frame, as LibreCorsa's drive session hands them to the car
 #[derive(Clone, Copy, Default)]
@@ -119,7 +120,16 @@ pub struct TrackInfo {
 pub struct LcProcess {
     child: Child,
     stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    /// The physics' answers, line by line, read on a thread of their own: a frame never waits on them
+    rx: std::sync::Mutex<Receiver<String>>,
+    /// Answers of the step in flight read so far, and the time owed to the physics since the last step sent
+    got: Vec<String>,
+    owed: f32,
+    started: bool,
+    /// The step in flight's length, and the car's velocity over the last step read (to carry it on a frame the
+    /// physics is still busy)
+    in_flight: f32,
+    vel: [f32; 3],
     line: String,
     /// A step sent and not read yet (and the race frame asked with it): the physics runs while the game draws
     pending: bool,
@@ -195,18 +205,22 @@ impl LcProcess {
             .spawn()
             .map_err(|e| format!("could not start Node for the physics: {e}"))?;
         let stdin = child.stdin.take().unwrap();
-        let stdout = BufReader::new(child.stdout.take().unwrap());
-        Ok(Self { child, stdin, stdout, line: String::new(), pending: false, pending_race: false, last: Frame::default(), race_line: String::new(), want_hud: false, pending_hud: false, hud_line: String::new(), car_fields: 28, wheel_fields: 12, haptic_fields: 0 })
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || loop {
+            let mut l = String::new();
+            if stdout.read_line(&mut l).unwrap_or(0) == 0 || tx.send(l.trim_end().to_string()).is_err() {
+                break;
+            }
+        });
+        Ok(Self { child, stdin, rx: std::sync::Mutex::new(rx), got: Vec::new(), owed: 0.0, started: false, in_flight: 0.0, vel: [0.0; 3], line: String::new(), pending: false, pending_race: false, last: Frame::default(), race_line: String::new(), want_hud: false, pending_hud: false, hud_line: String::new(), car_fields: 28, wheel_fields: 12, haptic_fields: 0 })
     }
 
     fn call(&mut self, cmd: &str) -> &str {
         self.collect();
         let _ = writeln!(self.stdin, "{cmd}");
         let _ = self.stdin.flush();
-        self.line.clear();
-        if self.stdout.read_line(&mut self.line).unwrap_or(0) == 0 {
-            panic!("the physics process stopped (see the messages above)");
-        }
+        self.line = self.read();
         if self.line.starts_with("err") {
             eprintln!("physics: {}", self.line.trim());
         }
@@ -247,52 +261,87 @@ impl LcProcess {
 
     /// One line from the physics
     fn read(&mut self) -> String {
-        let mut l = String::new();
-        if self.stdout.read_line(&mut l).unwrap_or(0) == 0 {
-            panic!("the physics process stopped (see the messages above)");
-        }
-        l.trim_end().to_string()
+        self.rx.get_mut().unwrap().recv().unwrap_or_else(|_| panic!("the physics process stopped (see the messages above)"))
     }
 
-    /// Reads the answers of the step in flight, if one is
+    /// How many lines the step in flight answers with
+    fn expected(&self) -> usize {
+        1 + self.pending_race as usize + self.pending_hud as usize
+    }
+
+    /// The step in flight's answers are all in: taken
+    fn take_answers(&mut self) {
+        let mut it = std::mem::take(&mut self.got).into_iter();
+        let l = it.next().unwrap_or_default();
+        let before = self.last.position;
+        self.last = self.parse(&l);
+        let p = self.last.position;
+        self.vel = if self.started && self.in_flight > 1e-4 {
+            let v = [(p[0] - before[0]) / self.in_flight, (p[1] - before[1]) / self.in_flight, (p[2] - before[2]) / self.in_flight];
+            // A reset or a recovery moves the car: no velocity out of that
+            if v.iter().all(|x| x.is_finite()) && v[0] * v[0] + v[1] * v[1] + v[2] * v[2] < 150.0 * 150.0 { v } else { [0.0; 3] }
+        } else {
+            [0.0; 3]
+        };
+        if self.pending_race {
+            self.race_line = it.next().unwrap_or_default();
+        }
+        if self.pending_hud {
+            self.hud_line = it.next().unwrap_or_default();
+        }
+        self.pending = false;
+        self.pending_race = false;
+        self.pending_hud = false;
+        self.started = true;
+    }
+
+    /// Reads the answers of the step in flight, if one is, waiting for them
     fn collect(&mut self) {
         if !self.pending {
             return;
         }
-        self.pending = false;
-        let l = self.read();
-        self.last = self.parse(&l);
-        if self.pending_race {
-            self.pending_race = false;
-            self.race_line = self.read();
+        while self.got.len() < self.expected() {
+            let l = self.read();
+            self.got.push(l);
         }
-        if self.pending_hud {
-            self.pending_hud = false;
-            self.hud_line = self.read();
-        }
+        self.take_answers();
     }
 
-    /// Steps the physics without waiting for it: returns the step sent last frame and sends this frame's, which the
-    /// physics process works out while the game draws. With `race`, the race frame comes back with each step.
-    pub fn step_ahead(&mut self, dt: f32, c: &Controls, race: bool) -> Frame {
-        if !self.pending {
-            // Nothing in flight (the first frame, or after a command): this one step waits
-            let _ = writeln!(self.stdin, "{}", Self::step_cmd(dt, c));
-            if race {
-                let _ = writeln!(self.stdin, "F");
+    /// The step in flight has answered (without waiting)
+    fn poll(&mut self) -> bool {
+        while self.got.len() < self.expected() {
+            match self.rx.get_mut().unwrap().try_recv() {
+                Ok(l) => self.got.push(l),
+                Err(TryRecvError::Empty) => return false,
+                Err(TryRecvError::Disconnected) => panic!("the physics process stopped (see the messages above)"),
             }
-            if self.want_hud {
-                let _ = writeln!(self.stdin, "T");
-            }
-            let _ = self.stdin.flush();
-            self.pending = true;
-            self.pending_race = race;
-            self.pending_hud = self.want_hud;
-            self.collect();
-        } else {
-            self.collect();
         }
-        let _ = writeln!(self.stdin, "{}", Self::step_cmd(dt, c));
+        self.take_answers();
+        true
+    }
+
+    /// Steps the physics without ever holding the frame up: the physics works on its step while the game draws, and a
+    /// frame that finds it still busy draws the last state again; the time it missed goes into the next step, so the
+    /// physics keeps real time whatever the frame rate. With `race`, the race frame comes back with each step.
+    pub fn step_ahead(&mut self, dt: f32, c: &Controls, race: bool) -> Frame {
+        self.owed += dt;
+        if self.pending {
+            // The very first answer is waited for: nothing to draw before it
+            if !self.started {
+                self.collect();
+            } else if !self.poll() {
+                // Still busy: the car carried on at its speed for the time since that step went out
+                let mut f = self.last;
+                for k in 0..3 {
+                    f.position[k] += self.vel[k] * self.owed;
+                }
+                return f;
+            }
+        }
+        let step = self.owed.min(0.1);
+        self.owed = 0.0;
+        self.in_flight = step;
+        let _ = writeln!(self.stdin, "{}", Self::step_cmd(step, c));
         if race {
             let _ = writeln!(self.stdin, "F");
         }
@@ -303,6 +352,9 @@ impl LcProcess {
         self.pending = true;
         self.pending_race = race;
         self.pending_hud = self.want_hud;
+        if !self.started {
+            self.collect();
+        }
         self.last
     }
 
