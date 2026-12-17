@@ -1,6 +1,6 @@
 //! The menus: the title screen (drive, car, circuit, settings, quit), the car and circuit pickers with what each car
 //! is and how it behaves, the settings in tabs (driving aids, the DualSense, audio and video, camera and HUD), and the
-//! pause menu in a session. Mouse, keyboard (arrows, Enter, Esc) and controller (D-pad or stick, ✕ to choose, ○ back,
+//! pause menu in a session. Mouse, keyboard (arrows, Enter, Esc) and controller (D-pad or stick, X to choose, O back,
 //! ← → to change a value, L1/R1 to change tab) all work. Settings are saved to your user data folder.
 
 use bevy::prelude::*;
@@ -613,7 +613,7 @@ enum Item {
     Drive,
     StartRace,
     Event(usize),
-    Soon(&'static str),
+    Challenge,
     Quit,
     Resume,
     Restart,
@@ -635,8 +635,6 @@ enum Control {
     Toggle(bool),
     /// 0..1 and its text
     Slider(f32, String),
-    /// The chosen one in a list
-    Check(bool, String),
 }
 
 /// The menu's state: the screen and the focused item
@@ -650,15 +648,48 @@ pub struct Menu {
     stick_wait: f32,
     /// The mode the next session runs in
     pub mode: crate::modes::Mode,
+    /// Settings opened from a tab: the focus lands on the tabs
+    tab_focus: bool,
+    /// Where the focus was in the title screen's buttons before it went to the challenge
+    stack_focus: usize,
+    /// An item just chosen (for its squash and click); `usize::MAX` for a small control
+    pressed: Option<usize>,
+    /// The item squashing this frame
+    flash: Option<usize>,
+    /// The news card showing, and how long it has shown
+    news: usize,
+    news_t: f32,
+    /// The screenshot run's focus for the next screen
+    shot_focus: Option<usize>,
 }
 
 impl Default for Menu {
     fn default() -> Self {
-        Self { screen: Screen::Main, focus: 0, built: None, items: Vec::new(), live_changed: false, stick_wait: 0.0, mode: crate::modes::Mode::TimeAttack }
+        Self {
+            screen: Screen::Main,
+            focus: 0,
+            built: None,
+            items: Vec::new(),
+            live_changed: false,
+            stick_wait: 0.0,
+            mode: crate::modes::Mode::TimeAttack,
+            tab_focus: false,
+            stack_focus: 0,
+            pressed: None,
+            flash: None,
+            news: 0,
+            news_t: 0.0,
+            shot_focus: None,
+        }
     }
 }
 
 impl Menu {
+    fn news_step(&mut self, dir: i32) {
+        let n = news().len().max(1) as i32;
+        self.news = ((self.news as i32 + dir).rem_euclid(n)) as usize;
+        self.news_t = 0.0;
+    }
     pub fn focus_index(&self) -> usize {
         self.focus
     }
@@ -681,135 +712,14 @@ impl Menu {
 #[derive(Component)]
 struct MenuRoot;
 
-/// A focusable item, and how far its focus highlight has come in (0..1)
-#[derive(Component)]
-struct MenuItem {
-    index: usize,
-    focus: f32,
-    style: RowStyle,
-}
+mod kit;
+use kit::*;
 
-#[derive(Clone, Copy, PartialEq)]
-enum RowStyle {
-    /// A settings line
-    Line,
-    /// In a grouped list
-    Row,
-    /// The big filled button
-    Primary,
-    /// A segment of the tab control
-    Segment,
-    /// The ‹ Voltar link
-    Link,
-    /// A big slanted entry on the title screen
-    Big,
-    /// A name in the bar along the bottom of the screen
-    Strip,
-}
-
-/// The red line over the focused name in the bottom bar
-#[derive(Component)]
-struct Underline(usize);
-
-#[derive(Component)]
-struct StripLabel(usize);
-/// A section tab along the top of the garage: 0 race, 1 garage, 2 settings
-#[derive(Component)]
-struct TopTab(usize);
-/// The garage panel's parts
-#[derive(Component)]
-enum Garage {
-    Class,
-    Name,
-    Rating,
-    Bar(usize),
-    Value(usize),
-    Specs,
-}
-
-/// A side of the screen: click it to step left (-1) or right (1)
-#[derive(Component)]
-struct Edge(i32);
-
-#[derive(Component)]
-struct ItemLabel(usize);
-
-#[derive(Component)]
-struct ValueText(usize);
-
-#[derive(Component)]
-struct ToggleTrack(usize, f32);
-
-#[derive(Component)]
-struct ToggleKnob(usize);
-
-#[derive(Component)]
-struct SliderFill(usize, f32);
-
-#[derive(Component)]
-pub struct MenuCamera;
-
-#[derive(Component)]
-enum Detail {
-    Headline,
-    EventName,
-    EventPlace,
-    EventBlurb,
-    EventTarget(usize),
-    EventMine,
-    Subhead,
-    TrackName,
-    TrackPlace,
-    TrackStat(usize, bool),
-    TrackText,
-    Sector(usize),
-    SectorTurns(usize),
-    Class,
-    Name,
-    Stat(usize, bool),
-    Specs,
-    Behaviour,
-    Model,
-}
-
-/// The screen sliding and fading in: 0..1
-#[derive(Component)]
-struct Enter(f32);
-
-#[derive(Component)]
-struct Backdrop(f32);
-
-/// A streak's progress across the screen (starts below 0: a delay)
-#[derive(Component)]
-struct Streak(f32);
-
-// The palette: Apple's dark system colours
-const ACCENT: Color = Color::srgb(0.25, 0.8, 1.0); // the one accent: neon ice blue
-const GREEN: Color = ACCENT;
-const RED: Color = Color::srgb(1.0, 0.271, 0.227); // systemRed
-const LABEL: Color = Color::srgb(0.97, 0.98, 1.0);
-const SECONDARY: Color = Color::srgba(0.92, 0.95, 1.0, 0.66);
-const TERTIARY: Color = Color::srgba(0.92, 0.95, 1.0, 0.4);
-const ROW_FOCUS: Color = Color::srgba(1.0, 1.0, 1.0, 0.09);
-const SEPARATOR: Color = Color::srgba(1.0, 1.0, 1.0, 0.16);
-/// A menu block at rest: dark glass
-const STRIP_IDLE: Color = Color::NONE;
-const FILL: Color = Color::srgba(1.0, 1.0, 1.0, 0.2);
-
-/// San Francisco, the Mac's own system font, read from the system at start (never shipped with the game)
+/// San Francisco, the Mac's own system face, read from the system at start (never shipped with the game); the
+/// in-race HUD uses it
 static UI_FONT: std::sync::OnceLock<Handle<Font>> = std::sync::OnceLock::new();
-/// The display face: condensed and slanted, the look of speed (DIN Condensed, also from the system)
-static DISPLAY_FONT: std::sync::OnceLock<Handle<Font>> = std::sync::OnceLock::new();
-/// Pictograms for the menu's blocks (Apple Symbols, from the system)
-static ICON_FONT: std::sync::OnceLock<Handle<Font>> = std::sync::OnceLock::new();
 
 fn load_font(mut fonts: ResMut<Assets<Font>>) {
-    if let Ok(bytes) = std::fs::read("/System/Library/Fonts/Apple Symbols.ttf") {
-        let _ = ICON_FONT.set(fonts.add(Font::from_bytes(bytes)));
-    }
-    if let Ok(bytes) = std::fs::read("/System/Library/Fonts/Supplemental/DIN Condensed Bold.ttf") {
-        let _ = DISPLAY_FONT.set(fonts.add(Font::from_bytes(bytes)));
-    }
     for path in ["/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/HelveticaNeue.ttc"] {
         if let Ok(bytes) = std::fs::read(path) {
             let _ = UI_FONT.set(fonts.add(Font::from_bytes(bytes)));
@@ -825,15 +735,6 @@ pub fn font(size: f32, weight: FontWeight) -> TextFont {
         weight,
         ..default()
     }
-}
-
-/// Condensed, slanted, upper case: titles, the big menu, the numbers
-fn display(t: impl Into<String>, size: f32, color: Color) -> (Text, TextFont, TextColor) {
-    (Text::new(t.into()), font(size, FontWeight::BOLD), TextColor(color))
-}
-
-fn text(t: impl Into<String>, size: f32, weight: FontWeight, color: Color) -> (Text, TextFont, TextColor) {
-    (Text::new(t), font(size, weight), TextColor(color))
 }
 
 fn items_for(screen: Screen) -> Vec<Item> {
@@ -853,14 +754,14 @@ fn items_for(screen: Screen) -> Vec<Item> {
     };
     match screen {
         Screen::Main => vec![
+            Item::Go(Screen::Race),
             Item::Drive,
             Item::Go(Screen::Career),
-            Item::Go(Screen::Race),
-            Item::Soon("Campeonato"),
             Item::Go(Screen::Car),
             Item::Go(Screen::Track),
             Item::Go(Screen::Settings(Tab::Driving)),
             Item::Quit,
+            Item::Challenge,
         ],
         Screen::Race => vec![Item::Back, Item::StartRace, Item::Setting(Key::RaceOpponents), Item::Setting(Key::RaceLaps), Item::Setting(Key::RaceSkill), Item::Setting(Key::RaceGrid)],
         Screen::Career => {
@@ -915,21 +816,21 @@ fn camera_name(c: &str) -> &'static str {
 fn row(item: &Item, s: &Settings) -> (String, Control) {
     use Control::*;
     match item {
-        Item::Drive => ("Time Attack".into(), None),
+        Item::Drive => ("Treino livre".into(), None),
         Item::Go(Screen::Career) => ("Carreira".into(), Chevron(String::new())),
         Item::Go(Screen::Race) => ("Corrida".into(), Chevron(String::new())),
-        Item::StartRace => ("Largar".into(), None),
+        Item::StartRace => ("Largar!".into(), None),
         Item::Event(k) => (crate::modes::EVENTS[*k].name.to_string(), None),
-        Item::Soon(name) => (name.to_string(), Choice("em breve".into())),
-        Item::Go(Screen::Car) => ("Carro".into(), Chevron(car_info(&s.car).name.into())),
-        Item::Go(Screen::Track) => ("Pista".into(), Chevron(track_name(&s.track))),
+        Item::Challenge => ("Aceitar desafio".into(), None),
+        Item::Go(Screen::Car) => ("Garagem".into(), Chevron(car_info(&s.car).name.into())),
+        Item::Go(Screen::Track) => ("Pistas".into(), Chevron(track_name(&s.track))),
         Item::Go(_) => ("Ajustes".into(), Chevron(String::new())),
         Item::Quit => ("Sair".into(), None),
         Item::Resume => ("Continuar".into(), None),
         Item::Restart => ("Reiniciar do grid".into(), None),
         Item::BackToMenu => ("Trocar carro ou pista".into(), Chevron(String::new())),
-        Item::PickCar(i) => (cars()[*i].name.into(), Check(cars()[*i].id == s.car, cars()[*i].class.into())),
-        Item::PickTrack(id) => (track_name(id), Check(*id == s.track, track_info(id).place.split(" · ").last().unwrap_or("").to_string())),
+        Item::PickCar(i) => (cars()[*i].name.into(), Choice(cars()[*i].class.into())),
+        Item::PickTrack(id) => (track_name(id), Choice(track_info(id).place.clone())),
         Item::Tab(t) => (t.label().into(), None),
         Item::Back => ("Voltar".into(), None),
         Item::Setting(k) => {
@@ -993,7 +894,7 @@ fn row(item: &Item, s: &Settings) -> (String, Control) {
     }
 }
 
-/// Step a setting left (−1) or right (+1); Enter / ✕ on a toggle flips it
+/// Step a setting left (−1) or right (+1); Enter / X on a toggle flips it
 fn change(k: Key, s: &mut Settings, dir: i32) {
     let stepi = |v: &mut i32, lo: i32, hi: i32| *v = (*v + dir).clamp(lo, hi);
     let stepf = |v: &mut f32, step: f32, lo: f32, hi: f32| *v = (((*v + dir as f32 * step) / step).round() * step).clamp(lo, hi);
@@ -1084,322 +985,6 @@ fn change(k: Key, s: &mut Settings, dir: i32) {
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Building a screen
-// ---------------------------------------------------------------------------------------------------------------------
-
-fn radius(px: f32) -> BorderRadius {
-    BorderRadius::all(Val::Px(px))
-}
-
-/// The wallpaper: deep black with a red glow low on the left and a blue one high on the right
-fn wallpaper() -> BackgroundGradient {
-    let glow = |x: f32, y: f32, c: Color| {
-        Gradient::Radial(RadialGradient::new(
-            UiPosition::new(Vec2::new(-0.5, -0.5), Val::Percent(x), Val::Percent(y)),
-            RadialGradientShape::Circle(Val::Vh(75.0)),
-            vec![ColorStop::auto(c), ColorStop::auto(c.with_alpha(0.0))],
-        ))
-    };
-    BackgroundGradient(vec![
-        glow(8.0, 100.0, Color::srgba(0.95, 0.14, 0.08, 0.55)),
-        glow(95.0, 0.0, Color::srgba(0.1, 0.35, 1.0, 0.5)),
-        glow(60.0, 65.0, Color::srgba(0.5, 0.12, 0.6, 0.22)),
-        Gradient::Linear(LinearGradient::to_bottom(vec![ColorStop::auto(Color::srgb(0.03, 0.03, 0.05)), ColorStop::auto(Color::srgb(0.0, 0.0, 0.0))])),
-    ])
-}
-
-/// Liquid glass: a dark tint, a sheen of light across it that drifts as you look, a bright rim
-#[derive(Component)]
-struct LiquidGlass(f32);
-
-/// The one backing the interface uses: no box, a soft dark haze that fades out to nothing before the edge, just
-/// enough to read over the picture
-pub fn soft_fade(alpha: f32) -> BackgroundGradient {
-    let d = |a: f32| Color::srgba(0.0, 0.004, 0.012, a);
-    BackgroundGradient(vec![Gradient::Radial(RadialGradient::new(
-        UiPosition::CENTER,
-        RadialGradientShape::Ellipse(Val::Percent(62.0), Val::Percent(62.0)),
-        vec![ColorStop::auto(d(alpha)), ColorStop::new(d(alpha * 0.7), Val::Percent(55.0)), ColorStop::auto(d(0.0))],
-    ))])
-}
-
-/// The same haze along one side: strongest at `from`, gone at the far side
-pub fn side_fade(alpha: f32, angle: f32) -> BackgroundGradient {
-    let d = |a: f32| Color::srgba(0.0, 0.004, 0.012, a);
-    BackgroundGradient(vec![Gradient::Linear(LinearGradient::new(angle, vec![ColorStop::auto(d(alpha)), ColorStop::new(d(alpha * 0.55), Val::Percent(60.0)), ColorStop::auto(d(0.0))]))])
-}
-
-fn glass_fill(tint: f32, angle: f32) -> BackgroundGradient {
-    let _ = angle;
-    return soft_fade((tint * 0.8).clamp(0.25, 0.5));
-    #[allow(unreachable_code)]
-    let w = |a: f32| Color::srgba(1.0, 1.0, 1.0, a * 0.35);
-    BackgroundGradient(vec![
-        Gradient::Linear(LinearGradient::new(angle, vec![ColorStop::auto(w(0.35)), ColorStop::new(w(0.0), Val::Percent(45.0)), ColorStop::auto(w(0.15))])),
-        Gradient::Linear(LinearGradient::to_bottom(vec![ColorStop::auto(Color::srgba(0.04, 0.045, 0.07, tint + 0.35)), ColorStop::auto(Color::srgba(0.02, 0.022, 0.04, tint + 0.45))])),
-    ])
-}
-
-fn glass(px: f32) -> impl Bundle {
-    (
-        LiquidGlass(0.6),
-        glass_fill(0.5, 0.6),
-        BorderColor::all(Color::NONE),
-        Node { padding: UiRect::all(Val::Px(px)), border: UiRect::all(Val::Px(1.0)), border_radius: radius(28.0), flex_direction: FlexDirection::Column, ..default() },
-    )
-}
-
-#[allow(deprecated)]
-fn item_bundle(index: usize, style: RowStyle, node: Node, bg: Color) -> impl Bundle {
-    (MenuItem { index, focus: 0.0, style }, Interaction::default(), node, BackgroundColor(bg), UiTransform::IDENTITY)
-}
-
-/// A grouped list (iOS Settings): rows with a hairline between them
-fn group(parent: &mut ChildSpawnerCommands, rows: &[(usize, Item)], s: &Settings, width: Val) {
-    parent
-        .spawn((
-            Node { flex_direction: FlexDirection::Column, width, border_radius: radius(16.0), border: UiRect::all(Val::Px(1.0)), overflow: Overflow::clip(), ..default() },
-            BackgroundColor(Color::srgba(0.03, 0.035, 0.06, 0.72)),
-            BorderColor::all(Color::srgba(0.0, 0.0, 0.0, 0.06)),
-        ))
-        .with_children(|g| {
-            let n = rows.len();
-            for (k, (i, item)) in rows.iter().enumerate() {
-                let (_, control) = row(item, s);
-                let destructive = matches!(item, Item::Quit);
-                g.spawn(item_bundle(
-                    *i,
-                    RowStyle::Row,
-                    Node {
-                        flex_direction: FlexDirection::Row,
-                        justify_content: JustifyContent::SpaceBetween,
-                        align_items: AlignItems::Center,
-                        min_height: Val::Px(54.0),
-                        padding: UiRect::axes(Val::Px(20.0), Val::Px(10.0)),
-                        column_gap: Val::Px(16.0),
-                        ..default()
-                    },
-                    Color::NONE,
-                ))
-                .with_children(|r| {
-                    r.spawn((ItemLabel(*i), text("", 18.0, FontWeight::NORMAL, if destructive { RED } else { LABEL })));
-                    control_view(r, *i, control);
-                });
-                if k + 1 < n {
-                    // The hairline, inset like iOS's
-                    g.spawn(Node { height: Val::Px(1.0), margin: UiRect::left(Val::Px(20.0)), ..default() }).insert(BackgroundColor(SEPARATOR));
-                }
-            }
-        });
-}
-
-/// A row's value: a chevron, a ‹ choice ›, a switch or a slider
-fn control_view(r: &mut ChildSpawnerCommands, i: usize, control: Control) {
-    r.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(12.0), ..default() }).with_children(|v| match control {
-                        Control::None => {}
-                        Control::Chevron(_) => {
-                            v.spawn((ValueText(i), text("", 18.0, FontWeight::NORMAL, SECONDARY)));
-                            v.spawn(text("›", 24.0, FontWeight::MEDIUM, TERTIARY));
-                        }
-                        Control::Choice(_) => {
-                            v.spawn(text("‹", 20.0, FontWeight::MEDIUM, TERTIARY));
-                            v.spawn((ValueText(i), text("", 18.0, FontWeight::NORMAL, SECONDARY), Node { min_width: Val::Px(150.0), justify_content: JustifyContent::Center, ..default() }, TextLayout::justify(Justify::Center)));
-                            v.spawn(text("›", 20.0, FontWeight::MEDIUM, TERTIARY));
-                        }
-                        Control::Check(_, _) => {
-                            v.spawn((ValueText(i), text("", 16.0, FontWeight::NORMAL, SECONDARY)));
-                        }
-                        Control::Toggle(on) => {
-                            // The iOS switch: a pill, the knob slides across it
-                            let t = if on { 1.0 } else { 0.0 };
-                            v.spawn((
-                                ToggleTrack(i, t),
-                                Node { width: Val::Px(51.0), height: Val::Px(31.0), border_radius: radius(15.5), ..default() },
-                                BackgroundColor(if on { GREEN } else { FILL }),
-                            ))
-                            .with_children(|tr| {
-                                tr.spawn((
-                                    ToggleKnob(i),
-                                    Node { position_type: PositionType::Absolute, top: Val::Px(2.0), left: Val::Px(2.0 + 20.0 * t), width: Val::Px(27.0), height: Val::Px(27.0), border_radius: radius(13.5), ..default() },
-                                    BackgroundColor(Color::WHITE),
-                                    BoxShadow::new(Color::srgba(0.0, 0.0, 0.0, 0.3), Val::Px(0.0), Val::Px(3.0), Val::Px(0.0), Val::Px(8.0)),
-                                ));
-                            });
-                        }
-                        Control::Slider(f, _) => {
-                            v.spawn((Node { width: Val::Px(190.0), height: Val::Px(6.0), border_radius: radius(3.0), ..default() }, BackgroundColor(FILL))).with_children(|tr| {
-                                tr.spawn((SliderFill(i, f), Node { width: Val::Percent(f * 100.0), height: Val::Percent(100.0), border_radius: radius(3.0), ..default() }, BackgroundColor(ACCENT)));
-                            });
-                            v.spawn((ValueText(i), text("", 16.0, FontWeight::MEDIUM, SECONDARY), Node { width: Val::Px(52.0), ..default() }, TextLayout::justify(Justify::Right)));
-                        }
-                    });
-}
-
-/// The settings as lines on the page, like the rest of the menu: no card, a hairline between rows, the focused
-/// row nudged right with a red bar at its left
-fn setting_lines(parent: &mut ChildSpawnerCommands, rows: &[(usize, Item)], s: &Settings) {
-    parent.spawn(Node { flex_direction: FlexDirection::Column, width: Val::Percent(100.0), ..default() }).with_children(|g| {
-        g.spawn((Node { height: Val::Px(1.0), ..default() }, BackgroundColor(SEPARATOR)));
-        for (i, item) in rows {
-            let (_, control) = row(item, s);
-            g.spawn(item_bundle(
-                *i,
-                RowStyle::Line,
-                Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, min_height: Val::Px(58.0), padding: UiRect::new(Val::Px(22.0), Val::Px(8.0), Val::Px(8.0), Val::Px(8.0)), column_gap: Val::Px(16.0), ..default() },
-                Color::NONE,
-            ))
-            .with_children(|r| {
-                r.spawn(Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(14.0), bottom: Val::Px(14.0), width: Val::Px(4.0), ..default() }).with_children(|b| {
-                    b.spawn((Underline(*i), Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(ACCENT)));
-                });
-                r.spawn((ItemLabel(*i), text("", 19.0, FontWeight::MEDIUM, LABEL)));
-                control_view(r, *i, control);
-            });
-            g.spawn((Node { height: Val::Px(1.0), ..default() }, BackgroundColor(SEPARATOR)));
-        }
-    });
-}
-
-fn primary(parent: &mut ChildSpawnerCommands, i: usize, width: Val) {
-    parent
-        .spawn(item_bundle(
-            i,
-            RowStyle::Primary,
-            Node { width, height: Val::Px(60.0), justify_content: JustifyContent::Center, align_items: AlignItems::Center, border_radius: radius(30.0), ..default() },
-            ACCENT,
-        ))
-        .insert(BoxShadow::new(Color::srgba(0.93, 0.13, 0.1, 0.0), Val::Px(0.0), Val::Px(8.0), Val::Px(0.0), Val::Px(30.0)))
-        .with_children(|b| {
-            b.spawn((ItemLabel(i), text("", 21.0, FontWeight::SEMIBOLD, Color::WHITE)));
-        });
-}
-
-fn back_link(parent: &mut ChildSpawnerCommands, i: usize) {
-    parent
-        .spawn(item_bundle(
-            i,
-            RowStyle::Link,
-            Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(4.0), padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)), margin: UiRect::left(Val::Px(-10.0)), border_radius: radius(10.0), align_self: AlignSelf::FlexStart, ..default() },
-            Color::NONE,
-        ))
-        .with_children(|b| {
-            b.spawn(text("‹", 28.0, FontWeight::MEDIUM, ACCENT));
-            b.spawn((ItemLabel(i), text("", 18.0, FontWeight::NORMAL, ACCENT)));
-        });
-}
-
-/// A title-screen entry: big, slanted, a red bar slides in behind it when focused
-fn big_entry(parent: &mut ChildSpawnerCommands, i: usize, item: &Item) {
-    let small = matches!(item, Item::Quit);
-    parent
-        .spawn(item_bundle(
-            i,
-            RowStyle::Big,
-            Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(18.0), padding: UiRect::new(Val::Px(22.0), Val::Px(22.0), Val::Px(if small { 6.0 } else { 8.0 }), Val::Px(2.0)), border_radius: radius(4.0), ..default() },
-            Color::NONE,
-        ))
-        .with_children(|b| {
-            b.spawn((ItemLabel(i), display("", if small { 30.0 } else { 52.0 }, if small { SECONDARY } else { LABEL })));
-            b.spawn((ValueText(i), text("", 16.0, FontWeight::MEDIUM, SECONDARY)));
-        });
-}
-
-/// The bar along the bottom: a hairline and the names, the focused one dark with a red line over it
-fn strip(parent: &mut ChildSpawnerCommands, rows: &[(usize, Item)], spread: bool) {
-    strip_with(parent, rows, spread, None);
-}
-
-/// The blocks along the bottom; with pictograms they are tall tiles, the picture above the name
-fn strip_with(parent: &mut ChildSpawnerCommands, rows: &[(usize, Item)], spread: bool, icons: Option<&[&str]>) {
-    let tall = icons.is_some();
-    parent
-        .spawn(Node { position_type: PositionType::Absolute, left: Val::Px(90.0), right: Val::Px(90.0), bottom: Val::Px(64.0), flex_direction: FlexDirection::Column, ..default() })
-        .with_children(|b| {
-            // Big blocks of dark glass side by side; the chosen one lights up solid white and rises
-            b.spawn(Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::FlexStart, align_items: AlignItems::FlexEnd, column_gap: Val::Px(10.0), ..default() }).with_children(|r| {
-                for (i, _) in rows {
-                    r.spawn((
-                        item_bundle(*i, RowStyle::Strip, Node { flex_direction: FlexDirection::Column, justify_content: JustifyContent::FlexEnd, flex_grow: if spread { 1.0 } else { 0.0 }, flex_basis: Val::Px(0.0), min_width: Val::Px(150.0), height: Val::Px(if tall { 128.0 } else { 78.0 }), align_items: if tall { AlignItems::Center } else { AlignItems::FlexStart }, padding: UiRect::new(Val::Px(16.0), Val::Px(16.0), Val::Px(10.0), Val::Px(12.0)), border: UiRect::all(Val::Px(1.0)), ..default() }, STRIP_IDLE),
-                        BorderColor::all(Color::NONE),
-                    ))
-                    .with_children(|c| {
-                        c.spawn((Underline(*i), Node { position_type: PositionType::Absolute, top: Val::Px(0.0), left: Val::Px(0.0), width: Val::Percent(0.0), height: Val::Px(3.0), ..default() }, BackgroundColor(ACCENT)));
-                        if let Some(icon) = icons.and_then(|v| v.get(*i)) {
-                            c.spawn((StripLabel(*i), Text::new(*icon), TextFont { font: FontSource::Handle(ICON_FONT.get().cloned().unwrap_or_default()), font_size: FontSize::Px(44.0), ..default() }, TextColor(SECONDARY), Node { margin: UiRect::bottom(Val::Px(12.0)), ..default() }));
-                        }
-                        c.spawn((ItemLabel(*i), StripLabel(*i), text("", if tall { 17.0 } else { 20.0 }, FontWeight::BOLD, SECONDARY)));
-                    });
-                }
-            });
-        });
-}
-
-/// Click the left or right of the screen to step; a faint chevron shows it
-#[allow(deprecated)]
-fn edges(parent: &mut ChildSpawnerCommands) {
-    for (dir, left) in [(-1, true), (1, false)] {
-        let mut n = Node { position_type: PositionType::Absolute, top: Val::Percent(18.0), bottom: Val::Percent(30.0), width: Val::Percent(9.0), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() };
-        if left {
-            n.left = Val::Px(0.0);
-        } else {
-            n.right = Val::Px(0.0);
-        }
-        parent.spawn((Edge(dir), Interaction::default(), n)).with_children(|e| {
-            e.spawn(text(if left { "‹" } else { "›" }, 64.0, FontWeight::NORMAL, TERTIARY));
-        });
-    }
-}
-
-fn header(parent: &mut ChildSpawnerCommands, title: &str, subtitle: &str) {
-    parent.spawn(display(title, 60.0, LABEL));
-    if !subtitle.is_empty() {
-        parent.spawn(text(subtitle, 17.0, FontWeight::NORMAL, SECONDARY));
-    }
-}
-
-const GARAGE_STATS: [&str; 4] = ["Potência", "Velocidade máxima", "Aceleração", "Aderência"];
-
-/// The chosen car's figures, on a dark panel at the left
-fn garage_panel(root: &mut ChildSpawnerCommands) {
-    root.spawn((
-        Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(116.0), width: Val::Px(360.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(12.0), padding: UiRect::all(Val::Px(22.0)), border: UiRect::left(Val::Px(3.0)), ..default() },
-        side_fade(0.62, std::f32::consts::FRAC_PI_2),
-        BorderColor::all(ACCENT),
-        Enter(0.0),
-        UiTransform::IDENTITY,
-    ))
-    .with_children(|p| {
-        p.spawn(Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::FlexEnd, ..default() }).with_children(|h| {
-            h.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() }).with_children(|n| {
-                n.spawn((Garage::Class, text("", 13.0, FontWeight::BOLD, ACCENT)));
-                n.spawn((Garage::Name, text("", 30.0, FontWeight::BOLD, LABEL)));
-            });
-            h.spawn((Node { flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd, padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)), border: UiRect::all(Val::Px(1.0)), ..default() }, BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.3)))).with_children(|r| {
-                r.spawn(text("NÍVEL", 10.0, FontWeight::BOLD, TERTIARY));
-                r.spawn((Garage::Rating, text("", 24.0, FontWeight::BOLD, LABEL)));
-            });
-        });
-        p.spawn((Node { height: Val::Px(1.0), margin: UiRect::vertical(Val::Px(4.0)), ..default() }, BackgroundColor(SEPARATOR)));
-        for (k, name) in GARAGE_STATS.iter().enumerate() {
-            p.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), ..default() }).with_children(|r| {
-                r.spawn(Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, ..default() }).with_children(|l| {
-                    l.spawn(text(*name, 14.0, FontWeight::SEMIBOLD, SECONDARY));
-                    l.spawn((Garage::Value(k), text("", 14.0, FontWeight::BOLD, LABEL)));
-                });
-                // Ten notches; the bar fills them
-                r.spawn((Node { height: Val::Px(8.0), width: Val::Percent(100.0), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.1)))).with_children(|b| {
-                    b.spawn((Garage::Bar(k), Node { height: Val::Percent(100.0), width: Val::Percent(0.0), ..default() }, BackgroundColor(LABEL)));
-                    for n in 1..10 {
-                        b.spawn((Node { position_type: PositionType::Absolute, left: Val::Percent(n as f32 * 10.0), width: Val::Px(2.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::srgba(0.02, 0.022, 0.03, 0.9))));
-                    }
-                });
-            });
-        }
-        p.spawn((Garage::Specs, text("", 12.0, FontWeight::MEDIUM, TERTIARY), Node { margin: UiRect::top(Val::Px(4.0)), ..default() }));
-    });
-}
-
 /// A number out of a figure such as "750 kW", "232 cv", "1330 kg" or "345 km/h"
 fn figure(s: &str, unit: &str) -> Option<f32> {
     let t = s.trim();
@@ -1429,69 +1014,602 @@ fn ratings(car: &CarInfo) -> Option<[f32; 4]> {
     Some([f(cv / 100.0), f((kmh - 150.0) / 20.0), f(cv / kg * 1000.0 / 140.0), grip])
 }
 
-#[allow(clippy::type_complexity)]
-fn garage(menu: Res<Menu>, settings: Res<Settings>, mut texts: Query<(&Garage, Option<&mut Text>, Option<&mut Node>)>, mut tabs: Query<(&TopTab, Option<&mut TextColor>, Option<&mut BackgroundColor>), Without<Garage>>) {
-    if !matches!(menu.screen, Screen::Main | Screen::Car) {
+// ---------------------------------------------------------------------------------------------------------------------
+// The look: building a screen
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// A focusable item: its index, how far its focus has come (0..1) and how it looks
+#[derive(Component)]
+struct MenuItem {
+    index: usize,
+    focus: f32,
+    style: RowStyle,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum RowStyle {
+    /// A blade with a number (the title screen, the pause menu)
+    Button,
+    /// The volt blade that starts something
+    Primary,
+    /// A setting's line in a panel
+    Line,
+    /// A settings tab
+    Tab,
+    /// The way back
+    Back,
+    /// A card (car, circuit, event)
+    Card,
+}
+
+/// The motion of a focusable thing: a springy slide and lift on focus, a squash on press
+#[derive(Component, Default)]
+struct Pop {
+    x: f32,
+    vx: f32,
+    s: f32,
+    vs: f32,
+    press: f32,
+    was: bool,
+}
+
+#[derive(Component)]
+struct ItemLabel(usize);
+
+/// A button's number (01, 02...)
+#[derive(Component)]
+struct ItemNum(usize);
+
+#[derive(Component)]
+struct ValueText(usize);
+
+#[derive(Component)]
+struct ToggleTrack(usize, f32);
+
+#[derive(Component)]
+struct ToggleKnob(usize);
+
+#[derive(Component)]
+struct SliderFill(usize, f32);
+
+/// A ‹ or › beside a choice: click it to step the setting
+#[derive(Component)]
+struct Stepper(usize, i32);
+
+/// A side of the card row: click to step left (-1) or right (1)
+#[derive(Component)]
+struct Edge(i32);
+
+#[derive(Component)]
+pub struct MenuCamera;
+
+#[derive(Component)]
+enum Detail {
+    Headline,
+    Subhead,
+    EventName,
+    EventPlace,
+    EventBlurb,
+    EventTarget(usize),
+    EventMine,
+    TrackName,
+    TrackPlace,
+    TrackStat(usize, bool),
+    TrackText,
+    Sector(usize),
+    SectorTurns(usize),
+    Class,
+    Name,
+    Stat(usize, bool),
+    Specs,
+    Behaviour,
+    Model,
+}
+
+/// The circuit's big drawing on the circuit screen
+#[derive(Component)]
+struct TrackMap;
+
+/// A block that slides in when a screen opens: its clock (starts below 0 for a delay) and the side it comes from
+#[derive(Component)]
+struct Enter(f32, f32);
+
+/// The veil over a paused session
+#[derive(Component)]
+struct Backdrop(f32);
+
+fn radius(px: f32) -> BorderRadius {
+    BorderRadius::all(Val::Px(px))
+}
+
+/// The one backing the in-race HUD uses: a soft dark haze that fades out before the edge
+pub fn soft_fade(alpha: f32) -> BackgroundGradient {
+    let d = |a: f32| Color::srgba(0.0, 0.004, 0.012, a);
+    BackgroundGradient(vec![Gradient::Radial(RadialGradient::new(
+        UiPosition::CENTER,
+        RadialGradientShape::Ellipse(Val::Percent(62.0), Val::Percent(62.0)),
+        vec![ColorStop::auto(d(alpha)), ColorStop::new(d(alpha * 0.7), Val::Percent(55.0)), ColorStop::auto(d(0.0))],
+    ))])
+}
+
+#[allow(deprecated)]
+fn item_bundle(index: usize, style: RowStyle, node: Node) -> impl Bundle {
+    (MenuItem { index, focus: 0.0, style }, Pop { s: 1.0, ..default() }, Interaction::default(), node, UiTransform::IDENTITY)
+}
+
+/// A block that slides in from `from` (-1 left, 1 right) after `delay` seconds
+fn enter(from: f32, delay: f32) -> (Enter, UiTransform) {
+    (Enter(-delay, from), UiTransform { translation: Val2::px(4000.0 * from, 0.0), ..default() })
+}
+
+/// A numbered blade: the number, the name, and a note on the right
+fn menu_button(p: &mut ChildSpawnerCommands, kit: &mut Kit, i: usize, num: usize, width: f32, delay: f32) {
+    p.spawn((Node::default(), enter(-1.0, delay))).with_children(|w| {
+        w.spawn(item_bundle(i, RowStyle::Button, Node { width: Val::Px(width), height: Val::Px(62.0), flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(16.0), padding: UiRect::new(Val::Px(30.0), Val::Px(30.0), Val::Px(6.0), Val::Px(0.0)), ..default() }))
+            .with_children(|b| {
+                blade(b, kit, 16.0, SHADE, VOLT, 5.0, 1.0, BladeOf(i));
+                b.spawn((ItemNum(i), big(format!("{num:02}"), 20.0, VOLT), Node { width: Val::Px(26.0), ..default() }));
+                b.spawn((ItemLabel(i), big("", 38.0, TEXT), TextLayout::no_wrap()));
+                b.spawn(Node { flex_grow: 1.0, ..default() });
+                b.spawn((ValueText(i), txt("", 14.0, FontWeight::SEMIBOLD, SUB), TextLayout::no_wrap()));
+            });
+    });
+}
+
+/// The volt blade that starts something
+fn primary(p: &mut ChildSpawnerCommands, kit: &mut Kit, i: usize, width: Val) {
+    p.spawn(item_bundle(i, RowStyle::Primary, Node { width, height: Val::Px(62.0), flex_direction: FlexDirection::Row, justify_content: JustifyContent::Center, align_items: AlignItems::Center, column_gap: Val::Px(14.0), padding: UiRect::top(Val::Px(6.0)), ..default() }))
+        .with_children(|b| {
+            blade(b, kit, 18.0, VOLT, Color::srgb(1.0, 1.0, 1.0), 0.0, 1.0, BladeOf(i));
+            b.spawn((ItemLabel(i), big("", 34.0, INK), TextLayout::no_wrap()));
+            b.spawn(big("›››", 34.0, INK));
+        });
+}
+
+fn back_button(p: &mut ChildSpawnerCommands, kit: &mut Kit, i: usize) {
+    p.spawn(item_bundle(i, RowStyle::Back, Node { height: Val::Px(40.0), align_self: AlignSelf::FlexStart, flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(8.0), padding: UiRect::new(Val::Px(18.0), Val::Px(22.0), Val::Px(5.0), Val::Px(0.0)), ..default() }))
+        .with_children(|b| {
+            blade(b, kit, 12.0, SHADE, VOLT, 0.0, 1.0, BladeOf(i));
+            b.spawn((ItemNum(i), big("‹", 28.0, VOLT)));
+            b.spawn((ItemLabel(i), big("", 24.0, TEXT)));
+        });
+}
+
+/// A screen's name: a volt dash and where it sits, the name big under it
+fn title(p: &mut ChildSpawnerCommands, crumb: &str, name: &str, size: f32) {
+    p.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|t| {
+        t.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(10.0), ..default() }).with_children(|r| {
+            r.spawn((Node { width: Val::Px(34.0), height: Val::Px(4.0), ..default() }, BackgroundColor(VOLT)));
+            r.spawn(big(crumb.to_uppercase(), 18.0, VOLT));
+        });
+        t.spawn(big(name.to_uppercase(), size, TEXT));
+    });
+}
+
+/// The top of a sub-screen: the way back and the screen's name
+fn top_bar(root: &mut ChildSpawnerCommands, kit: &mut Kit, back: Option<usize>, crumb: &str, name: &str) {
+    root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(56.0), top: Val::Px(30.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(14.0), ..default() }, enter(-1.0, 0.0))).with_children(|c| {
+        if let Some(i) = back {
+            back_button(c, kit, i);
+        }
+        title(c, crumb, name, 76.0);
+    });
+}
+
+/// A glass panel
+fn panel(node: Node) -> impl Bundle {
+    glass(Node { flex_direction: FlexDirection::Column, padding: UiRect::all(Val::Px(22.0)), row_gap: Val::Px(10.0), ..node })
+}
+
+/// A small heading inside a panel: a volt word with a hairline running after it
+fn section(p: &mut ChildSpawnerCommands, s: &str, colour: Color) {
+    p.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(10.0), margin: UiRect::top(Val::Px(4.0)), ..default() }).with_children(|r| {
+        r.spawn(big(s.to_uppercase(), 18.0, colour));
+        r.spawn((Node { height: Val::Px(1.0), flex_grow: 1.0, ..default() }, BackgroundColor(HAIR)));
+    });
+}
+
+/// A figure in a box: the value big, what it is under it
+fn chip(p: &mut ChildSpawnerCommands, value: impl Bundle, label: impl Bundle, accent: Color) {
+    p.spawn((Node { flex_direction: FlexDirection::Column, padding: UiRect::new(Val::Px(12.0), Val::Px(10.0), Val::Px(8.0), Val::Px(8.0)), flex_grow: 1.0, flex_basis: Val::Px(0.0), border: UiRect::left(Val::Px(3.0)), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.05)), BorderColor::all(accent))).with_children(|st| {
+        st.spawn(value);
+        st.spawn(label);
+    });
+}
+
+/// The settings as lines in a panel: the focused line lights up with a volt edge
+fn setting_lines(parent: &mut ChildSpawnerCommands, kit: &mut Kit, rows: &[(usize, Item)], s: &Settings) {
+    for (i, item) in rows {
+        let (_, control) = row(item, s);
+        parent
+            .spawn((
+                item_bundle(*i, RowStyle::Line, Node { flex_direction: FlexDirection::Row, justify_content: JustifyContent::SpaceBetween, align_items: AlignItems::Center, min_height: Val::Px(44.0), padding: UiRect::axes(Val::Px(16.0), Val::Px(2.0)), column_gap: Val::Px(16.0), border: UiRect::left(Val::Px(3.0)), ..default() }),
+                BackgroundColor(Color::NONE),
+                BorderColor::all(Color::NONE),
+            ))
+            .with_children(|r| {
+                r.spawn((ItemLabel(*i), txt("", 16.0, FontWeight::SEMIBOLD, TEXT)));
+                control_view(r, kit, *i, control);
+            });
+    }
+}
+
+#[allow(deprecated)]
+fn small_button(p: &mut ChildSpawnerCommands, extra: impl Bundle, s: &str) {
+    p.spawn((extra, Interaction::default(), Node { width: Val::Px(30.0), height: Val::Px(30.0), justify_content: JustifyContent::Center, align_items: AlignItems::Center, padding: UiRect::top(Val::Px(4.0)), border: UiRect::all(Val::Px(1.0)), border_radius: radius(3.0), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.06)), BorderColor::all(HAIR))).with_children(|s2| {
+        s2.spawn(big(s, 24.0, TEXT));
+    });
+}
+
+/// A line's value: a chevron, a ‹ choice ›, a switch or a slider
+fn control_view(r: &mut ChildSpawnerCommands, _kit: &mut Kit, i: usize, control: Control) {
+    r.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(10.0), ..default() }).with_children(|v| match control {
+        Control::None => {}
+        Control::Chevron(_) => {
+            v.spawn((ValueText(i), txt("", 15.0, FontWeight::MEDIUM, SUB)));
+            v.spawn(big("›", 26.0, VOLT));
+        }
+        Control::Choice(_) => {
+            small_button(v, Stepper(i, -1), "‹");
+            v.spawn((ValueText(i), txt("", 15.0, FontWeight::SEMIBOLD, TEXT), Node { min_width: Val::Px(160.0), justify_content: JustifyContent::Center, ..default() }, TextLayout::justify(Justify::Center)));
+            small_button(v, Stepper(i, 1), "›");
+        }
+        Control::Toggle(on) => {
+            let t = if on { 1.0 } else { 0.0 };
+            v.spawn((ToggleTrack(i, t), Node { width: Val::Px(48.0), height: Val::Px(24.0), border_radius: radius(12.0), ..default() }, BackgroundColor(if on { VOLT } else { TRACK }))).with_children(|tr| {
+                tr.spawn((ToggleKnob(i), Node { position_type: PositionType::Absolute, top: Val::Px(3.0), left: Val::Px(3.0 + 24.0 * t), width: Val::Px(18.0), height: Val::Px(18.0), border_radius: radius(9.0), ..default() }, BackgroundColor(if on { INK } else { TEXT })));
+            });
+        }
+        Control::Slider(f, _) => {
+            v.spawn((Node { width: Val::Px(180.0), height: Val::Px(6.0), overflow: Overflow::clip(), ..default() }, BackgroundColor(TRACK))).with_children(|tr| {
+                tr.spawn((SliderFill(i, f), Node { width: Val::Percent(f * 100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(VOLT)));
+            });
+            v.spawn((ValueText(i), txt("", 15.0, FontWeight::SEMIBOLD, TEXT), Node { width: Val::Px(54.0), ..default() }, TextLayout::justify(Justify::Right)));
+        }
+    });
+}
+
+/// The controls, small, at the bottom right
+fn hints(parent: &mut ChildSpawnerCommands, screen: Screen, veil: bool) {
+    let t = match screen {
+        Screen::Main => "↑↓ ESCOLHER    → DESAFIO    L1 R1 NOVIDADES    ENTER / X ABRIR",
+        Screen::Car | Screen::Track | Screen::Career => "‹ › TROCAR    ENTER / X ESCOLHER    ESC / O VOLTAR",
+        Screen::Pause => "↑↓ ESCOLHER    ENTER / X CONFIRMAR    ESC / O VOLTAR À PISTA",
+        _ => "↑↓ NAVEGAR    ‹ › AJUSTAR    L1 R1 ABAS    ESC / O VOLTAR",
+    };
+    parent
+        .spawn(Node { position_type: PositionType::Absolute, right: Val::Px(56.0), bottom: Val::Px(if veil { 24.0 } else { 50.0 }), ..default() })
+        .with_children(|h| {
+            h.spawn(txt(t, 12.0, FontWeight::BOLD, DIM));
+        });
+}
+
+/// The ticker along the bottom, as on a racing broadcast: a live badge and the tips running by
+#[derive(Component)]
+struct Ticker(f32);
+
+#[derive(Component)]
+struct LiveDot;
+
+const TICKS: [&str; 10] = [
+    "Freie em linha reta e solte o freio aos poucos ao entrar na curva",
+    "Pneu frio escorrega: dê uma volta firme antes de atacar",
+    "Troque de câmera com C ou Triângulo durante a corrida",
+    "A zebra alta desequilibra o carro: use só a parte baixa",
+    "Atrás de outro carro você ganha vácuo na reta e perde pressão na curva",
+    "Na saída lenta, acelere só quando o volante já estiver voltando",
+    "Sem ABS? Module o freio: roda travada não vira",
+    "O desafio da semana muda toda segunda-feira",
+    "Esc ou Options pausa a sessão a qualquer momento",
+    "Gatilhos adaptativos endurecem com a pressão do freio",
+];
+
+fn ticker(root: &mut ChildSpawnerCommands, kit: &mut Kit) {
+    root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(0.0), right: Val::Px(0.0), bottom: Val::Px(0.0), height: Val::Px(36.0), flex_direction: FlexDirection::Row, align_items: AlignItems::Center, border: UiRect::top(Val::Px(1.0)), ..default() }, BackgroundColor(INK.with_alpha(0.92)), BorderColor::all(VOLT.with_alpha(0.45)))).with_children(|t| {
+        t.spawn(Node { flex_grow: 1.0, height: Val::Percent(100.0), margin: UiRect::left(Val::Px(170.0)), overflow: Overflow::clip(), align_items: AlignItems::Center, ..default() }).with_children(|clip| {
+            clip.spawn((Ticker(0.0), Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(9.0), ..default() }, UiTransform::IDENTITY)).with_children(|row| {
+                for _ in 0..2 {
+                    for s in TICKS {
+                        row.spawn((big(s.to_uppercase(), 19.0, SUB), Node { margin: UiRect::horizontal(Val::Px(16.0)), flex_shrink: 0.0, ..default() }, TextLayout::no_wrap()));
+                        row.spawn((big("///", 19.0, VOLT), Node { flex_shrink: 0.0, ..default() }));
+                    }
+                }
+            });
+        });
+        // The live badge over the left end
+        t.spawn(Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(0.0), bottom: Val::Px(0.0), width: Val::Px(160.0), flex_direction: FlexDirection::Row, align_items: AlignItems::Center, justify_content: JustifyContent::Center, column_gap: Val::Px(8.0), padding: UiRect::top(Val::Px(4.0)), ..default() }).with_children(|b| {
+            blade(b, kit, 14.0, RED, RED, 0.0, 0.0, ());
+            b.spawn((LiveDot, Node { width: Val::Px(9.0), height: Val::Px(9.0), margin: UiRect::bottom(Val::Px(4.0)), border_radius: radius(5.0), ..default() }, BackgroundColor(TEXT)));
+            b.spawn(big("AO VIVO", 21.0, TEXT));
+        });
+    });
+}
+
+// ---- Novidades: the news carousel ----
+
+#[derive(Clone)]
+struct News {
+    colour: Color,
+    title: String,
+    line: String,
+}
+
+fn colour_named(s: &str) -> Color {
+    match s {
+        "kerb" => KERB,
+        "sky" => SKY,
+        "red" => RED,
+        "gold" => GOLD,
+        _ => VOLT,
+    }
+}
+
+/// What is new, from the repo's `assets/news.json` (a copy in the user data folder wins, for trying out a card)
+fn news() -> &'static [News] {
+    static NEWS: std::sync::OnceLock<Vec<News>> = std::sync::OnceLock::new();
+    NEWS.get_or_init(|| {
+        let own = std::fs::read_to_string(settings_path().with_file_name("news.json")).ok();
+        let text = own.unwrap_or_else(|| include_str!("../assets/news.json").to_string());
+        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        v.as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|n| News {
+                        colour: colour_named(n["color"].as_str().unwrap_or("")),
+                        title: n["title"].as_str().unwrap_or("").to_string(),
+                        line: n["line"].as_str().unwrap_or("").to_string(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// The card's changing parts
+#[derive(Component)]
+enum NewsPart {
+    Title,
+    Line,
+    Count,
+    Num,
+    Bar,
+    Dot(usize),
+    Body,
+}
+
+/// An arrow on the news card: -1 back, 1 on
+#[derive(Component)]
+struct NewsArrow(i32);
+
+const NEWS_EVERY: f32 = 6.0;
+
+fn news_card(root: &mut ChildSpawnerCommands, menu: &Menu) {
+    let all = news();
+    if all.is_empty() {
         return;
     }
-    let car = match menu.items.get(menu.focus) {
-        Some(Item::PickCar(i)) => &cars()[*i],
-        _ => car_info(&settings.car),
-    };
-    let r = ratings(car);
-    let section = match menu.focus {
-        0..=3 => 0,
-        4 | 5 => 1,
-        _ => 2,
-    };
-    for (t, colour, bg) in &mut tabs {
-        let on = t.0 == section;
-        if let Some(mut c) = colour {
-            c.0 = if on { LABEL } else { TERTIARY };
-        }
-        if let Some(mut b) = bg {
-            b.0 = if on { Color::srgba(1.0, 1.0, 1.0, 0.07) } else { Color::NONE };
-        }
+    let k = menu.news % all.len();
+    let n = &all[k];
+    root.spawn((panel(Node { position_type: PositionType::Absolute, right: Val::Px(56.0), top: Val::Px(40.0), width: Val::Px(440.0), padding: UiRect::new(Val::Px(22.0), Val::Px(18.0), Val::Px(16.0), Val::Px(18.0)), overflow: Overflow::clip(), ..default() }), enter(1.0, 0.05))).with_children(|p| {
+        // A big ghost of the card's number behind it
+        p.spawn((NewsPart::Num, big(format!("{:02}", k + 1), 150.0, Color::srgba(1.0, 1.0, 1.0, 0.045)), Node { position_type: PositionType::Absolute, right: Val::Px(16.0), bottom: Val::Px(-34.0), ..default() }));
+        p.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(12.0), ..default() }).with_children(|h| {
+            h.spawn(big("NOVIDADES", 19.0, VOLT));
+            h.spawn((NewsPart::Count, big(format!("{:02} / {:02}", k + 1, all.len()), 19.0, DIM)));
+            h.spawn(Node { flex_grow: 1.0, ..default() });
+            small_button(h, NewsArrow(-1), "‹");
+            small_button(h, NewsArrow(1), "›");
+        });
+        p.spawn((NewsPart::Body, Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(14.0), min_height: Val::Px(104.0), ..default() }, UiTransform::IDENTITY)).with_children(|b| {
+            b.spawn((NewsPart::Bar, Node { width: Val::Px(4.0), ..default() }, BackgroundColor(n.colour)));
+            b.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(4.0), flex_grow: 1.0, flex_shrink: 1.0, padding: UiRect::top(Val::Px(6.0)), ..default() }).with_children(|t| {
+                t.spawn((NewsPart::Title, big(n.title.to_uppercase(), 42.0, TEXT)));
+                t.spawn((NewsPart::Line, txt(n.line.clone(), 15.0, FontWeight::MEDIUM, SUB)));
+            });
+        });
+        // How long until the next one: a bar per card, the current one filling
+        p.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(6.0), ..default() }).with_children(|d| {
+            for k in 0..all.len() {
+                d.spawn((Node { height: Val::Px(3.0), flex_grow: 1.0, overflow: Overflow::clip(), ..default() }, BackgroundColor(TRACK))).with_children(|s| {
+                    s.spawn((NewsPart::Dot(k), Node { width: Val::Percent(0.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(VOLT)));
+                });
+            }
+        });
+    });
+}
+
+// ---- The weekly challenge ----
+
+pub struct Challenge {
+    pub car: &'static str,
+    pub track: &'static str,
+    pub target: f64,
+}
+
+const CHALLENGES: [Challenge; 6] = [
+    Challenge { car: "lmh-499", track: "sebring", target: 118.0 },
+    Challenge { car: "lc26", track: "rise", target: 60.0 },
+    Challenge { car: "sr3-xxr", track: "sebring", target: 141.0 },
+    Challenge { car: "lc26", track: "sebring", target: 106.0 },
+    Challenge { car: "lmh-499", track: "rise", target: 68.0 },
+    Challenge { car: "sr3-xxr", track: "rise", target: 78.0 },
+];
+
+fn days_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// This week's: it changes every Monday, among the ones whose car and circuit are here
+pub fn challenge() -> &'static Challenge {
+    // 1970-01-01 was a Thursday: weeks start on Monday
+    let week = (days_now() / 86_400 + 3) / 7;
+    let ok: Vec<&Challenge> = CHALLENGES.iter().filter(|c| cars().iter().any(|x| x.id == c.car) && track_list().iter().any(|t| t.id == c.track)).collect();
+    if ok.is_empty() {
+        return &CHALLENGES[1];
     }
-    for (g, text, node) in &mut texts {
-        let s = match g {
-            Garage::Class => car.class.to_uppercase(),
-            Garage::Name => car.name.into(),
-            Garage::Rating => r.map(|v| format!("{:.0}", v.iter().sum::<f32>() * 10.0)).unwrap_or_else(|| "—".into()),
-            Garage::Value(k) => r.map(|v| format!("{:.1}", v[*k])).unwrap_or_else(|| "—".into()),
-            // The car screen has the full sheet on its right
-            Garage::Specs => if menu.screen == Screen::Car { String::new() } else { car.specs.into() },
-            Garage::Bar(k) => {
-                if let Some(mut n) = node {
-                    let want = r.map_or(0.0, |v| v[*k] * 10.0);
-                    let now = if let Val::Percent(p) = n.width { p } else { 0.0 };
-                    n.width = Val::Percent(now + (want - now) * 0.15);
+    ok[(week as usize) % ok.len()]
+}
+
+/// How long this week's challenge has left
+fn challenge_left() -> String {
+    let secs = days_now();
+    let next_monday = ((secs / 86_400 + 3) / 7 + 1) * 7 * 86_400 - 3 * 86_400;
+    let left = next_monday.saturating_sub(secs);
+    format!("TERMINA EM {}D {}H", left / 86_400, (left % 86_400) / 3600)
+}
+
+fn challenge_card(root: &mut ChildSpawnerCommands, kit: &mut Kit, i: usize, records: &crate::modes::Records) {
+    let c = challenge();
+    let best = records.best(c.car, c.track).map(|l| l.time);
+    let done = best.is_some_and(|b| b <= c.target);
+    let mut node = glass(Node { position_type: PositionType::Absolute, right: Val::Px(56.0), top: Val::Px(300.0), width: Val::Px(440.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), padding: UiRect::new(Val::Px(22.0), Val::Px(22.0), Val::Px(16.0), Val::Px(22.0)), ..default() });
+    node.0.border = UiRect::new(Val::Px(1.0), Val::Px(1.0), Val::Px(3.0), Val::Px(1.0));
+    node.2 = BorderColor { top: KERB, ..BorderColor::all(HAIR) };
+    root.spawn((node, enter(1.0, 0.1))).with_children(|p| {
+        p.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, ..default() }).with_children(|h| {
+            h.spawn(big("DESAFIO DA SEMANA", 19.0, KERB));
+            h.spawn(Node { flex_grow: 1.0, ..default() });
+            h.spawn(big(challenge_left(), 17.0, DIM));
+        });
+        p.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|t| {
+            t.spawn(big(format!("VOLTA RÁPIDA EM {}", track_name(c.track).to_uppercase()), 38.0, TEXT));
+            t.spawn(txt(format!("com o {}", car_info(c.car).name), 15.0, FontWeight::MEDIUM, SUB));
+        });
+        p.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(8.0), margin: UiRect::vertical(Val::Px(4.0)), ..default() }).with_children(|r| {
+            chip(r, big(crate::fmt_time(Some(c.target)), 40.0, VOLT), txt("TEMPO-ALVO", 11.0, FontWeight::BOLD, DIM), VOLT);
+            let mine = best.map_or("—".into(), |b| crate::fmt_time(Some(b)));
+            chip(r, big(mine, 40.0, TEXT), txt("SEU MELHOR", 11.0, FontWeight::BOLD, DIM), if done { VOLT } else { HAIR });
+        });
+        primary(p, kit, i, Val::Percent(100.0));
+        if done {
+            p.spawn(Node { position_type: PositionType::Absolute, right: Val::Px(18.0), top: Val::Px(44.0), ..default() }).with_children(|s| tag(s, kit, "CONCLUÍDO", VOLT, INK, 18.0));
+        }
+    });
+}
+
+// ---- Cards ----
+
+fn class_colour(class: &str) -> Color {
+    match class {
+        c if c.contains("Fórmula") => RED,
+        c if c.contains("Hypercar") || c.contains("LMH") => SKY,
+        c if c.contains("GT") => GOLD,
+        c if c.contains("Protótipo") => KERB,
+        _ => VOLT,
+    }
+}
+
+/// A card: a picture on a band of colour at the top, the name, then a few bars
+#[allow(clippy::too_many_arguments)]
+fn card(p: &mut ChildSpawnerCommands, kit: &mut Kit, i: usize, k: usize, chosen: bool, width: f32, accent: Color, art: impl FnOnce(&mut ChildSpawnerCommands, &mut Kit), name: &str, sub: &str, stats: &[(&str, f32, Color)]) {
+    p.spawn((Node::default(), enter(-1.0, 0.04 * k as f32))).with_children(|w| {
+        w.spawn((
+            item_bundle(i, RowStyle::Card, Node { width: Val::Px(width), flex_direction: FlexDirection::Column, border: UiRect::all(Val::Px(2.0)), border_radius: radius(4.0), overflow: Overflow::clip(), ..default() }),
+            BackgroundColor(GLASS),
+            BorderColor::all(HAIR),
+            BoxShadow::new(Color::srgba(0.0, 0.0, 0.0, 0.5), Val::Px(0.0), Val::Px(14.0), Val::Px(0.0), Val::Px(28.0)),
+        ))
+        .with_children(|c| {
+            let a = accent.to_srgba();
+            c.spawn((
+                Node { height: Val::Px(128.0), justify_content: JustifyContent::Center, align_items: AlignItems::Center, padding: UiRect::top(Val::Px(if chosen { 22.0 } else { 0.0 })), overflow: Overflow::clip(), ..default() },
+                BackgroundGradient::from(LinearGradient::new(2.4, vec![ColorStop::auto(Color::srgba(a.red, a.green, a.blue, 0.55)), ColorStop::auto(Color::srgba(a.red * 0.2, a.green * 0.2, a.blue * 0.2, 0.2))])),
+            ))
+            .with_children(|a| art(a, kit));
+            c.spawn((Node { height: Val::Px(3.0), ..default() }, BackgroundColor(accent)));
+            c.spawn(Node { flex_direction: FlexDirection::Column, padding: UiRect::new(Val::Px(14.0), Val::Px(14.0), Val::Px(10.0), Val::Px(14.0)), row_gap: Val::Px(5.0), ..default() }).with_children(|b| {
+                b.spawn((big(name.to_uppercase(), 28.0, TEXT), TextLayout::no_wrap()));
+                b.spawn(txt(sub, 12.0, FontWeight::MEDIUM, SUB));
+                for (n, (label, v, colour)) in stats.iter().enumerate() {
+                    b.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(8.0), margin: UiRect::top(Val::Px(if n == 0 { 6.0 } else { 0.0 })), ..default() }).with_children(|r| {
+                        r.spawn((txt(label.to_uppercase(), 10.0, FontWeight::BOLD, DIM), Node { width: Val::Px(72.0), ..default() }));
+                        stat_bar(r, *v, *colour, 5.0);
+                    });
                 }
-                continue;
+            });
+            if chosen {
+                c.spawn(Node { position_type: PositionType::Absolute, left: Val::Px(10.0), top: Val::Px(10.0), ..default() }).with_children(|s| tag(s, kit, "ESCOLHIDO", VOLT, INK, 16.0));
             }
-        };
-        if let Some(mut t) = text {
-            if t.0 != s {
-                t.0 = s;
-            }
+        });
+    });
+}
+
+/// The row of cards along the bottom
+fn card_row(root: &mut ChildSpawnerCommands, f: impl FnOnce(&mut ChildSpawnerCommands)) {
+    root.spawn(Node { position_type: PositionType::Absolute, left: Val::Px(56.0), right: Val::Px(540.0), bottom: Val::Px(74.0), flex_direction: FlexDirection::Row, align_items: AlignItems::FlexEnd, column_gap: Val::Px(18.0), ..default() }).with_children(f);
+}
+
+fn car_card(p: &mut ChildSpawnerCommands, kit: &mut Kit, i: usize, k: usize, car: &CarInfo, chosen: bool) {
+    let r = ratings(car);
+    let kg = car.stats.iter().find_map(|(v, _)| figure(v, "kg"));
+    let stats = [
+        ("Potência", r.map_or(0.0, |r| r[0] / 10.0), RED),
+        ("Peso", kg.map_or(0.0, |k| (k / 1200.0).clamp(0.1, 1.0)), SKY),
+        ("Aderência", r.map_or(0.0, |r| r[3] / 10.0), VOLT),
+    ];
+    let colour = class_colour(car.class);
+    let short = car.id.split('-').next().unwrap_or(car.id).to_uppercase();
+    card(p, kit, i, k, chosen, 220.0, colour, |a, _| {
+        a.spawn((big(short, 96.0, TEXT), TextShadow { offset: Vec2::new(4.0, 4.0), color: INK.with_alpha(0.6) }));
+        a.spawn((big(format!("#{:02}", k + 1), 16.0, TEXT.with_alpha(0.7)), Node { position_type: PositionType::Absolute, right: Val::Px(12.0), bottom: Val::Px(6.0), ..default() }));
+    }, car.name, car.class, &stats);
+}
+
+fn track_card(p: &mut ChildSpawnerCommands, kit: &mut Kit, i: usize, k: usize, id: &str, chosen: bool) {
+    let t = track_info(id);
+    let stats = [("Extensão", (t.length_km / 7.0).clamp(0.0, 1.0), KERB), ("Curvas", (t.turns as f32 / 20.0).clamp(0.0, 1.0), SKY)];
+    let art = track_art(kit, id);
+    let word = t.name.split_whitespace().next().unwrap_or("").to_uppercase();
+    card(p, kit, i, k, chosen, 230.0, SKY, |a, _| match art {
+        Some(h) => {
+            a.spawn((ImageNode::new(h), Node { width: Val::Px(170.0), height: Val::Px(116.0), ..default() }));
         }
-    }
+        None => {
+            a.spawn(big(word, 80.0, TEXT));
+        }
+    }, &t.name, t.place.split(" · ").last().unwrap_or(""), &stats);
 }
 
-fn hints(parent: &mut ChildSpawnerCommands, screen: Screen) {
-    let t = match screen {
-        Screen::Main => "◀ ▶  navegar     Enter / X  abrir",
-        Screen::Car | Screen::Track => "◀ ▶  trocar     Enter / X  escolher     Esc / O  voltar",
-        Screen::Career => "◀ ▶  trocar de evento     Enter / X  correr     Esc / O  voltar",
-        _ => "↑ ↓  navegar     ◀ ▶  ajustar     Enter / X  escolher     Esc / O  voltar     L1 R1  abas",
+fn event_card(p: &mut ChildSpawnerCommands, kit: &mut Kit, i: usize, n: usize, k: usize, records: &crate::modes::Records) {
+    let e = &crate::modes::EVENTS[k];
+    let open = crate::modes::unlocked(records, k);
+    let mine = records.career(k);
+    let medal = crate::modes::medal(k, mine);
+    let sub = format!("{} · {}", car_info(e.car).name, track_name(e.track));
+    let best = mine.map_or(0.0, |t| (e.targets[2] / t).powi(3).clamp(0.05, 1.0) as f32);
+    let stats = [("Melhor", best, VOLT)];
+    let accent = match (open, medal) {
+        (false, _) => DIM,
+        (true, Some(m)) => crate::modes::MEDAL_COLOURS[m],
+        _ => KERB,
     };
-    parent.spawn((
-        text(t, 13.0, FontWeight::MEDIUM, TERTIARY),
-        Node { position_type: PositionType::Absolute, bottom: Val::Px(26.0), ..default() },
-    ));
+    card(p, kit, i, n, false, 176.0, accent, |a, _| {
+        a.spawn(big(format!("{:02}", k + 1), 96.0, if open { TEXT } else { DIM }));
+        let note = match (open, medal) {
+            (false, _) => "BLOQUEADO".to_string(),
+            (true, Some(m)) => crate::modes::MEDALS[m].to_uppercase(),
+            _ => "ABERTO".to_string(),
+        };
+        a.spawn((big(note, 16.0, TEXT.with_alpha(0.8)), Node { position_type: PositionType::Absolute, right: Val::Px(10.0), bottom: Val::Px(6.0), ..default() }));
+    }, e.name, &sub, &stats);
 }
 
-fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: bool) {
+/// The swoosh between screens
+#[derive(Resource, Default)]
+struct Wipe {
+    t: Option<f32>,
+    dir: f32,
+}
+
+#[derive(Component)]
+struct WipeNode(Handle<WipeMat>);
+
+const WIPE_S: f32 = 0.32;
+/// When the band covers the whole window: the new screen is built behind it
+const WIPE_COVER: f32 = 0.42;
+
+#[allow(clippy::too_many_arguments)]
+fn build(commands: &mut Commands, kit: &mut Kit, menu: &mut Menu, s: &Settings, records: &crate::modes::Records, in_session: bool) {
     let screen = menu.screen;
     let first_build = menu.built != Some(screen);
     menu.items = items_for(screen);
@@ -1505,217 +1623,214 @@ fn build(commands: &mut Commands, menu: &mut Menu, s: &Settings, in_session: boo
         }) {
             menu.focus = k;
         }
+        if let Screen::Settings(t) | Screen::PauseSettings(t) = screen {
+            if menu.tab_focus {
+                menu.focus = menu.items.iter().position(|i| *i == Item::Tab(t)).unwrap_or(menu.focus);
+            }
+        }
+    }
+    if let Some(f) = menu.shot_focus.take() {
+        menu.focus = f;
     }
     menu.focus = menu.focus.min(menu.items.len().saturating_sub(1));
     menu.built = Some(screen);
     let items: Vec<(usize, Item)> = menu.items.iter().cloned().enumerate().collect();
     let pick = |f: &dyn Fn(&Item) -> bool| -> Vec<(usize, Item)> { items.iter().filter(|(_, it)| f(it)).cloned().collect() };
 
+    let veil = in_session || matches!(screen, Screen::Pause | Screen::PauseSettings(_));
     let mut root = commands.spawn((
         MenuRoot,
-        Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() },
+        Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
         GlobalZIndex(10),
     ));
-    if in_session && matches!(screen, Screen::PauseSettings(_)) {
-        // Dark type on a light veil over the paused race
-        root.insert((Backdrop(0.0), BackgroundColor(Color::srgba(0.01, 0.012, 0.02, 0.0))));
-    } else if in_session {
-        root.insert((Backdrop(0.0), BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.0))));
-    } else {
-        // A soft white wash low on the left, so the type reads over the car
-        root.insert(BackgroundGradient(vec![Gradient::Linear(LinearGradient::new(0.9, vec![ColorStop::auto(Color::srgba(0.0, 0.0, 0.01, 0.7)), ColorStop::new(Color::srgba(0.0, 0.0, 0.01, 0.0), Val::Percent(50.0)), ColorStop::auto(Color::srgba(0.0, 0.0, 0.01, 0.0))]))]));
+    if veil {
+        root.insert((Backdrop(0.0), BackgroundColor(INK.with_alpha(0.0))));
     }
     root.with_children(|root| {
-        let content = Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(18.0), ..default() };
-        let enter = (Enter(0.0), UiTransform::IDENTITY);
+        match screen {
+            Screen::Main => streaks(root, kit, 0.7, 0.85, 0.75),
+            Screen::Pause => streaks(root, kit, 0.6, 0.9, 0.4),
+            Screen::Settings(_) | Screen::PauseSettings(_) => streaks(root, kit, 0.45, 0.7, 0.8),
+            _ => streaks(root, kit, 0.6, 0.6, 0.85),
+        }
         match screen {
             Screen::Main => {
-                // The garage: the name and three section tabs along the top, the car's figures on a panel at the left, the
-                // car in the middle of the room and the choices as tall blocks along the bottom
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(48.0), flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(10.0), ..default() }, enter)).with_children(|t| {
-                    t.spawn((Node { width: Val::Px(4.0), height: Val::Px(20.0), ..default() }, BackgroundColor(ACCENT)));
-                    t.spawn(text("MONZAIRE", 19.0, FontWeight::BOLD, LABEL));
-                    t.spawn(Node { width: Val::Px(36.0), ..default() });
-                    for (k, name) in ["Correr", "Garagem", "Ajustes"].iter().enumerate() {
-                        t.spawn((TopTab(k), Node { padding: UiRect::axes(Val::Px(16.0), Val::Px(7.0)), ..default() }, BackgroundColor(Color::NONE))).with_children(|c| {
-                            c.spawn((TopTab(k), text(*name, 16.0, FontWeight::BOLD, SECONDARY)));
-                        });
+                // The name, big, a volt chip under it
+                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(56.0), top: Val::Px(34.0), flex_direction: FlexDirection::Column, ..default() }, enter(-1.0, 0.0))).with_children(|t| {
+                    t.spawn((big("MONZAIRE", 108.0, TEXT), TextShadow { offset: Vec2::new(5.0, 5.0), color: INK.with_alpha(0.7) }));
+                    t.spawn(Node { margin: UiRect::new(Val::Px(6.0), Val::Px(0.0), Val::Px(-14.0), Val::Px(0.0)), ..default() }).with_children(|g| tag(g, kit, "SIMULADOR DE CORRIDA", VOLT, INK, 19.0));
+                });
+                // The blades down the left
+                root.spawn(Node { position_type: PositionType::Absolute, left: Val::Px(56.0), top: Val::Px(214.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default() }).with_children(|c| {
+                    for (k, (i, it)) in items.iter().enumerate() {
+                        if matches!(it, Item::Challenge) {
+                            continue;
+                        }
+                        menu_button(c, kit, *i, k + 1, 430.0, 0.03 + 0.035 * k as f32);
                     }
                 });
-                garage_panel(root);
-                root.spawn((Node { position_type: PositionType::Absolute, right: Val::Px(90.0), top: Val::Px(56.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|t| {
-                    t.spawn(text(format!("{}   ·   {}", car_info(&s.car).name, track_name(&s.track)), 16.0, FontWeight::MEDIUM, SECONDARY));
+                news_card(root, menu);
+                if let Some((i, _)) = items.iter().find(|(_, it)| matches!(it, Item::Challenge)) {
+                    challenge_card(root, kit, *i, records);
+                }
+                // What the focused blade does, low in the middle
+                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(540.0), bottom: Val::Px(84.0), flex_direction: FlexDirection::Row, column_gap: Val::Px(14.0), ..default() }, enter(-1.0, 0.15))).with_children(|w| {
+                    w.spawn((Node { width: Val::Px(4.0), ..default() }, BackgroundColor(VOLT)));
+                    w.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|b| {
+                        b.spawn((Detail::Headline, big("", 34.0, TEXT)));
+                        b.spawn((Detail::Subhead, txt("", 14.0, FontWeight::MEDIUM, SUB)));
+                    });
                 });
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(90.0), bottom: Val::Px(212.0), flex_direction: FlexDirection::Row, align_items: AlignItems::Baseline, column_gap: Val::Px(14.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|c| {
-                    c.spawn((Detail::Headline, text("", 26.0, FontWeight::BOLD, LABEL)));
-                    c.spawn((Detail::Subhead, text("", 17.0, FontWeight::MEDIUM, SECONDARY)));
-                });
-                edges(root);
-                strip_with(root, &items, true, Some(&["⧗", "★", "⚑", "♛", "⬢", "⟲", "⚙", "⎋"]));
             }
             Screen::Pause => {
-                root.spawn((glass(64.0), enter)).insert(Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(0.0), bottom: Val::Px(0.0), width: Val::Px(560.0), row_gap: Val::Px(18.0), padding: UiRect::all(Val::Px(64.0)), justify_content: JustifyContent::Center, flex_direction: FlexDirection::Column, ..default() }).with_children(|c| {
-                    header(c, "Pausa", &format!("{}  ·  {}", car_info(&s.car).name, track_name(&s.track)));
-                    c.spawn(Node { height: Val::Px(4.0), ..default() });
-                    primary(c, 0, Val::Percent(100.0));
-                    group(c, &pick(&|i| matches!(i, Item::Restart | Item::Go(_) | Item::BackToMenu)), s, Val::Percent(100.0));
-                    group(c, &pick(&|i| matches!(i, Item::Quit)), s, Val::Percent(100.0));
+                root.spawn(Node { position_type: PositionType::Absolute, left: Val::Px(80.0), top: Val::Px(0.0), bottom: Val::Px(0.0), justify_content: JustifyContent::Center, flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default() }).with_children(|col| {
+                    col.spawn(enter(-1.0, 0.0)).insert(Node { flex_direction: FlexDirection::Column, margin: UiRect::bottom(Val::Px(12.0)), ..default() }).with_children(|t| {
+                        title(t, "Sessão em pausa", "Pausa", 110.0);
+                        t.spawn(txt(format!("{}  ·  {}", car_info(&s.car).name, track_name(&s.track)), 16.0, FontWeight::MEDIUM, SUB));
+                    });
+                    for (k, (i, it)) in items.iter().enumerate() {
+                        if matches!(it, Item::Resume) {
+                            col.spawn((Node { width: Val::Px(440.0), ..default() }, enter(-1.0, 0.03))).with_children(|w| primary(w, kit, *i, Val::Percent(100.0)));
+                        } else {
+                            menu_button(col, kit, *i, k + 1, 440.0, 0.03 + 0.035 * k as f32);
+                        }
+                    }
                 });
             }
             Screen::Career => {
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(46.0), flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(18.0), ..default() }, enter)).with_children(|c| {
-                    back_link(c, 0);
-                    c.spawn(text("Carreira", 19.0, FontWeight::BOLD, LABEL));
-                });
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(86.0), bottom: Val::Px(178.0), flex_direction: FlexDirection::Column, ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|d| {
-                    d.spawn((Detail::EventPlace, text("", 15.0, FontWeight::SEMIBOLD, ACCENT), Node { margin: UiRect::left(Val::Px(4.0)), ..default() }));
-                    d.spawn((Detail::EventName, text("", 96.0, FontWeight::BOLD, LABEL)));
-                    d.spawn((Detail::EventMine, text("", 20.0, FontWeight::MEDIUM, SECONDARY), Node { margin: UiRect::left(Val::Px(6.0)), ..default() }));
-                });
-                root.spawn((Node { position_type: PositionType::Absolute, right: Val::Px(90.0), top: Val::Px(110.0), width: Val::Px(380.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(12.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|d| {
-                    d.spawn((Detail::EventBlurb, text("", 15.0, FontWeight::NORMAL, SECONDARY)));
-                    d.spawn(Node { height: Val::Px(6.0), ..default() });
+                top_bar(root, kit, Some(0), "Monzaire", "Carreira");
+                root.spawn((panel(Node { position_type: PositionType::Absolute, right: Val::Px(56.0), top: Val::Px(120.0), width: Val::Px(440.0), ..default() }), enter(1.0, 0.05))).with_children(|d| {
+                    d.spawn((Detail::EventPlace, big("", 18.0, VOLT)));
+                    d.spawn((Detail::EventName, big("", 56.0, TEXT)));
+                    d.spawn((Detail::EventBlurb, txt("", 15.0, FontWeight::MEDIUM, SUB)));
+                    section(d, "Tempos", VOLT);
                     for m in 0..3 {
                         d.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(12.0), ..default() }).with_children(|r| {
-                            r.spawn((Node { width: Val::Px(14.0), height: Val::Px(14.0), border_radius: radius(7.0), ..default() }, BackgroundColor(crate::modes::MEDAL_COLOURS[m])));
-                            r.spawn((Detail::EventTarget(m), text("", 16.0, FontWeight::SEMIBOLD, LABEL)));
+                            r.spawn((Node { width: Val::Px(12.0), height: Val::Px(12.0), border_radius: radius(6.0), ..default() }, BackgroundColor(crate::modes::MEDAL_COLOURS[m])));
+                            r.spawn((Detail::EventTarget(m), big("", 26.0, TEXT)));
+                        });
+                    }
+                    d.spawn((Node { padding: UiRect::new(Val::Px(12.0), Val::Px(12.0), Val::Px(8.0), Val::Px(6.0)), margin: UiRect::top(Val::Px(6.0)), border: UiRect::left(Val::Px(3.0)), ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.05)), BorderColor::all(VOLT))).with_children(|m| {
+                        m.spawn((Detail::EventMine, big("", 24.0, TEXT)));
+                    });
+                });
+                card_row(root, |r| {
+                    for (n, (i, it)) in items.iter().filter(|(_, it)| matches!(it, Item::Event(_))).enumerate() {
+                        if let Item::Event(k) = it {
+                            event_card(r, kit, *i, n, *k, records);
+                        }
+                    }
+                });
+            }
+            Screen::Car => {
+                top_bar(root, kit, Some(0), "Monzaire", "Garagem");
+                root.spawn((panel(Node { position_type: PositionType::Absolute, right: Val::Px(56.0), top: Val::Px(120.0), width: Val::Px(440.0), ..default() }), enter(1.0, 0.05))).with_children(|d| {
+                    d.spawn((Detail::Class, big("", 18.0, VOLT)));
+                    d.spawn((Detail::Name, big("", 60.0, TEXT)));
+                    d.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(8.0), ..default() }).with_children(|r| {
+                        for k in 0..3 {
+                            chip(r, (Detail::Stat(k, true), big("", 28.0, TEXT), TextLayout::no_wrap()), (Detail::Stat(k, false), txt("", 11.0, FontWeight::SEMIBOLD, DIM)), [RED, SKY, VOLT][k]);
+                        }
+                    });
+                    d.spawn((Detail::Specs, txt("", 14.0, FontWeight::SEMIBOLD, TEXT)));
+                    section(d, "Como se comporta", VOLT);
+                    d.spawn((Detail::Behaviour, txt("", 14.0, FontWeight::MEDIUM, SUB)));
+                    d.spawn((Detail::Model, txt("", 12.0, FontWeight::MEDIUM, DIM)));
+                });
+                card_row(root, |r| {
+                    for (n, (i, it)) in items.iter().filter(|(_, it)| matches!(it, Item::PickCar(_))).enumerate() {
+                        if let Item::PickCar(c) = it {
+                            car_card(r, kit, *i, n, &cars()[*c], cars()[*c].id == s.car);
+                        }
+                    }
+                });
+            }
+            Screen::Track => {
+                top_bar(root, kit, Some(0), "Monzaire", "Pistas");
+                // Draw every circuit now, so the big map can switch between them
+                for (_, it) in &items {
+                    if let Item::PickTrack(id) = it {
+                        let _ = track_art(kit, id);
+                    }
+                }
+                root.spawn((panel(Node { position_type: PositionType::Absolute, right: Val::Px(56.0), top: Val::Px(120.0), width: Val::Px(460.0), ..default() }), enter(1.0, 0.05))).with_children(|d| {
+                    d.spawn((Detail::TrackPlace, big("", 18.0, VOLT)));
+                    d.spawn((Detail::TrackName, big("", 56.0, TEXT)));
+                    d.spawn((Node { height: Val::Px(200.0), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() }, BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.03)))).with_children(|m| {
+                        m.spawn((TrackMap, ImageNode::default(), Node { width: Val::Px(280.0), height: Val::Px(191.0), ..default() }));
+                    });
+                    d.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(8.0), ..default() }).with_children(|r| {
+                        for k in 0..3 {
+                            chip(r, (Detail::TrackStat(k, true), big("", 28.0, TEXT), TextLayout::no_wrap()), (Detail::TrackStat(k, false), txt("", 11.0, FontWeight::SEMIBOLD, DIM)), [KERB, SKY, VOLT][k]);
+                        }
+                    });
+                    d.spawn((Detail::TrackText, txt("", 14.0, FontWeight::MEDIUM, SUB)));
+                    for k in 0..3 {
+                        d.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(10.0), ..default() }).with_children(|r| {
+                            r.spawn((Node { width: Val::Px(4.0), height: Val::Px(30.0), ..default() }, BackgroundColor(SECTOR_COLOURS[k])));
+                            r.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|c| {
+                                c.spawn((Detail::Sector(k), txt("", 13.0, FontWeight::BOLD, TEXT)));
+                                c.spawn((Detail::SectorTurns(k), txt("", 12.0, FontWeight::MEDIUM, SUB)));
+                            });
                         });
                     }
                 });
-                edges(root);
-                strip(root, &pick(&|i| matches!(i, Item::Event(_))), false);
-            }
-            Screen::Car | Screen::Track => {
-                let car = screen == Screen::Car;
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(46.0), flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(18.0), ..default() }, enter)).with_children(|c| {
-                    back_link(c, 0);
-                    c.spawn(text(if car { "Carro" } else { "Pista" }, 19.0, FontWeight::BOLD, LABEL));
-                });
-                // A car's figures on the garage panel; a circuit's sheet low left
-                if car {
-                    garage_panel(root);
-                }
-                if !car { root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(86.0), bottom: Val::Px(178.0), flex_direction: FlexDirection::Column, ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|d| {
-                    if car {
-                        d.spawn((Detail::Class, text("", 15.0, FontWeight::SEMIBOLD, ACCENT), Node { margin: UiRect::left(Val::Px(4.0)), ..default() }));
-                        d.spawn((Detail::Name, text("", 96.0, FontWeight::BOLD, LABEL)));
-                    } else {
-                        d.spawn((Detail::TrackPlace, text("", 15.0, FontWeight::SEMIBOLD, ACCENT), Node { margin: UiRect::left(Val::Px(4.0)), ..default() }));
-                        d.spawn((Detail::TrackName, text("", 96.0, FontWeight::BOLD, LABEL)));
-                    }
-                    d.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(48.0), margin: UiRect::new(Val::Px(4.0), Val::Px(0.0), Val::Px(6.0), Val::Px(0.0)), ..default() }).with_children(|r| {
-                        for k in 0..3 {
-                            r.spawn(Node { flex_direction: FlexDirection::Column, ..default() }).with_children(|st| {
-                                st.spawn((if car { Detail::Stat(k, true) } else { Detail::TrackStat(k, true) }, text("", 34.0, FontWeight::SEMIBOLD, LABEL)));
-                                st.spawn((if car { Detail::Stat(k, false) } else { Detail::TrackStat(k, false) }, text("", 14.0, FontWeight::MEDIUM, SECONDARY)));
-                            });
-                        }
-                    });
-                }); }
-                // What it is, small: top right for a car; for a circuit, top left, so nothing lies over its map
-                let side = if car { Node { position_type: PositionType::Absolute, right: Val::Px(90.0), top: Val::Px(116.0), width: Val::Px(400.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), padding: UiRect::all(Val::Px(22.0)), ..default() } } else { Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(120.0), width: Val::Px(520.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default() } };
-                root.spawn((side, if car { side_fade(0.55, -std::f32::consts::FRAC_PI_2) } else { BackgroundGradient::default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|d| {
-                    if car {
-                        d.spawn((Detail::Specs, text("", 15.0, FontWeight::SEMIBOLD, LABEL)));
-                        d.spawn((Detail::Behaviour, text("", 15.0, FontWeight::NORMAL, SECONDARY)));
-                        d.spawn((Detail::Model, text("", 13.0, FontWeight::MEDIUM, TERTIARY)));
-                    } else {
-                        d.spawn((Detail::TrackText, text("", 15.0, FontWeight::NORMAL, SECONDARY)));
-                        // The key to the sectors drawn on the map
-                        d.spawn(Node { height: Val::Px(8.0), ..default() });
-                        for k in 0..3 {
-                            d.spawn(Node { flex_direction: FlexDirection::Row, align_items: AlignItems::FlexStart, column_gap: Val::Px(14.0), ..default() }).with_children(|r| {
-                                r.spawn((Node { width: Val::Px(5.0), height: Val::Px(38.0), border_radius: radius(2.5), margin: UiRect::top(Val::Px(2.0)), ..default() }, BackgroundColor(SECTOR_COLOURS[k])));
-                                r.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(3.0), ..default() }).with_children(|c| {
-                                    c.spawn((Detail::Sector(k), text("", 15.0, FontWeight::SEMIBOLD, LABEL)));
-                                    c.spawn((Detail::SectorTurns(k), text("", 13.0, FontWeight::NORMAL, SECONDARY)));
-                                });
-                            });
+                card_row(root, |r| {
+                    for (n, (i, it)) in items.iter().filter(|(_, it)| matches!(it, Item::PickTrack(_))).enumerate() {
+                        if let Item::PickTrack(id) = it {
+                            track_card(r, kit, *i, n, id, *id == s.track);
                         }
                     }
                 });
-                edges(root);
-                strip(root, &pick(&|i| matches!(i, Item::PickCar(_) | Item::PickTrack(_))), false);
             }
             Screen::Race => {
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(48.0), flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(26.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|c| {
-                    back_link(c, 0);
-                    c.spawn(text(format!("{}   ·   {}", car_info(&s.car).name, track_name(&s.track)), 16.0, FontWeight::MEDIUM, SECONDARY));
+                top_bar(root, kit, Some(0), "Monzaire", "Corrida");
+                root.spawn((panel(Node { position_type: PositionType::Absolute, left: Val::Px(56.0), bottom: Val::Px(84.0), width: Val::Px(500.0), ..default() }), enter(-1.0, 0.05))).with_children(|b| {
+                    b.spawn(big(format!("{}  ·  {}", car_info(&s.car).name, track_name(&s.track)).to_uppercase(), 30.0, TEXT));
+                    b.spawn(txt("Largada parada atrás das cinco luzes, contra rivais com o mesmo carro. A IA briga por posição, defende, erra sob pressão e respeita as bandeiras.", 15.0, FontWeight::MEDIUM, SUB));
                 });
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(84.0), bottom: Val::Px(186.0), width: Val::Px(600.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(14.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|c| {
-                    c.spawn(text("Corrida", 96.0, FontWeight::BOLD, LABEL));
-                    c.spawn((text("Largada parada atrás das cinco luzes, contra rivais com o mesmo carro. A IA briga por posição, defende, erra sob pressão e respeita as bandeiras.", 16.0, FontWeight::NORMAL, SECONDARY), Node { margin: UiRect::left(Val::Px(6.0)), ..default() }));
-                });
-                root.spawn((Node { position_type: PositionType::Absolute, right: Val::Px(90.0), top: Val::Px(140.0), width: Val::Px(640.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(28.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|c| {
-                    setting_lines(c, &pick(&|i| matches!(i, Item::Setting(_))), s);
+                root.spawn((panel(Node { position_type: PositionType::Absolute, right: Val::Px(56.0), top: Val::Px(120.0), width: Val::Px(620.0), row_gap: Val::Px(4.0), ..default() }), enter(1.0, 0.05))).with_children(|c| {
+                    section(c, "Grid e regras", VOLT);
+                    setting_lines(c, kit, &pick(&|i| matches!(i, Item::Setting(_))), s);
+                    c.spawn(Node { height: Val::Px(12.0), ..default() });
                     for (i, it) in &items {
                         if matches!(it, Item::StartRace) {
-                            primary(c, *i, Val::Percent(100.0));
+                            primary(c, kit, *i, Val::Percent(100.0));
                         }
                     }
                 });
             }
             Screen::Settings(t) | Screen::PauseSettings(t) => {
-                // Laid out like the other screens: the way back top left, the tab's name big low on the left with a
-                // word on what it does, the settings as lines down the right, the tabs along the bottom
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(90.0), top: Val::Px(48.0), flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(26.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|c| {
-                    back_link(c, 0);
-                    c.spawn(text("Ajustes", 19.0, FontWeight::SEMIBOLD, LABEL));
-                });
-                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(84.0), bottom: Val::Px(186.0), width: Val::Px(560.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(14.0), ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|c| {
-                    c.spawn(text(t.label(), 96.0, FontWeight::BOLD, LABEL));
-                    c.spawn((text(t.footer(), 16.0, FontWeight::NORMAL, SECONDARY), Node { margin: UiRect::left(Val::Px(6.0)), ..default() }));
-                });
-                root.spawn((Node { position_type: PositionType::Absolute, right: Val::Px(90.0), top: Val::Px(120.0), width: Val::Px(720.0), flex_direction: FlexDirection::Column, ..default() }, Enter(0.0), UiTransform::IDENTITY)).with_children(|c| {
-                    setting_lines(c, &pick(&|i| matches!(i, Item::Setting(_))), s);
-                });
-                // The tabs: the chosen one dark under a red line, like the title screen's bar
-                root.spawn(Node { position_type: PositionType::Absolute, left: Val::Px(90.0), right: Val::Px(90.0), bottom: Val::Px(64.0), flex_direction: FlexDirection::Column, ..default() }).with_children(|b| {
-                    b.spawn((Node { height: Val::Px(1.0), ..default() }, BackgroundColor(SEPARATOR)));
-                    b.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(48.0), ..default() }).with_children(|r| {
-                        for (i, it) in &items {
-                            if let Item::Tab(tab) = it {
-                                let on = *tab == t;
-                                r.spawn(item_bundle(*i, RowStyle::Segment, Node { flex_direction: FlexDirection::Column, padding: UiRect::new(Val::Px(4.0), Val::Px(4.0), Val::Px(16.0), Val::Px(6.0)), border_radius: radius(4.0), ..default() }, Color::NONE)).with_children(|c| {
-                                    c.spawn((Node { position_type: PositionType::Absolute, top: Val::Px(-2.0), left: Val::Px(0.0), width: Val::Percent(if on { 100.0 } else { 0.0 }), height: Val::Px(3.0), ..default() }, BackgroundColor(ACCENT)));
-                                    c.spawn((ItemLabel(*i), text("", 18.0, FontWeight::SEMIBOLD, if on { LABEL } else { TERTIARY })));
-                                });
-                            }
+                top_bar(root, kit, Some(0), "Monzaire", "Ajustes");
+                // The tabs, as a row of small blades; the open one underlined in volt
+                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(56.0), top: Val::Px(196.0), flex_direction: FlexDirection::Row, column_gap: Val::Px(6.0), ..default() }, enter(-1.0, 0.04))).with_children(|r| {
+                    for (i, it) in &items {
+                        if let Item::Tab(tab) = it {
+                            let on = *tab == t;
+                            r.spawn(item_bundle(*i, RowStyle::Tab, Node { padding: UiRect::new(Val::Px(22.0), Val::Px(22.0), Val::Px(9.0), Val::Px(3.0)), ..default() })).with_children(|c| {
+                                blade(c, kit, 10.0, if on { Color::srgba(1.0, 1.0, 1.0, 0.16) } else { SHADE }, VOLT, 0.0, 1.0, BladeOf(*i));
+                                c.spawn((ItemLabel(*i), big("", 21.0, TEXT)));
+                                if on {
+                                    c.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(14.0), right: Val::Px(14.0), bottom: Val::Px(-7.0), height: Val::Px(3.0), ..default() }, BackgroundColor(VOLT)));
+                                }
+                            });
                         }
-                    });
+                    }
+                });
+                root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(56.0), bottom: Val::Px(if veil { 70.0 } else { 96.0 }), width: Val::Px(420.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(8.0), ..default() }, enter(-1.0, 0.08))).with_children(|c| {
+                    c.spawn(big(t.label().to_uppercase(), 96.0, TEXT.with_alpha(0.92)));
+                    c.spawn(txt(t.footer(), 15.0, FontWeight::MEDIUM, SUB));
+                });
+                root.spawn((panel(Node { position_type: PositionType::Absolute, right: Val::Px(56.0), top: Val::Px(196.0), width: Val::Px(720.0), row_gap: Val::Px(2.0), padding: UiRect::all(Val::Px(10.0)), ..default() }), enter(1.0, 0.06))).with_children(|c| {
+                    setting_lines(c, kit, &pick(&|i| matches!(i, Item::Setting(_))), s);
                 });
             }
         }
-        if !in_session {
-            hints(root, screen);
+        if !veil {
+            ticker(root, kit);
         }
+        hints(root, screen, veil);
     });
-}
-
-/// The car's spec sheet: class, name, three big figures, what it is and how it drives
-fn detail(d: &mut ChildSpawnerCommands, full: bool) {
-    d.spawn(Node { flex_direction: FlexDirection::Row, ..default() }).with_children(|r| {
-        r.spawn((Node { padding: UiRect::axes(Val::Px(12.0), Val::Px(5.0)), border_radius: radius(20.0), ..default() }, BackgroundColor(ACCENT.with_alpha(0.2))))
-            .with_children(|p| {
-                p.spawn((Detail::Class, text("", 14.0, FontWeight::SEMIBOLD, Color::srgb(1.0, 0.42, 0.36))));
-            });
-    });
-    d.spawn((Detail::Name, display("", if full { 56.0 } else { 48.0 }, LABEL), Node { margin: UiRect::top(Val::Px(10.0)), ..default() }));
-    d.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(40.0), margin: UiRect::vertical(Val::Px(20.0)), ..default() }).with_children(|r| {
-        for k in 0..3 {
-            r.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(2.0), ..default() }).with_children(|st| {
-                st.spawn((Detail::Stat(k, true), display("", 38.0, LABEL)));
-                st.spawn((Detail::Stat(k, false), text("", 13.0, FontWeight::MEDIUM, SECONDARY)));
-            });
-        }
-    });
-    d.spawn((Detail::Specs, text("", 16.0, FontWeight::NORMAL, SECONDARY)));
-    if full {
-        d.spawn(Node { height: Val::Px(1.0), margin: UiRect::vertical(Val::Px(22.0)), ..default() }).insert(BackgroundColor(SEPARATOR));
-        d.spawn(text("Como se comporta", 19.0, FontWeight::SEMIBOLD, LABEL));
-        d.spawn((Detail::Behaviour, text("", 16.0, FontWeight::NORMAL, Color::srgba(1.0, 1.0, 1.0, 0.85)), Node { margin: UiRect::top(Val::Px(8.0)), ..default() }));
-        d.spawn((Detail::Model, text("", 13.0, FontWeight::MEDIUM, TERTIARY), Node { margin: UiRect::top(Val::Px(22.0)), ..default() }));
-    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1725,15 +1840,16 @@ fn detail(d: &mut ChildSpawnerCommands, full: bool) {
 pub fn plugin(app: &mut App) {
     app.init_resource::<Menu>()
         .init_resource::<Paused>()
+        .init_resource::<Wipe>()
+        .add_plugins(kit::plugin)
         .add_systems(PreStartup, load_font)
         .add_systems(OnEnter(AppState::Menu), enter_menu)
-        .add_systems(Update, (rebuild, navigate, refresh, animate, shimmer, garage, menu_shots).chain());
+        .add_systems(Update, (rebuild, navigate, refresh, animate, motion, news_tick, wipe, menu_shots).chain());
 }
 
-fn enter_menu(mut commands: Commands, mut menu: ResMut<Menu>) {
+fn enter_menu(mut menu: ResMut<Menu>) {
     menu.screen = Screen::Main;
     menu.built = None;
-    let _ = &mut commands;
 }
 
 fn open_screen(state: &AppState, paused: &Paused, menu: &Menu) -> Option<Screen> {
@@ -1743,7 +1859,20 @@ fn open_screen(state: &AppState, paused: &Paused, menu: &Menu) -> Option<Screen>
     }
 }
 
-fn rebuild(mut commands: Commands, state: Res<State<AppState>>, paused: Res<Paused>, mut menu: ResMut<Menu>, settings: Res<Settings>, roots: Query<Entity, With<MenuRoot>>) {
+#[allow(clippy::too_many_arguments)]
+fn rebuild(
+    mut commands: Commands,
+    time: Res<Time>,
+    state: Res<State<AppState>>,
+    paused: Res<Paused>,
+    mut menu: ResMut<Menu>,
+    settings: Res<Settings>,
+    records: Res<crate::modes::Records>,
+    mut kit: Kit,
+    mut wipes: ResMut<Assets<WipeMat>>,
+    mut swoosh: ResMut<Wipe>,
+    roots: Query<Entity, With<MenuRoot>>,
+) {
     let want = open_screen(state.get(), &paused, &menu);
     let shown = roots.iter().next().is_some();
     if want.is_none() {
@@ -1753,18 +1882,61 @@ fn rebuild(mut commands: Commands, state: Res<State<AppState>>, paused: Res<Paus
         menu.built = None;
         return;
     }
-    if !shown || menu.built != want {
-        for e in &roots {
+    if shown && menu.built == want {
+        return;
+    }
+    // From one screen to another: the swoosh first, the new screen built while it covers the window
+    if shown && menu.built.is_some() {
+        match swoosh.t {
+            None => {
+                swoosh.t = Some(0.0);
+                swoosh.dir = if matches!(want, Some(Screen::Main | Screen::Pause)) { -1.0 } else { 1.0 };
+                let h = wipes.add(WipeMat { a: Vec4::new(0.0, swoosh.dir, 0.0, 0.0) });
+                commands.spawn((WipeNode(h.clone()), MaterialNode(h), Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, GlobalZIndex(90)));
+                return;
+            }
+            Some(t) if t < WIPE_COVER * WIPE_S => return,
+            _ => {}
+        }
+    }
+    let _ = time;
+    for e in &roots {
+        commands.entity(e).despawn();
+    }
+    build(&mut commands, &mut kit, &mut menu, &settings, &records, *state.get() == AppState::Driving);
+}
+
+/// The swoosh runs its course and goes
+fn wipe(mut commands: Commands, time: Res<Time>, mut swoosh: ResMut<Wipe>, mut mats: ResMut<Assets<WipeMat>>, nodes: Query<(Entity, &WipeNode)>) {
+    let Some(t) = swoosh.t.as_mut() else {
+        for (e, _) in &nodes {
             commands.entity(e).despawn();
         }
-        build(&mut commands, &mut menu, &settings, *state.get() == AppState::Driving);
+        return;
+    };
+    // Never more than a frame's worth at once, so a slow frame cannot skip the cover
+    *t += time.delta_secs().min(1.0 / 30.0);
+    let k = (*t / WIPE_S).min(1.0);
+    for (_, n) in &nodes {
+        if let Some(mut m) = mats.get_mut(&n.0) {
+            m.a.x = k;
+        }
+    }
+    if k >= 1.0 {
+        swoosh.t = None;
+        for (e, _) in &nodes {
+            commands.entity(e).despawn();
+        }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn activate(item: &Item, menu: &mut Menu, settings: &mut Settings, next: &mut NextState<AppState>, paused: &mut Paused, exit: &mut MessageWriter<AppExit>, drive_cmd: &mut crate::SessionCommand) {
     match item {
-        Item::Go(s) => menu.screen = *s,
+        Item::Go(s) => {
+            menu.tab_focus = false;
+            menu.screen = *s
+        }
         Item::StartRace => {
             menu.mode = crate::modes::Mode::Race;
             settings.save();
@@ -1775,7 +1947,14 @@ fn activate(item: &Item, menu: &mut Menu, settings: &mut Settings, next: &mut Ne
             settings.save();
             next.set(AppState::Driving);
         }
-        Item::Soon(_) => {}
+        Item::Challenge => {
+            let c = challenge();
+            menu.mode = crate::modes::Mode::TimeAttack;
+            settings.car = c.car.into();
+            settings.track = c.track.into();
+            settings.save();
+            next.set(AppState::Driving);
+        }
         Item::Event(k) => {
             let records = crate::modes::Records::load();
             if crate::modes::unlocked(&records, *k) {
@@ -1811,6 +1990,7 @@ fn activate(item: &Item, menu: &mut Menu, settings: &mut Settings, next: &mut Ne
             menu.screen = Screen::Main;
         }
         Item::Tab(t) => {
+            menu.tab_focus = true;
             menu.screen = match menu.screen {
                 Screen::PauseSettings(_) => Screen::PauseSettings(*t),
                 _ => Screen::Settings(*t),
@@ -1825,6 +2005,7 @@ fn activate(item: &Item, menu: &mut Menu, settings: &mut Settings, next: &mut Ne
 }
 
 fn back(menu: &mut Menu, paused: &mut Paused) {
+    menu.tab_focus = false;
     menu.screen = match menu.screen {
         Screen::Main => Screen::Main,
         Screen::Pause => {
@@ -1836,7 +2017,7 @@ fn back(menu: &mut Menu, paused: &mut Paused) {
     };
 }
 
-#[allow(deprecated, clippy::too_many_arguments)]
+#[allow(deprecated, clippy::too_many_arguments, clippy::type_complexity)]
 fn navigate(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -1848,8 +2029,11 @@ fn navigate(
     mut next: ResMut<NextState<AppState>>,
     mut exit: MessageWriter<AppExit>,
     mut drive_cmd: ResMut<crate::SessionCommand>,
+    swoosh: Res<Wipe>,
     buttons: Query<(&Interaction, &MenuItem), Changed<Interaction>>,
     sides: Query<(&Interaction, &Edge), Changed<Interaction>>,
+    steppers: Query<(&Interaction, &Stepper), Changed<Interaction>>,
+    arrows: Query<(&Interaction, &NewsArrow), Changed<Interaction>>,
 ) {
     let pause_key = keys.just_pressed(KeyCode::Escape) || pads.iter().any(|p| p.just_pressed(GamepadButton::Start));
     if *state.get() == AppState::Driving && !paused.0 {
@@ -1860,7 +2044,7 @@ fn navigate(
         }
         return;
     }
-    if open_screen(state.get(), &paused, &menu).is_none() || menu.items.is_empty() || menu.built != Some(menu.screen) {
+    if open_screen(state.get(), &paused, &menu).is_none() || menu.items.is_empty() || menu.built != Some(menu.screen) || swoosh.t.is_some() {
         return;
     }
     let n = menu.items.len();
@@ -1870,7 +2054,13 @@ fn navigate(
     let mut right = keys.just_pressed(KeyCode::ArrowRight) || keys.just_pressed(KeyCode::KeyD);
     let mut ok = keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space);
     let mut cancel = keys.just_pressed(KeyCode::Escape) || keys.just_pressed(KeyCode::Backspace);
-    let mut tab_dir = 0;
+    let mut tab_dir = if keys.just_pressed(KeyCode::KeyQ) || keys.just_pressed(KeyCode::PageUp) {
+        -1
+    } else if keys.just_pressed(KeyCode::KeyE) || keys.just_pressed(KeyCode::PageDown) {
+        1
+    } else {
+        0
+    };
     menu.stick_wait -= time.delta_secs();
     for p in &pads {
         up |= p.just_pressed(GamepadButton::DPadUp);
@@ -1912,23 +2102,67 @@ fn navigate(
             _ => {}
         }
     }
+    // The news card: its arrows, the bumpers, Q / E
+    for (inter, a) in &arrows {
+        if *inter == Interaction::Pressed {
+            menu.news_step(a.0);
+            menu.pressed = Some(usize::MAX);
+        }
+    }
+    if menu.screen == Screen::Main && tab_dir != 0 {
+        menu.news_step(tab_dir);
+        tab_dir = 0;
+    }
+    // A ◀ ▶ beside a choice
+    for (inter, st) in &steppers {
+        if *inter == Interaction::Pressed {
+            if let Some(Item::Setting(k)) = menu.items.get(st.0).cloned() {
+                menu.focus = st.0;
+                change(k, &mut settings, st.1);
+                menu.live_changed = true;
+                menu.pressed = Some(usize::MAX);
+            }
+        }
+    }
     let skip = |i: usize, m: &Menu| matches!(m.items[i], Item::Tab(_));
-    // The title, car and circuit screens step sideways through what the bar shows
-    let carousel = matches!(menu.screen, Screen::Main | Screen::Career | Screen::Car | Screen::Track);
+    if menu.screen == Screen::Main {
+        // Up and down the buttons; right to the challenge and left back
+        let stack: Vec<usize> = (0..n).filter(|i| !matches!(menu.items[*i], Item::Challenge)).collect();
+        let challenge_at = menu.items.iter().position(|i| matches!(i, Item::Challenge));
+        let on_challenge = Some(menu.focus) == challenge_at;
+        if right && !on_challenge {
+            menu.stack_focus = menu.focus;
+            if let Some(c) = challenge_at {
+                menu.focus = c;
+            }
+        } else if (left || up || down) && on_challenge {
+            menu.focus = menu.stack_focus.min(n - 1);
+        } else if up || down {
+            let k = stack.iter().position(|i| *i == menu.focus).unwrap_or(0) as i32;
+            let m = stack.len() as i32;
+            menu.focus = stack[((k + if up { -1 } else { 1 }).rem_euclid(m)) as usize];
+        }
+        up = false;
+        down = false;
+        left = false;
+        right = false;
+    }
+    // The card screens step sideways (and up and down) through their cards
+    let carousel = matches!(menu.screen, Screen::Career | Screen::Car | Screen::Track);
     let mut step = 0;
     for (inter, e) in &sides {
         if *inter == Interaction::Pressed {
             step = e.0;
         }
     }
-    if carousel && step == 0 {
-        if left || up {
-            step = -1;
-        } else if right || down {
-            step = 1;
-        }
-    }
     if carousel {
+        if step == 0 {
+            if left || up {
+                step = -1;
+            } else if right || down {
+                step = 1;
+            }
+        }
         if step != 0 {
             let mut f = menu.focus;
             for _ in 0..n {
@@ -1956,15 +2190,17 @@ fn navigate(
     }
     if let Screen::Settings(t) | Screen::PauseSettings(t) = menu.screen {
         let i = TABS.iter().position(|x| *x == t).unwrap_or(0) as i32;
+        let on_tabs = matches!(menu.items[menu.focus], Item::Back | Item::Tab(_));
         let dir = if tab_dir != 0 {
             tab_dir
-        } else if matches!(menu.items[menu.focus], Item::Back | Item::Tab(_)) && (left || right) {
+        } else if on_tabs && (left || right) {
             if left { -1 } else { 1 }
         } else {
             0
         };
         if dir != 0 {
-            let nt = TABS[((i + dir).rem_euclid(4)) as usize];
+            let nt = TABS[((i + dir).rem_euclid(TABS.len() as i32)) as usize];
+            menu.tab_focus = on_tabs && tab_dir == 0;
             menu.screen = match menu.screen {
                 Screen::PauseSettings(_) => Screen::PauseSettings(nt),
                 _ => Screen::Settings(nt),
@@ -1981,6 +2217,7 @@ fn navigate(
     let chosen = if ok { Some(menu.focus) } else { clicked };
     if let Some(i) = chosen {
         let item = menu.items[i].clone();
+        menu.pressed = Some(i);
         activate(&item, &mut menu, &mut settings, &mut next, &mut paused, &mut exit, &mut drive_cmd);
     } else if cancel {
         back(&mut menu, &mut paused);
@@ -1991,25 +2228,27 @@ fn navigate(
     }
 }
 
-/// The text: names, values and the car's sheet
+/// The text: names, values and the sheets
 #[allow(clippy::type_complexity)]
 fn refresh(
     menu: Res<Menu>,
     settings: Res<Settings>,
     records: Res<crate::modes::Records>,
+    art: Res<kit::TrackArt>,
     mut labels: Query<(&ItemLabel, &mut Text), (Without<ValueText>, Without<Detail>)>,
     mut values: Query<(&ValueText, &mut Text), (Without<ItemLabel>, Without<Detail>)>,
     mut details: Query<(&Detail, &mut Text), (Without<ItemLabel>, Without<ValueText>)>,
+    mut maps: Query<&mut ImageNode, With<TrackMap>>,
 ) {
     let set = |t: &mut Text, s: String| {
         if t.0 != s {
             t.0 = s;
         }
     };
-    let big = false;
     for (l, mut t) in &mut labels {
         if let Some(it) = menu.items.get(l.0) {
             let name = row(it, &settings).0;
+            let big = matches!(it, Item::Tab(_) | Item::Back) || !matches!(it, Item::Setting(_));
             set(&mut t, if big { name.to_uppercase() } else { name });
         }
     }
@@ -2017,13 +2256,6 @@ fn refresh(
         if let Some(it) = menu.items.get(v.0) {
             let s = match row(it, &settings).1 {
                 Control::Chevron(s) | Control::Choice(s) | Control::Slider(_, s) => s,
-                Control::Check(on, s) => {
-                    if on {
-                        format!("{s}   ✓")
-                    } else {
-                        s
-                    }
-                }
                 _ => String::new(),
             };
             set(&mut t, s);
@@ -2034,31 +2266,34 @@ fn refresh(
         _ => car_info(&settings.car),
     };
     let track = track_info(&menu.previewed_track().unwrap_or_else(|| settings.track.clone()));
+    for mut m in &mut maps {
+        if let Some(h) = art.get(&track.id) {
+            if m.image != h {
+                m.image = h;
+            }
+        }
+    }
     for (d, mut t) in &mut details {
         let s = match d {
             Detail::Headline => match menu.items.get(menu.focus) {
-                Some(Item::Drive) => "Time Attack".into(),
-                Some(Item::Go(Screen::Career)) => "Carreira".into(),
-                Some(Item::Soon(n)) => n.to_string(),
-                Some(Item::Go(Screen::Car)) => "Carro".into(),
-                Some(Item::Go(Screen::Track)) => "Pista".into(),
-                Some(Item::Go(_)) => "Ajustes".into(),
-                _ => "Sair".into(),
+                Some(it) => row(it, &settings).0,
+                None => String::new(),
             },
             Detail::Subhead => match menu.items.get(menu.focus) {
                 Some(Item::Drive) => {
-                    let rec = records.best(&settings.car, &settings.track).map(|l| format!("   ·   recorde {}", crate::fmt_time(Some(l.time)))).unwrap_or_default();
-                    format!("{} em {}{}", car_info(&settings.car).name, track_name(&settings.track), rec)
+                    let rec = records.best(&settings.car, &settings.track).map(|l| format!("  ·  recorde {}", crate::fmt_time(Some(l.time)))).unwrap_or_default();
+                    format!("Volta livre: {} em {}{}", car_info(&settings.car).name, track_name(&settings.track), rec)
                 }
+                Some(Item::Go(Screen::Race)) => format!("{} rivais  ·  {} voltas  ·  {} em {}", settings.race_opponents, settings.race_laps, car_info(&settings.car).name, track_name(&settings.track)),
                 Some(Item::Go(Screen::Career)) => {
                     let medals = (0..crate::modes::EVENTS.len()).filter(|k| crate::modes::medal(*k, records.career(*k)).is_some()).count();
-                    format!("{} eventos   ·   {} medalhas", crate::modes::EVENTS.len(), medals)
+                    format!("{} eventos  ·  {} medalhas", crate::modes::EVENTS.len(), medals)
                 }
-                Some(Item::Soon(_)) => "Em breve, numa próxima versão".into(),
                 Some(Item::Go(Screen::Car)) => format!("{}  ·  {}", car_info(&settings.car).name, car_info(&settings.car).class),
-                Some(Item::Go(Screen::Track)) => track_name(&settings.track),
-                Some(Item::Go(_)) => "Pilotagem, DualSense, áudio, vídeo e câmera".into(),
-                _ => "Fechar o jogo".into(),
+                Some(Item::Go(Screen::Track)) => format!("{}  ·  {}", track_name(&settings.track), track_info(&settings.track).place),
+                Some(Item::Go(_)) => "Pilotagem, DualSense, gráficos, áudio, câmera e HUD".into(),
+                Some(Item::Challenge) => "Aceite e bata o tempo-alvo numa volta rápida".into(),
+                _ => "Fechar o jogo (os ajustes ficam salvos)".into(),
             },
             Detail::EventName | Detail::EventPlace | Detail::EventBlurb | Detail::EventTarget(_) | Detail::EventMine => {
                 let k = match menu.items.get(menu.focus) {
@@ -2070,19 +2305,19 @@ fn refresh(
                 let open = crate::modes::unlocked(&records, k);
                 match d {
                     Detail::EventName => e.name.into(),
-                    Detail::EventPlace => format!("EVENTO {}   ·   {}   ·   {}", k + 1, car_info(e.car).name.to_uppercase(), track_name(e.track).to_uppercase()),
+                    Detail::EventPlace => format!("EVENTO {}  ·  {}  ·  {}", k + 1, car_info(e.car).name.to_uppercase(), track_name(e.track).to_uppercase()),
                     Detail::EventBlurb => if open { e.blurb.into() } else { format!("Bloqueado: ganhe uma medalha em “{}” para abrir.", crate::modes::EVENTS[k - 1].name) },
                     Detail::EventTarget(m) => format!("{}   {}", crate::modes::MEDALS[*m], crate::fmt_time(Some(e.targets[*m]))),
                     _ => match (mine, crate::modes::medal(k, mine)) {
-                        (Some(t), Some(m)) => format!("Seu melhor  {}   ·   {}", crate::fmt_time(Some(t)), crate::modes::MEDALS[m]),
-                        (Some(t), None) => format!("Seu melhor  {}   ·   sem medalha", crate::fmt_time(Some(t))),
+                        (Some(t), Some(m)) => format!("Seu melhor  {}  ·  {}", crate::fmt_time(Some(t)), crate::modes::MEDALS[m]),
+                        (Some(t), None) => format!("Seu melhor  {}  ·  sem medalha", crate::fmt_time(Some(t))),
                         _ => if open { "Ainda não corrido".into() } else { "Bloqueado".into() },
                     },
                 }
             }
             Detail::Class => car.class.to_uppercase(),
             Detail::Name => car.name.into(),
-            Detail::Stat(k, true) => car.stats[*k].0.into(),
+            Detail::Stat(k, true) => if car.stats[*k].0.is_empty() { "—".into() } else { car.stats[*k].0.into() },
             Detail::Stat(k, false) => car.stats[*k].1.into(),
             Detail::Specs => car.specs.into(),
             Detail::Behaviour => car.behaviour.into(),
@@ -2097,9 +2332,9 @@ fn refresh(
             Detail::TrackText => track.description.clone(),
             Detail::Sector(k) => match track.sectors.get(*k) {
                 Some(m) => format!("Setor {}   {:.2} km", k + 1, m / 1000.0).replace('.', ","),
-                None => String::new(),
+                None => format!("Setor {}", k + 1),
             },
-            Detail::SectorTurns(k) => track.sector_turns.get(*k).cloned().unwrap_or_default(),
+            Detail::SectorTurns(k) => track.sector_turns.get(*k).cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| "—".into()),
             Detail::Model => {
                 if crate::car_model::cars_dir().join(car.id).join("car.json").exists() {
                     "Modelo 3D importado".into()
@@ -2117,86 +2352,80 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
     Color::srgba(a.red + (b.red - a.red) * t, a.green + (b.green - a.green) * t, a.blue + (b.blue - a.blue) * t, a.alpha + (b.alpha - a.alpha) * t)
 }
 
-/// Everything eases: the screen slides up and fades in, the focus glides, switches slide, sliders fill
+/// Focus and colour: blades light up volt, switches slide, sliders and bars fill; a tick on focus, a click on choose
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn animate(
+    mut commands: Commands,
     time: Res<Time>,
-    menu: Res<Menu>,
+    mut menu: ResMut<Menu>,
     settings: Res<Settings>,
-    mut items: Query<(&mut MenuItem, &mut BackgroundColor, &mut UiTransform, Option<&mut BoxShadow>), (Without<Enter>, Without<ToggleTrack>, Without<Backdrop>)>,
-    mut enter: Query<(&mut Enter, &mut UiTransform), Without<MenuItem>>,
-    mut backdrop: Query<(&mut Backdrop, &mut BackgroundColor), (Without<MenuItem>, Without<ToggleTrack>)>,
-    mut tracks: Query<(&mut ToggleTrack, &mut BackgroundColor), (Without<MenuItem>, Without<Backdrop>)>,
-    mut knobs: Query<(&ToggleKnob, &mut Node), (Without<SliderFill>, Without<Underline>)>,
-    mut fills: Query<(&mut SliderFill, &mut Node), (Without<ToggleKnob>, Without<Underline>)>,
-    mut lines: Query<(&Underline, &mut Node), (Without<ToggleKnob>, Without<SliderFill>)>,
-    mut strip_labels: Query<(&StripLabel, &mut TextColor)>,
+    art: Res<kit::Art>,
+    mut last: Local<(Option<Screen>, usize)>,
+    mut items: Query<(&mut MenuItem, &mut BackgroundColor, &mut BorderColor), (Without<ToggleTrack>, Without<Backdrop>, Without<ToggleKnob>)>,
+    mut backdrop: Query<(&mut Backdrop, &mut BackgroundColor), (Without<MenuItem>, Without<ToggleTrack>, Without<ToggleKnob>)>,
+    mut tracks: Query<(&mut ToggleTrack, &mut BackgroundColor), (Without<MenuItem>, Without<Backdrop>, Without<ToggleKnob>)>,
+    mut knobs: Query<(&ToggleKnob, &mut Node, &mut BackgroundColor), (Without<SliderFill>, Without<StatFill>, Without<MenuItem>, Without<ToggleTrack>, Without<Backdrop>)>,
+    mut fills: Query<(&mut SliderFill, &mut Node), (Without<ToggleKnob>, Without<StatFill>)>,
+    mut stats: Query<(&StatFill, &mut Node), (Without<ToggleKnob>, Without<SliderFill>)>,
+    mut labels: Query<(&ItemLabel, &mut TextColor), (Without<ItemNum>, Without<ValueText>)>,
+    (mut nums, mut values): (Query<(&ItemNum, &mut TextColor), (Without<ItemLabel>, Without<ValueText>)>, Query<(&ValueText, &mut TextColor), (Without<ItemLabel>, Without<ItemNum>)>),
+    blades: Query<(&BladeOf, &MaterialNode<BladeMat>)>,
+    mut blade_mats: ResMut<Assets<BladeMat>>,
 ) {
     let dt = time.delta_secs();
-    // A critically damped spring's feel: fast to start, soft to land
     let ease = |rate: f32| 1.0 - (-dt * rate).exp();
-    let current_tab = match menu.screen {
-        Screen::Settings(t) | Screen::PauseSettings(t) => Some(t),
-        _ => None,
-    };
-    for (mut it, mut bg, mut tr, shadow) in &mut items {
+    if last.0 == menu.built && last.1 != menu.focus && menu.built.is_some() {
+        kit::play(&mut commands, &art, false, settings.volume);
+    }
+    *last = (menu.built, menu.focus);
+    let pressed = menu.pressed.take();
+    if pressed.is_some() {
+        kit::play(&mut commands, &art, true, settings.volume);
+    }
+    menu.flash = pressed;
+    let mut focus_of = std::collections::HashMap::new();
+    for (mut it, mut bg, mut border) in &mut items {
         let target = if it.index == menu.focus { 1.0 } else { 0.0 };
         it.focus += (target - it.focus) * ease(18.0);
         let f = it.focus;
+        focus_of.insert(it.index, (f, it.style));
         match it.style {
-            RowStyle::Row => {
-                bg.0 = mix(Color::NONE, ROW_FOCUS, f);
-            }
-            RowStyle::Primary => {
-                bg.0 = mix(ACCENT, Color::srgb(0.6, 0.92, 1.0), f);
-                tr.scale = Vec2::splat(1.0 + 0.035 * f);
-                if let Some(mut sh) = shadow {
-                    if let Some(s) = sh.0.first_mut() {
-                        s.color = Color::srgba(0.25, 0.8, 1.0, 0.6 * f);
-                    }
-                }
-            }
-            RowStyle::Segment => {
-                let _ = current_tab;
-                bg.0 = mix(Color::NONE, Color::srgba(1.0, 1.0, 1.0, 0.08), f);
-            }
-            RowStyle::Link => {
-                bg.0 = mix(Color::NONE, ACCENT.with_alpha(0.16), f);
-            }
-            RowStyle::Strip => {
-                bg.0 = mix(STRIP_IDLE, Color::srgba(1.0, 1.0, 1.0, 0.07), f);
-                tr.translation = Val2::px(0.0, -10.0 * f);
-            }
             RowStyle::Line => {
                 bg.0 = mix(Color::NONE, Color::srgba(1.0, 1.0, 1.0, 0.07), f);
-                tr.translation = Val2::px(10.0 * f, 0.0);
+                *border = BorderColor::all(VOLT.with_alpha(f));
             }
-            RowStyle::Big => {
-                // The bar sweeps in from the left and the entry slides right, like a car passing
-                bg.0 = mix(Color::NONE, ACCENT.with_alpha(0.92), f);
-                tr.translation = Val2::px(18.0 * f, 0.0);
-            }
+            RowStyle::Card => *border = BorderColor::all(mix(HAIR, VOLT, f)),
+            _ => {}
         }
     }
-    let focus: std::collections::HashMap<usize, f32> = items.iter().map(|(it, ..)| (it.index, it.focus)).collect();
-    for (u, mut n) in &mut lines {
-        n.width = Val::Percent(focus.get(&u.0).copied().unwrap_or(0.0) * 100.0);
+    let dark_when_lit = |i: usize| focus_of.get(&i).filter(|(_, s)| matches!(s, RowStyle::Button | RowStyle::Back | RowStyle::Tab)).map(|(f, _)| *f);
+    for (l, mut c) in &mut labels {
+        if let Some(f) = dark_when_lit(l.0) {
+            c.0 = mix(TEXT, INK, f);
+        }
     }
-    for (l, mut c) in &mut strip_labels {
-        c.0 = mix(TERTIARY, LABEL, focus.get(&l.0).copied().unwrap_or(0.0));
+    for (n, mut c) in &mut nums {
+        if let Some(f) = dark_when_lit(n.0) {
+            c.0 = mix(VOLT, INK, f);
+        }
     }
-    for (mut e, mut tr) in &mut enter {
-        e.0 = (e.0 + dt / 0.3).min(1.0);
-        let k = 1.0 - (1.0 - e.0).powi(4);
-        tr.translation = Val2::px((1.0 - k) * -70.0, 0.0);
-        tr.scale = Vec2::ONE;
+    for (v, mut c) in &mut values {
+        if let Some((f, RowStyle::Button)) = focus_of.get(&v.0) {
+            c.0 = mix(SUB, INK, *f);
+        }
+    }
+    // The blades follow their item's focus (only touched when it moves)
+    for (b, m) in &blades {
+        let f = focus_of.get(&b.0).map_or(0.0, |(f, _)| *f);
+        if blade_mats.get(&m.0).is_some_and(|x| (x.a.y - f).abs() > 0.002) {
+            if let Some(mut x) = blade_mats.get_mut(&m.0) {
+                x.a.y = f;
+            }
+        }
     }
     for (mut b, mut bg) in &mut backdrop {
-        b.0 = (b.0 + dt / 0.3).min(1.0);
-        let a = bg.0.alpha();
-        if a < 0.999 {
-            bg.0 = bg.0.with_alpha(0.62 * b.0);
-        }
+        b.0 = (b.0 + dt / 0.25).min(1.0);
+        bg.0 = INK.with_alpha(0.55 * b.0);
     }
     let on = |i: usize| -> Option<(bool, f32)> {
         match menu.items.get(i).map(|it| row(it, &settings).1) {
@@ -2209,13 +2438,14 @@ fn animate(
         if let Some((b, _)) = on(t.0) {
             let target = if b { 1.0 } else { 0.0 };
             t.1 += (target - t.1) * ease(16.0);
-            bg.0 = mix(FILL, GREEN, t.1);
+            bg.0 = mix(TRACK, VOLT, t.1);
         }
     }
     let toggles: std::collections::HashMap<usize, f32> = tracks.iter().map(|(t, _)| (t.0, t.1)).collect();
-    for (k, mut n) in &mut knobs {
+    for (k, mut n, mut bg) in &mut knobs {
         if let Some(t) = toggles.get(&k.0) {
-            n.left = Val::Px(2.0 + 20.0 * t);
+            n.left = Val::Px(3.0 + 24.0 * t);
+            bg.0 = mix(TEXT, INK, *t);
         }
     }
     for (mut s, mut n) in &mut fills {
@@ -2224,24 +2454,154 @@ fn animate(
             n.width = Val::Percent(s.1 * 100.0);
         }
     }
+    for (s, mut n) in &mut stats {
+        let now = if let Val::Percent(p) = n.width { p } else { 0.0 };
+        n.width = Val::Percent(now + (s.0 * 100.0 - now) * ease(5.0));
+    }
+}
+
+/// The motion: springy slides on focus, a squash on press, blocks sliding in, the ticker running
+#[allow(clippy::type_complexity)]
+fn motion(
+    time: Res<Time>,
+    menu: Res<Menu>,
+    mut pops: Query<(&MenuItem, &mut Pop, &mut UiTransform), Without<Enter>>,
+    mut enter: Query<(&mut Enter, &mut UiTransform), (Without<MenuItem>, Without<Ticker>)>,
+    mut tickers: Query<(&mut Ticker, &mut UiTransform, &ComputedNode), (Without<MenuItem>, Without<Enter>)>,
+    mut dots: Query<&mut BackgroundColor, With<LiveDot>>,
+) {
+    let dt = time.delta_secs().min(1.0 / 20.0);
+    for (it, mut p, mut tr) in &mut pops {
+        let on = it.index == menu.focus;
+        if menu.flash == Some(it.index) {
+            p.press = 1.0;
+        }
+        p.was = on;
+        let f = if on { 1.0 } else { 0.0 };
+        let (slide, lift, grow) = match it.style {
+            RowStyle::Button => (26.0, 0.0, 0.0),
+            RowStyle::Back => (6.0, 0.0, 0.0),
+            RowStyle::Primary => (0.0, 0.0, 0.025),
+            RowStyle::Card => (0.0, -20.0, 0.05),
+            RowStyle::Tab => (0.0, -3.0, 0.0),
+            RowStyle::Line => (6.0, 0.0, 0.0),
+        };
+        // Springs that overshoot a little
+        let ax = (slide * f - p.x) * 380.0 - p.vx * 26.0;
+        p.vx += ax * dt;
+        let vx = p.vx;
+        p.x += vx * dt;
+        let s_target = 1.0 + grow * f;
+        let as_ = (s_target - p.s) * 420.0 - p.vs * 22.0;
+        p.vs += as_ * dt;
+        let vs = p.vs;
+        p.s += vs * dt;
+        p.press = (p.press - dt / 0.18).max(0.0);
+        let squash = (p.press * std::f32::consts::PI).sin().max(0.0);
+        let k = it.focus;
+        let (x, y) = match it.style {
+            RowStyle::Card | RowStyle::Tab => (0.0, lift * k),
+            _ => (p.x, 0.0),
+        };
+        tr.scale = Vec2::new(p.s * (1.0 - 0.04 * squash), p.s * (1.0 - 0.07 * squash));
+        tr.translation = Val2::px(x + 8.0 * squash, y);
+    }
+    for (mut e, mut tr) in &mut enter {
+        e.0 += dt / 0.34;
+        let k = e.0.clamp(0.0, 1.0);
+        // Fast in, settling: an exponential ease
+        let out = 1.0 - (1.0 - k).powi(4);
+        tr.translation = Val2::px((1.0 - out) * 140.0 * e.1, 0.0);
+    }
+    for (mut t, mut tr, node) in &mut tickers {
+        let half = node.size().x * node.inverse_scale_factor() / 2.0;
+        t.0 += dt * 60.0;
+        if half > 1.0 {
+            t.0 %= half;
+        }
+        tr.translation = Val2::px(-t.0, 0.0);
+    }
+    let blink = (time.elapsed_secs() * 3.0).sin() > 0.0;
+    for mut d in &mut dots {
+        d.0 = if blink { TEXT } else { TEXT.with_alpha(0.2) };
+    }
+}
+
+/// The news card turns over every few seconds, or when asked; its bar shows how long until the next
+#[allow(clippy::type_complexity)]
+fn news_tick(
+    time: Res<Time>,
+    mut menu: ResMut<Menu>,
+    mut shown: Local<Option<usize>>,
+    mut swap: Local<f32>,
+    mut parts: Query<(&NewsPart, Option<&mut Text>, Option<&mut BackgroundColor>, Option<&mut UiTransform>, Option<&mut Node>)>,
+) {
+    let all = news();
+    if all.is_empty() || menu.screen != Screen::Main {
+        *shown = None;
+        return;
+    }
+    menu.news_t += time.delta_secs();
+    if menu.news_t >= NEWS_EVERY {
+        menu.news_step(1);
+    }
+    let k = menu.news % all.len();
+    let n = &all[k];
+    if *shown != Some(k) {
+        *swap = if shown.is_some() { 0.0 } else { 1.0 };
+        *shown = Some(k);
+        for (part, text, bg, _, _) in &mut parts {
+            match (part, text, bg) {
+                (NewsPart::Title, Some(mut t), _) => t.0 = n.title.to_uppercase(),
+                (NewsPart::Line, Some(mut t), _) => t.0 = n.line.clone(),
+                (NewsPart::Count, Some(mut t), _) => t.0 = format!("{:02} / {:02}", k + 1, all.len()),
+                (NewsPart::Num, Some(mut t), _) => t.0 = format!("{:02}", k + 1),
+                (NewsPart::Bar, _, Some(mut b)) => b.0 = n.colour,
+                _ => {}
+            }
+        }
+    }
+    *swap = (*swap + time.delta_secs() / 0.35).min(1.0);
+    let s = 1.0 - (1.0 - *swap).powi(3);
+    let progress = (menu.news_t / NEWS_EVERY).clamp(0.0, 1.0);
+    for (part, _, _, tr, node) in &mut parts {
+        match part {
+            NewsPart::Dot(d) => {
+                if let Some(mut nd) = node {
+                    let w = if *d < k { 1.0 } else if *d == k { progress } else { 0.0 };
+                    nd.width = Val::Percent(w * 100.0);
+                }
+            }
+            NewsPart::Body | NewsPart::Num => {
+                if let Some(mut t) = tr {
+                    let far = if matches!(part, NewsPart::Num) { 120.0 } else { 50.0 };
+                    t.translation = Val2::px(far * (1.0 - s), 0.0);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// `MONZAIRE_MENU_SHOTS=<folder>`: a picture of every screen, then quit
 fn menu_shots(mut commands: Commands, time: Res<Time>, mut menu: ResMut<Menu>, mut step: Local<(u32, f64)>, mut exit: MessageWriter<AppExit>) {
     let Ok(dir) = std::env::var("MONZAIRE_MENU_SHOTS") else { return };
+    // (screen, focus: 99 leaves it where it lands, news card)
     let screens = [
-        (Screen::Main, 0),
-        (Screen::Main, 1),
-        (Screen::Main, 2),
-        (Screen::Career, 9),
-        (Screen::Car, 9),
-        (Screen::Track, 9),
-        (Screen::Settings(Tab::Driving), 9),
-        (Screen::Settings(Tab::Graphics), 9),
+        (Screen::Main, 0usize, 0usize),
+        (Screen::Main, 3, 2),
+        (Screen::Main, 7, 4),
+        (Screen::Career, 99, 0),
+        (Screen::Car, 99, 0),
+        (Screen::Track, 99, 0),
+        (Screen::Race, 99, 0),
+        (Screen::Settings(Tab::Driving), 99, 0),
+        (Screen::Settings(Tab::Hud), 99, 0),
+        (Screen::Pause, 0, 0),
     ];
     let now = time.elapsed_secs_f64();
     if step.1 == 0.0 {
-        step.1 = now + 2.0;
+        step.1 = now + 3.0;
         return;
     }
     if now < step.1 {
@@ -2259,37 +2619,23 @@ fn menu_shots(mut commands: Commands, time: Res<Time>, mut menu: ResMut<Menu>, m
     }
     if k < screens.len() {
         menu.screen = screens[k].0;
-        if screens[k].1 < 9 && menu.built == Some(screens[k].0) {
+        menu.news = screens[k].2;
+        menu.news_t = 0.0;
+        if screens[k].1 < 99 {
             menu.focus = screens[k].1;
+            menu.shot_focus = Some(screens[k].1);
+        } else {
+            menu.shot_focus = None;
         }
     }
     step.0 += 1;
-    step.1 = now + 2.5;
+    step.1 = now + 2.0;
 }
 
-/// The menu's 2D camera goes when a session starts
+/// The menu's cameras go when a session starts
 pub fn leave_menu(mut commands: Commands, cams: Query<Entity, With<MenuCamera>>) {
     for e in &cams {
         commands.entity(e).despawn();
-    }
-}
-
-/// The glass sheen drifts; the streaks fly across and go
-fn shimmer(mut commands: Commands, time: Res<Time>, mut glass: Query<(&LiquidGlass, &mut BackgroundGradient), Without<Streak>>, mut streaks: Query<(Entity, &mut Streak, &mut UiTransform)>) {
-    let t = time.elapsed_secs();
-    for (g, mut bg) in &mut glass {
-        if let Some(Gradient::Linear(l)) = bg.0.first_mut() {
-            l.angle = g.0 + (t * 0.35 + g.0).sin() * 0.35;
-        }
-    }
-    for (e, mut s, mut tr) in &mut streaks {
-        s.0 += time.delta_secs() / 0.55;
-        let k = s.0.clamp(0.0, 1.0);
-        let eased = 1.0 - (1.0 - k).powi(3);
-        tr.translation = Val2::percent(-120.0 + eased * 420.0, 0.0);
-        if s.0 >= 1.0 {
-            commands.entity(e).despawn();
-        }
     }
 }
 

@@ -1,0 +1,32 @@
+[
+  {
+    "icon": "sparkle",
+    "color": "volt",
+    "title": "Visual estilizado",
+    "line": "Sombras em faixas, contorno de tinta e um céu pintado à mão em cada pista."
+  },
+  {
+    "icon": "speaker",
+    "color": "kerb",
+    "title": "Ronco de verdade",
+    "line": "Cada carro toca o próprio banco de sons do motor: giro, carga e escapamento."
+  },
+  {
+    "icon": "gauge",
+    "color": "sky",
+    "title": "Painel F1-Like",
+    "line": "O HUD do LibreCorsa por cima do jogo: marcha, delta, pneus e mapa."
+  },
+  {
+    "icon": "wave",
+    "color": "volt",
+    "title": "Física mais lisa",
+    "line": "A física nunca segura um quadro: o carro responde liso mesmo com o jogo pesado."
+  },
+  {
+    "icon": "camera",
+    "color": "sky",
+    "title": "Câmeras de bordo",
+    "line": "Novas câmeras no capacete, no painel e no ombro. Troque com C ou Triângulo."
+  }
+]
