@@ -1,167 +1,96 @@
 # Monzaire
 
-Um simulador de corrida para PC escrito em Rust com [Bevy](https://bevyengine.org) 0.20. Ele usa a física de carro
-do [LibreCorsa](https://github.com/librecorsa/librecorsa): a versão MIT (commit `70b4bf7fb`, 15/11/2026) e,
-desde 12/12/2026, o código AGPL-3.0 atual (física, HUD, câmeras e o conversor de mods).
+Um simulador de corrida multiplataforma (**macOS, Windows e Linux**) escrito em Rust com [Bevy](https://bevyengine.org) 0.20 e a física de veículo de 500 Hz do [LibreCorsa](https://github.com/librecorsa/librecorsa).
 
-> O Monzaire é um projeto independente. Ele é baseado na física do LibreCorsa, mas não é feito, aprovado nem
-> patrocinado pelo LibreCorsa.
+> O Monzaire é um projeto independente baseado na física do LibreCorsa, sem vínculo oficial com o projeto original.
 
-## O que tem hoje
+## Destaques da versão `v0.1.0`
 
-- **Física do LibreCorsa, sem alterações.** É o modelo de veículo de 500 Hz do LibreCorsa, nas fontes TypeScript
-  originais, que podem ser editadas. Ele inclui:
-  - pneus com temperatura, desgaste, graining, bolhas e flat spots;
-  - suspensão, aerodinâmica e asas;
-  - motor, ERS 2026 e câmbio;
-  - piloto automático.
-- **Pistas importadas:** a Sebring, convertida a partir de um mod, com o modelo 3D e as colisões da pista original.
-  Há também a RISE Motordrome, procedural.
-- **Câmeras de F1:**
-  - perseguição;
-  - T-cam, em cima do capacete;
-  - visão do piloto, com o halo e o volante;
-  - bico;
-  - TV;
-  - câmera do pneu, que mostra a deformação, o desgaste, o graining e as bolhas.
-- **DualSense (PS5), usando o controle inteiro:**
-  - gatilhos adaptativos: o L2 endurece como pedal de freio e vibra no ABS e no travamento; o R2 vibra quando a
-    roda patina e quando o controle de tração entra;
-  - LEDs de troca de marcha e barra de luz que acompanha o giro;
-  - hápticos HD pelo áudio USB do controle, cada um do lado em que acontece: zebra, asfalto, travada, patinada,
-    escorregada, batidas, motor e a pancada da troca de marcha.
-- **Som de motor** com loops ancorados em RPM e crossfade.
+- **Modo Rodovia (Costura):** acelere em uma rodovia elevada procedural de 14,28 km e 7 faixas (`Anel Expresso`: 4 faixas a favor + 3 na contramão), desviando do tráfego dinâmico (IDM, setas, frenagem e colisões reais), com **raspões finos, combos, barra de linha, recordes** e modo **Dia / Noite com faróis**.
+- **BMW M3 Competition (G80):** física calibrada para o S58 3.0L biturbo (510 cv, 650 Nm, M Steptronic 8 marchas, Active M Diff), modelo 3D procedural com **4 ponteiras de escape e labaredas**, e banco de som S58 com **estralos reais (pops, bangs, crackles no alívio/redução e corte de marcha em alta carga)**.
+- **4 carros e pistas prontos de fábrica (`data/`):** `m3-g80`, `lc26` (F1 2026), `lmh-499` (Hypercar), `sr3-xxr` (Protótipo), rodovia `rodovia-anel` e circuito procedural `RISE Motordrome` — 100% redistribuíveis, sem depender de downloads extras.
+- **Visual e tipografia idênticos em macOS, Windows e Linux:** fontes OFL embutidas (`Inter` e `Barlow Condensed`), HUD nativo Bevy (`Monoposto`, `Moderno` e `Clássico`) e renderização toon/estilizada otimizada.
+- **Launcher de Instalação + Node.js embutido:** baixe o **Monzaire Launcher**, clique em **Instalar** e jogue sem precisar instalar Rust ou Node.js manualmente.
+- **DualSense (PS5):** gatilhos adaptativos, barra de luz, LEDs de RPM e hápticos HD via USB.
+- **Suporte a mods locais:** carros e pistas importados por você na pasta de dados do usuário sempre têm prioridade sobre os assets embutidos em `data/`.
 
-## Como funciona
+## Instalação rápida
 
+### Opção 1: Monzaire Launcher (recomendado)
+Baixe o launcher na página de [Releases](https://github.com/gustavofvs/monzaire/releases/latest):
+- **macOS (Apple Silicon):** `Monzaire-Launcher-macos-arm64.tar.gz`
+- **Windows (x64):** `Monzaire-Launcher-windows-x64.exe`
+- **Linux (x64):** `Monzaire-Launcher-linux-x64.tar.gz`
+
+Abra o launcher, escolha a pasta (opcional) e clique em **Instalar**. Ele baixa o pacote completo (com Node.js portátil embutido), verifica o SHA-256, cria o atalho no sistema e oferece o botão **Jogar Agora**.
+
+### Opção 2: Script de linha de comando
+- **macOS / Linux:**
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/gustavofvs/monzaire/main/scripts/install.sh | sh
+  ```
+- **Windows (PowerShell):**
+  ```powershell
+  irm https://raw.githubusercontent.com/gustavofvs/monzaire/main/scripts/install.ps1 | iex
+  ```
+
+### Pastas de dados e mods pessoais
+- **macOS:** `~/Library/Application Support/Monzaire/{cars,tracks}`
+- **Windows:** `%APPDATA%\Monzaire\{cars,tracks}`
+- **Linux:** `~/.local/share/monzaire/{cars,tracks}`
+
+## Como compilar a partir do código-fonte
+
+Pré-requisitos: [Rust](https://rustup.rs) stable e [Node.js](https://nodejs.org) 20+.
+
+```sh
+cd sim-js && npm ci && npm run build && cd ..
+cargo build --release -p monzaire -p monzaire-launcher
 ```
-┌──────────────────────────── game/ (Rust + Bevy) ─────────────────────────────┐
-│ janela, render, câmeras, HUD, som do motor, pneus desenhados, hápticos HD     │
-│                         │  pedais/volante ▲ estado do carro                   │
-│                         ▼  (stdin/stdout, uma linha por quadro)               │
-│ ┌──────────────────── sim-js/ (Node, TypeScript do LibreCorsa) ─────────────┐ │
-│ │ física 500 Hz · pista e colisões · piloto automático · DualSense via HID  │ │
-│ └───────────────────────────────────────────────────────────────────────────┘ │
-└───────────────────────────────────────────────────────────────────────────────┘
+
+Para regenerar os assets procedurais embutidos:
+
+```sh
+node tools/make_highway.mjs --out data/tracks/rodovia-anel rodovia-anel
+node tools/gen_audio_banks.mjs
 ```
 
-O jogo em Rust abre um processo Node (`sim-js/server.cjs`) e conversa com ele por uma linha de texto a cada quadro:
+### Testes
 
-- o jogo manda pedais, volante e botões;
-- o Node devolve posição, rotação, giro, marcha, pneus e rodas, os níveis de vibração do DualSense e o estado dos
-  pneus (graining, bolhas, flat spots).
+```sh
+cd sim-js && MONZAIRE_CAR=m3-g80 npm run realism && npm run scenarios && cd ..
+cargo test --workspace
+```
 
-O protocolo está documentado em `sim-js/server.cjs` e `game/src/lc_sim.rs`.
+## Estrutura do repositório
 
-## Estrutura
-
-| Pasta | O que tem |
+| Pasta | Conteúdo |
 |---|---|
-| `game/` | O jogo Bevy. Os arquivos principais estão listados logo abaixo. |
-| `sim-js/src/lib/` | Fontes do LibreCorsa (MIT), sem alterações: física, pistas, DualSense. |
-| `sim-js/src/monzaire/` | Código do Monzaire do lado do Node: perfis de carro (`cars/`) e o driver do DualSense via node-hid. |
-| `sim-js/entry.ts`, `server.cjs` | A ponte entre o jogo e a física. `lc_sim.cjs` é o bundle gerado. |
-| `sim-js/tests/` | `realism.ts` mede aceleração, frenagem e força lateral contra o carro real (`tests/refs/*.json`). |
-| `tools/` | `import_car.mjs` (carro + som) e `import_track.mjs` (pista), para a sua pasta de dados. |
-| `crates/monzaire_physics/` | A primeira tradução da física para Rust. Hoje só alguns tipos dela ainda são usados. |
-| `reference/librecorsa-mit/` | Cópia de referência das fontes MIT do LibreCorsa. |
-| `docs/` | `PORTING_CARS.md`: como portar qualquer carro ou pista. `ROADMAP.md`: planos. |
-
-Arquivos principais de `game/src/`:
-
-| Arquivo | O que faz |
-|---|---|
-| `main.rs` | Loop principal, controles, câmeras, HUD |
-| `lc_sim.rs` | Comunicação com o processo Node |
-| `lc_track.rs` | Pista procedural |
-| `track_model.rs` | Pistas importadas |
-| `car_model.rs` | Modelo 3D do carro |
-| `tyre_visual.rs` | Desenho do pneu |
-| `engine_audio.rs` | Som do motor |
-| `haptics.rs` | Hápticos HD do DualSense |
-
-## Instalar e rodar (macOS)
-
-Pré-requisitos:
-- [Rust](https://rustup.rs);
-- [Node.js](https://nodejs.org) 20 ou mais novo.
-
-```bash
-cd sim-js
-npm install
-npm run build
-```
-
-```bash
-cd ..
-cargo run -p monzaire --release
-```
-
-O jogo procura o Node em `MONZAIRE_NODE`, no PATH, em `~/.local/node/bin`, no Homebrew e em `/usr/local/bin`.
-
-### Carros e pistas
-
-Carros e pistas **não vêm no repositório**. São arquivos seus, para uso pessoal, e ficam em
-`~/Library/Application Support/Monzaire/{cars,tracks}`. Para importar, use `tools/import_car.mjs` e
-`tools/import_track.mjs`; o processo completo está em [docs/PORTING_CARS.md](docs/PORTING_CARS.md).
-
-| Variável | Efeito |
-|---|---|
-| `MONZAIRE_TRACK=<id>` | Escolhe a pista importada. `rise` usa a pista procedural. Sem a variável, abre a Sebring se ela estiver importada. |
-| `MONZAIRE_CAR=<id>` | Escolhe o perfil de física (`sim-js/src/monzaire/cars`). |
-| `MONZAIRE_SHOTS=<pasta>` | Dá uma volta no piloto automático e salva screenshots de todas as câmeras. |
+| `game/` | Aplicativo Bevy 0.20 (render, câmeras, HUD, áudio, modo Rodovia/Costura) |
+| `launcher/` | **Monzaire Launcher** multiplataforma (instalador, atualizador e `--cli`) |
+| `sim-js/` | Ponte Node.js + física de veículo 500 Hz do LibreCorsa |
+| `data/` | Assets 100% redistribuíveis embutidos (`m3-g80`, bancos de áudio, `rodovia-anel`) |
+| `scripts/` | Scripts de instalação rápida (`install.sh`, `install.ps1`) |
+| `tools/` | Geradores procedurais (`make_highway.mjs`, `gen_audio_banks.mjs`) e importadores locais de mods |
+| `crates/monzaire_physics/` | Tipos base e primeira tradução da física em Rust |
+| `converter/` | Conversor local de mods de uso pessoal |
+| `docs/` | Documentação técnica e auditorias de física |
 
 ## Controles
 
 | Ação | Teclado | DualSense |
 |---|---|---|
-| Acelerar / frear | W / S | R2 / L2 |
-| Virar | A / D | Analógico esquerdo |
-| Marchas | E / Q | R1 / L1 |
-| Boost | Espaço | X |
-| Modo reta (asa aberta) | X | Quadrado |
-| Câmera | C | Triângulo |
-| Câmbio auto/manual | T | |
-| Voltar à pista | R | |
-| Voltar ao grid | Backspace | Select |
-| Piloto automático | P | |
-
-Ligue o DualSense **no cabo USB** para ter os hápticos HD. No Bluetooth, os gatilhos e as luzes funcionam e a
-vibração usa o modo "rumble".
-
-## Mexendo na física
-
-```bash
-cd sim-js
-npm run build
-```
-
-O `npm run build` gera de novo o `lc_sim.cjs` depois de qualquer mudança em `src/`.
-
-```bash
-npm run realism
-```
-
-O `npm run realism` compara o carro com os números reais.
-
-Para criar um carro novo, copie o perfil do LC26 em `src/monzaire/cars/`. Veja
-[docs/PORTING_CARS.md](docs/PORTING_CARS.md).
-
-## Importar mods (carros e pistas)
-
-Converte um carro ou pista que você tem de outro jogo (Assetto Corsa sem criptografia, Speed Dreams, pista do
-Blender) com o conversor do LibreCorsa, em `converter/`, e instala na sua pasta de dados, só para uso pessoal:
-
-```sh
-node tools/import_mod.mjs <pasta ou arquivo .7z/.zip/.rar>
-```
-
-O conversor precisa de Node, uv e Python 3.14 (a pasta `toolchain` que o app do LibreCorsa baixa, ou a mesma em
-`~/Library/Application Support/Monzaire/toolchain`). O carro convertido aparece sozinho no menu, com a física que o
-conversor ajustou sobre um dos modelos de carro.
+| Acelerar / frear | `W` / `S` | `R2` / `L2` |
+| Virar | `A` / `D` | Analógico esquerdo |
+| Marchas | `E` / `Q` | `R1` / `L1` |
+| Boost | `Espaço` | `✕` |
+| Modo reta | `X` | `□` |
+| Câmera | `C` | `△` |
+| Câmbio auto/manual | `T` | — |
+| Voltar à pista / Grid | `R` / `Backspace` | `Select` |
+| Piloto automático | `P` | — |
+| Pausa | `Esc` | `Options` |
 
 ## Licença
 
-AGPL-3.0. Veja `LICENSE`, que mantém o aviso MIT do LibreCorsa para o código do commit `70b4bf7fb` e diz o que
-veio do código AGPL dele. Sem marcas reais: nenhum
-logo de equipe, nenhuma marca de pneu.
+AGPL-3.0. Veja [LICENSE](LICENSE). Mods de terceiros com licença pessoal não são incluídos no repositório nem nas releases públicas.

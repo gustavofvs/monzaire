@@ -1,0 +1,156 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  NODE_VERSION: "22.14.0"
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-arm64
+            os: macos-latest
+            node_pkg: node-v22.14.0-darwin-arm64
+            node_ext: tar.gz
+            archive: tar.gz
+            bin_ext: ""
+          - platform: windows-x64
+            os: windows-latest
+            node_pkg: node-v22.14.0-win-x64
+            node_ext: zip
+            archive: zip
+            bin_ext: ".exe"
+          - platform: linux-x64
+            os: ubuntu-latest
+            node_pkg: node-v22.14.0-linux-x64
+            node_ext: tar.xz
+            archive: tar.gz
+            bin_ext: ""
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Linux system deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev pkg-config libgl1-mesa-dev
+
+      - name: Build sim-js bundle
+        working-directory: sim-js
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+
+      - name: Build Monzaire & Launcher (release)
+        run: cargo build --release -p monzaire -p monzaire-launcher
+
+      - name: Package bundle (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE="dist/Monzaire-${{ matrix.platform }}"
+          mkdir -p "$STAGE/sim-js" "$STAGE/runtime"
+          cp "target/release/monzaire" "$STAGE/monzaire"
+          cp sim-js/server.cjs sim-js/lc_sim.cjs sim-js/package.json "$STAGE/sim-js/"
+          cp -r data "$STAGE/data"
+          cp LICENSE README.md "$STAGE/"
+
+          curl -fSL "https://nodejs.org/dist/v${NODE_VERSION}/${{ matrix.node_pkg }}.${{ matrix.node_ext }}" -o "node.${{ matrix.node_ext }}"
+          mkdir -p node_tmp
+          if [ "${{ matrix.node_ext }}" = "tar.gz" ]; then
+            tar -xzf "node.tar.gz" -C node_tmp --strip-components=1
+          else
+            tar -xJf "node.tar.xz" -C node_tmp --strip-components=1
+          fi
+          cp node_tmp/bin/node "$STAGE/runtime/node"
+          chmod +x "$STAGE/monzaire" "$STAGE/runtime/node"
+
+          mkdir -p artifacts
+          tar -C dist -czf "artifacts/Monzaire-${{ matrix.platform }}.tar.gz" "Monzaire-${{ matrix.platform }}"
+
+          mkdir -p "launcher_dist/Monzaire-Launcher-${{ matrix.platform }}"
+          cp "target/release/monzaire-launcher" "launcher_dist/Monzaire-Launcher-${{ matrix.platform }}/monzaire-launcher"
+          chmod +x "launcher_dist/Monzaire-Launcher-${{ matrix.platform }}/monzaire-launcher"
+          tar -C launcher_dist -czf "artifacts/Monzaire-Launcher-${{ matrix.platform }}.tar.gz" "Monzaire-Launcher-${{ matrix.platform }}"
+
+      - name: Package bundle (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $Stage = "dist/Monzaire-${{ matrix.platform }}"
+          New-Item -ItemType Directory -Force -Path "$Stage/sim-js", "$Stage/runtime", "artifacts" | Out-Null
+          Copy-Item "target/release/monzaire.exe" "$Stage/monzaire.exe"
+          Copy-Item "sim-js/server.cjs", "sim-js/lc_sim.cjs", "sim-js/package.json" "$Stage/sim-js/"
+          Copy-Item -Recurse "data" "$Stage/data"
+          Copy-Item "LICENSE", "README.md" "$Stage/"
+
+          Invoke-WebRequest -Uri "https://nodejs.org/dist/v$($env:NODE_VERSION)/${{ matrix.node_pkg }}.zip" -OutFile "node.zip" -UseBasicParsing
+          Expand-Archive -Path "node.zip" -DestinationPath "node_tmp" -Force
+          Copy-Item "node_tmp/${{ matrix.node_pkg }}/node.exe" "$Stage/runtime/node.exe"
+
+          Compress-Archive -Path $Stage -DestinationPath "artifacts/Monzaire-${{ matrix.platform }}.zip" -CompressionLevel Optimal
+          Copy-Item "target/release/monzaire-launcher.exe" "artifacts/Monzaire-Launcher-${{ matrix.platform }}.exe"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.platform }}
+          path: artifacts/*
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: artifacts
+        run: |
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: artifacts/*
+          body: |
+            ## Monzaire ${{ github.ref_name }}
+
+            Simulador de corrida multiplataforma (macOS, Windows e Linux) com física 500 Hz do LibreCorsa, modo **Rodovia (Costura)** com tráfego de 7 faixas, **BMW M3 Competition (G80)** com motor **S58 biturbo e estralos reais (pops, bangs, crackles e upshift crack)**, modelos 3D procedurais e **Node.js embutido** (baixou, jogou).
+
+            ### Downloads
+            - **Launcher (instala e atualiza sozinho):**
+              - macOS (Apple Silicon): `Monzaire-Launcher-macos-arm64.tar.gz`
+              - Windows (x64): `Monzaire-Launcher-windows-x64.exe`
+              - Linux (x64): `Monzaire-Launcher-linux-x64.tar.gz`
+            - **Pacotes completos (com Node.js e conteúdo base embutidos):**
+              - `Monzaire-macos-arm64.tar.gz`
+              - `Monzaire-windows-x64.zip`
+              - `Monzaire-linux-x64.tar.gz`
+
+            > Mods de terceiros com licença pessoal não são distribuídos neste repositório; importe os seus localmente em `cars/` e `tracks/` na pasta de dados do sistema.

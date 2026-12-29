@@ -38,9 +38,9 @@ const MAP_W: f32 = 204.0;
 const MAP_H: f32 = 132.0;
 const MAP_DOTS: usize = 260;
 
-/// Drawn natively only where LibreCorsa's own HUD page is missing (crate::webhud draws it otherwise)
+/// Drawn natively on every platform (macOS can opt into LibreCorsa's WebKit page via `MONZAIRE_WEBHUD=1`).
 pub fn on(s: &Settings) -> bool {
-    s.hud && s.hud_style == "f1" && !crate::webhud::page_ready()
+    s.hud && s.hud_style == "f1" && !crate::webhud::on(s)
 }
 
 #[derive(AsBindGroup, Asset, TypePath, Debug, Clone)]

@@ -52,13 +52,13 @@ fn smin(a: f32, b: f32, k: f32) -> f32 {
 }
 
 // Distance to an arc of radius r from one angle to another (round caps)
-fn sd_arc(p: vec2<f32>, c: vec2<f32>, r: f32, from: f32, to: f32) -> f32 {
+fn sd_arc(p: vec2<f32>, c: vec2<f32>, r: f32, a_from: f32, a_to: f32) -> f32 {
     let d = p - c;
     let ang = degrees(atan2(d.x, -d.y));
-    if (ang >= from && ang <= to) {
+    if (ang >= a_from && ang <= a_to) {
         return abs(length(d) - r);
     }
-    return min(length(p - polar(c, r, from)), length(p - polar(c, r, to)));
+    return min(length(p - polar(c, r, a_from)), length(p - polar(c, r, a_to)));
 }
 
 struct Acc {
@@ -116,9 +116,9 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     if (has_ers) {
         acc = over(acc, CHALK, cover(sd_arc(p, lc, 37.0, -140.0, 140.0) - 1.25, aa) * 0.08);
         if (abs(flow) > 0.02) {
-            let from = select(flow * 140.0, 0.0, flow > 0.0);
+            let a_from = select(flow * 140.0, 0.0, flow > 0.0);
             let to = select(0.0, flow * 140.0, flow > 0.0);
-            acc = over(acc, dial.flow_color.rgb, cover(sd_arc(p, lc, 37.0, from, to) - 1.4, aa));
+            acc = over(acc, dial.flow_color.rgb, cover(sd_arc(p, lc, 37.0, a_from, to) - 1.4, aa));
         }
     }
 

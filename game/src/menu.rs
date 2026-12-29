@@ -81,7 +81,9 @@ pub struct Settings {
     pub race_laps: i32,
     pub race_skill: i32,
     pub race_grid: String,
-    /// The HUD's look: "neon" or "classic"
+    pub traffic_density: i32,
+    pub night: bool,
+    /// The HUD's look: "neon", "classic" or "f1"
     pub hud_style: String,
 }
 
@@ -131,14 +133,15 @@ impl Default for Settings {
             race_laps: 3,
             race_skill: 80,
             race_grid: "back".into(),
+            traffic_density: 1,
+            night: false,
             hud_style: "f1".into(),
         }
     }
 }
 
 fn settings_path() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
-    PathBuf::from(home).join("Library/Application Support/Monzaire/settings.json")
+    crate::paths::settings_path()
 }
 
 impl Settings {
@@ -162,9 +165,16 @@ impl Settings {
         if let Some(q) = std::env::var("MONZAIRE_QUALITY").ok().and_then(|q| q.parse().ok()) {
             s.set_quality(q);
         }
-        // A car no longer in the garage (the GT3 296 was taken out): back to the club prototype
+        // Fall back gracefully on clean installs where optional imported cars/tracks are absent
         if !cars().iter().any(|c| c.id == s.car) {
-            s.car = "sr3-xxr".into();
+            s.car = "m3-g80".into();
+        }
+        if !track_list().iter().any(|t| t.id == s.track) {
+            s.track = if track_list().iter().any(|t| t.id == "rodovia-anel") {
+                "rodovia-anel".into()
+            } else {
+                "rise".into()
+            };
         }
         s
     }
@@ -187,7 +197,8 @@ impl Settings {
             "camera": self.camera, "fovOffset": self.fov_offset, "hud": self.hud, "help": self.help, "kmh": self.kmh,
             "hudMap": self.hud_map, "hudRadar": self.hud_radar, "hudTyres": self.hud_tyres, "hudGmeter": self.hud_gmeter,
             "hudPedals": self.hud_pedals, "hudMotion": self.hud_motion, "hudScale": self.hud_scale, "hudAccent": self.hud_accent, "hudOpacity": self.hud_opacity,
-            "raceOpponents": self.race_opponents, "raceLaps": self.race_laps, "raceSkill": self.race_skill, "raceGrid": self.race_grid, "hudPanel": self.hud_style,
+            "raceOpponents": self.race_opponents, "raceLaps": self.race_laps, "raceSkill": self.race_skill, "raceGrid": self.race_grid,
+            "trafficDensity": self.traffic_density, "night": self.night, "hudPanel": self.hud_style,
         })
     }
 
@@ -258,6 +269,8 @@ impl Settings {
         i("raceLaps", &mut self.race_laps);
         i("raceSkill", &mut self.race_skill);
         s("raceGrid", &mut self.race_grid);
+        i("trafficDensity", &mut self.traffic_density);
+        b("night", &mut self.night);
         s("hudPanel", &mut self.hud_style);
     }
 
@@ -352,35 +365,38 @@ const OWN_CARS: &[CarInfo] = &[
         specs: "1,5 quatro cilindros a 10.500 rpm · câmbio sequencial de 6 marchas · cockpit aberto · sem ABS",
         behaviour: "Leve como um kart grande: freia tarde e muda de direção num instante. O motor só acorda acima de 6500 rpm, então mantenha o giro alto. Pouca pressão aerodinâmica: nas curvas lentas o pneu decide. Sem ABS, module o freio.",
     },
+    CarInfo {
+        id: "m3-g80",
+        name: "M3 Competition (G80)",
+        class: "Sedã esportivo",
+        stats: [("510 cv", "S58 biturbo"), ("1805 kg", "com piloto"), ("300 km/h", "velocidade máxima")],
+        specs: "3,0 seis cilindros em linha biturbo · tração traseira · câmbio M Steptronic 8 marchas · Active M Diff",
+        behaviour: "Forte desde 2750 rpm com 650 Nm planos. Aliviar o pé ou reduzir marcha dispara os estralos reais do escapamento S58. Perfeito para costurar o tráfego da rodovia ou atacar curvas com traseira viva e ABS de rua.",
+    },
 ];
 
 static CAR_LIST: std::sync::OnceLock<Vec<CarInfo>> = std::sync::OnceLock::new();
 
-/// The cars: the game's own, then every converted one in the cars folder whose car.json names it (read once)
+/// The cars: the game's own, then every converted one (user folder overrides bundled)
 pub fn cars() -> &'static [CarInfo] {
     CAR_LIST.get_or_init(|| {
         let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
         let mut out: Vec<CarInfo> = OWN_CARS.iter().map(|c| CarInfo { ..*c }).collect();
-        if let Ok(rd) = std::fs::read_dir(crate::car_model::cars_dir()) {
-            let mut v: Vec<_> = rd.flatten().filter(|e| e.path().join("car.json").exists()).collect();
-            v.sort_by_key(|e| e.file_name());
-            for e in v {
-                let id = e.file_name().to_string_lossy().into_owned();
-                if out.iter().any(|c| c.id == id) {
-                    continue;
-                }
-                let m: Value = std::fs::read_to_string(e.path().join("car.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-                let Some(name) = m["name"].as_str() else { continue };
-                let year = m["year"].as_u64().map(|y| y.to_string()).unwrap_or_default();
-                out.push(CarInfo {
-                    id: leak(id),
-                    name: leak(name.to_string()),
-                    class: leak(m["class"].as_str().unwrap_or("Carro importado").to_string()),
-                    stats: [(leak(year), "ano"), (leak(m["base"].as_str().unwrap_or("").to_string()), "física base"), ("", "")],
-                    specs: leak(m["sub"].as_str().unwrap_or("Carro convertido de um mod").to_string()),
-                    behaviour: leak(m["credit"].as_str().map(|c| format!("Mod de {c}. Só para uso pessoal.")).unwrap_or_else(|| "Mod convertido. Só para uso pessoal.".into())),
-                });
+        for (id, path) in crate::paths::all_car_dirs() {
+            if out.iter().any(|c| c.id == id) {
+                continue;
             }
+            let m: Value = std::fs::read_to_string(path.join("car.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            let Some(name) = m["name"].as_str() else { continue };
+            let year = m["year"].as_u64().map(|y| y.to_string()).unwrap_or_default();
+            out.push(CarInfo {
+                id: leak(id),
+                name: leak(name.to_string()),
+                class: leak(m["class"].as_str().unwrap_or("Carro importado").to_string()),
+                stats: [(leak(year), "ano"), (leak(m["base"].as_str().unwrap_or("").to_string()), "física base"), ("", "")],
+                specs: leak(m["sub"].as_str().unwrap_or("Carro convertido de um mod").to_string()),
+                behaviour: leak(m["credit"].as_str().map(|c| format!("Mod de {c}. Só para uso pessoal.")).unwrap_or_else(|| "Mod convertido. Só para uso pessoal.".into())),
+            });
         }
         out
     })
@@ -451,36 +467,32 @@ pub const SECTOR_COLOURS: [Color; 3] = [Color::srgb(0.9, 0.12, 0.09), Color::srg
 
 static TRACKS: std::sync::OnceLock<Vec<TrackInfo>> = std::sync::OnceLock::new();
 
-/// The circuits: every one you imported, then the built-in RISE Motordrome (read once)
+/// The circuits: bundled and imported tracks (user overrides bundled), then the built-in RISE Motordrome
 pub fn track_list() -> &'static [TrackInfo] {
     TRACKS.get_or_init(|| {
         let mut out = Vec::new();
-        if let Ok(rd) = std::fs::read_dir(crate::track_model::tracks_dir()) {
-            let mut v: Vec<_> = rd.flatten().filter(|e| e.path().join("track_data.json").exists()).collect();
-            v.sort_by_key(|e| e.file_name());
-            for e in v {
-                let id = e.file_name().to_string_lossy().into_owned();
-                let data: Value = std::fs::read_to_string(e.path().join("track_data.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-                let m = &data["metadata"];
-                let str_of = |k: &str| m[k].as_str().unwrap_or("").to_string();
-                let name = m["shortName"].as_str().or(m["name"].as_str()).unwrap_or(&id).replace(" International Raceway", "");
-                let place = [str_of("city"), str_of("country")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
-                out.push(TrackInfo {
-                    id: id.clone(),
-                    name,
-                    place,
-                    length_km: m["lengthMeters"].as_f64().unwrap_or(0.0) as f32 / 1000.0,
-                    turns: data["turns"].as_array().map_or(0, |t| t.len()),
-                    direction: match m["direction"].as_str() {
-                        Some("clockwise") => "Sentido horário".into(),
-                        Some(_) => "Sentido anti-horário".into(),
-                        None => String::new(),
-                    },
-                    description: description_pt(&id, str_of("description")),
-                    sector_turns: sector_turns(&data),
-                    sectors: data["sectors"].as_array().map_or(Vec::new(), |a| a.iter().map(|x| (x["endS"].as_f64().unwrap_or(0.0) - x["startS"].as_f64().unwrap_or(0.0)) as f32).collect()),
-                });
-            }
+        for (id, path) in crate::paths::all_track_dirs() {
+            let data: Value = std::fs::read_to_string(path.join("track_data.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            let m = &data["metadata"];
+            let str_of = |k: &str| m[k].as_str().unwrap_or("").to_string();
+            let name = m["shortName"].as_str().or(m["name"].as_str()).unwrap_or(&id).replace(" International Raceway", "");
+            let place = [str_of("city"), str_of("country")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+            let place = if place.is_empty() && m["highway"].as_bool() == Some(true) { "Rodovia expressa".into() } else { place };
+            out.push(TrackInfo {
+                id: id.clone(),
+                name,
+                place,
+                length_km: m["lengthMeters"].as_f64().unwrap_or(0.0) as f32 / 1000.0,
+                turns: data["turns"].as_array().map_or(0, |t| t.len()),
+                direction: match m["direction"].as_str() {
+                    Some("clockwise") => "Sentido horário".into(),
+                    Some(_) => "Sentido anti-horário".into(),
+                    None => String::new(),
+                },
+                description: description_pt(&id, str_of("description")),
+                sector_turns: sector_turns(&data),
+                sectors: data["sectors"].as_array().map_or(Vec::new(), |a| a.iter().map(|x| (x["endS"].as_f64().unwrap_or(0.0) - x["startS"].as_f64().unwrap_or(0.0)) as f32).collect()),
+            });
         }
         out.push(TrackInfo {
             id: "rise".into(),
@@ -519,6 +531,7 @@ pub enum Screen {
     Main,
     Career,
     Race,
+    Costura,
     Car,
     Track,
     Settings(Tab),
@@ -568,6 +581,8 @@ enum Key {
     RaceLaps,
     RaceSkill,
     RaceGrid,
+    TrafficDensity,
+    Night,
     AutoGearbox,
     Tc,
     Abs,
@@ -612,6 +627,7 @@ enum Item {
     Go(Screen),
     Drive,
     StartRace,
+    StartCostura,
     Event(usize),
     Challenge,
     Quit,
@@ -715,17 +731,12 @@ struct MenuRoot;
 mod kit;
 use kit::*;
 
-/// San Francisco, the Mac's own system face, read from the system at start (never shipped with the game); the
-/// in-race HUD uses it
+/// Shared embedded Inter font for the in-race HUD (identical on macOS, Windows and Linux).
 static UI_FONT: std::sync::OnceLock<Handle<Font>> = std::sync::OnceLock::new();
 
 fn load_font(mut fonts: ResMut<Assets<Font>>) {
-    for path in ["/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/HelveticaNeue.ttc"] {
-        if let Ok(bytes) = std::fs::read(path) {
-            let _ = UI_FONT.set(fonts.add(Font::from_bytes(bytes)));
-            return;
-        }
-    }
+    const INTER_TTF: &[u8] = include_bytes!("../assets/fonts/Inter.ttf");
+    let _ = UI_FONT.set(fonts.add(Font::from_bytes(INTER_TTF.to_vec())));
 }
 
 pub fn font(size: f32, weight: FontWeight) -> TextFont {
@@ -754,6 +765,7 @@ fn items_for(screen: Screen) -> Vec<Item> {
     };
     match screen {
         Screen::Main => vec![
+            Item::Go(Screen::Costura),
             Item::Go(Screen::Race),
             Item::Drive,
             Item::Go(Screen::Career),
@@ -763,6 +775,7 @@ fn items_for(screen: Screen) -> Vec<Item> {
             Item::Quit,
             Item::Challenge,
         ],
+        Screen::Costura => vec![Item::Back, Item::StartCostura, Item::Setting(Key::TrafficDensity), Item::Setting(Key::Night)],
         Screen::Race => vec![Item::Back, Item::StartRace, Item::Setting(Key::RaceOpponents), Item::Setting(Key::RaceLaps), Item::Setting(Key::RaceSkill), Item::Setting(Key::RaceGrid)],
         Screen::Career => {
             let mut v = vec![Item::Back];
@@ -818,8 +831,10 @@ fn row(item: &Item, s: &Settings) -> (String, Control) {
     match item {
         Item::Drive => ("Treino livre".into(), None),
         Item::Go(Screen::Career) => ("Carreira".into(), Chevron(String::new())),
+        Item::Go(Screen::Costura) => ("Rodovia".into(), Chevron(String::new())),
         Item::Go(Screen::Race) => ("Corrida".into(), Chevron(String::new())),
         Item::StartRace => ("Largar!".into(), None),
+        Item::StartCostura => ("Acelerar na rodovia!".into(), None),
         Item::Event(k) => (crate::modes::EVENTS[*k].name.to_string(), None),
         Item::Challenge => ("Aceitar desafio".into(), None),
         Item::Go(Screen::Car) => ("Garagem".into(), Chevron(car_info(&s.car).name.into())),
@@ -840,6 +855,8 @@ fn row(item: &Item, s: &Settings) -> (String, Control) {
                 Key::RaceLaps => ("Voltas", Choice(if s.race_laps == 1 { "1 volta".into() } else { format!("{} voltas", s.race_laps) })),
                 Key::RaceSkill => ("Nível da IA", Choice(format!("{}  ·  {}", s.race_skill, match s.race_skill { 0..=40 => "iniciante", 41..=65 => "amador", 66..=85 => "profissional", _ => "lenda" }))),
                 Key::RaceGrid => ("Sua largada", Choice(match s.race_grid.as_str() { "front" => "Pole position", "middle" => "Meio do grid", "random" => "Sorteada", _ => "Último lugar" }.into())),
+                Key::TrafficDensity => ("Tráfego", Choice(crate::rodovia::density_name(s.traffic_density).into())),
+                Key::Night => ("Rodovia à noite", Toggle(s.night)),
                 Key::AutoGearbox => ("Câmbio automático", Toggle(s.auto_gearbox)),
                 Key::Tc => ("Controle de tração", Choice(level(s.tc_level))),
                 Key::Abs => ("ABS", Choice(level(s.abs_level))),
@@ -908,6 +925,8 @@ fn change(k: Key, s: &mut Settings, dir: i32) {
             let i = opts.iter().position(|o| *o == s.race_grid).unwrap_or(0) as i32;
             s.race_grid = opts[((i + dir).rem_euclid(4)) as usize].into();
         }
+        Key::TrafficDensity => stepi(&mut s.traffic_density, 0, 3),
+        Key::Night => s.night = !s.night,
         Key::AutoGearbox => s.auto_gearbox = !s.auto_gearbox,
         Key::Tc => stepi(&mut s.tc_level, -1, 12),
         Key::Abs => stepi(&mut s.abs_level, -1, 12),
@@ -1783,6 +1802,28 @@ fn build(commands: &mut Commands, kit: &mut Kit, menu: &mut Menu, s: &Settings, 
                     }
                 });
             }
+            Screen::Costura => {
+                let hw = if track_list().iter().any(|t| t.id == "rodovia-anel") { "rodovia-anel" } else { s.track.as_str() };
+                let best = crate::rodovia::load_best(hw);
+                top_bar(root, kit, Some(0), "Monzaire", "Rodovia");
+                root.spawn((panel(Node { position_type: PositionType::Absolute, left: Val::Px(56.0), bottom: Val::Px(84.0), width: Val::Px(500.0), ..default() }), enter(-1.0, 0.05))).with_children(|b| {
+                    b.spawn(big(format!("{}  ·  {}", car_info(&s.car).name, track_name(hw)).to_uppercase(), 30.0, TEXT));
+                    b.spawn(txt("Costure o tráfego em alta velocidade numa rodovia de 7 faixas (4 a favor, 3 na contramão). Raspões finos alimentam a linha e multiplicam o combo — uma batida zera a corrente.", 15.0, FontWeight::MEDIUM, SUB));
+                    if best.score > 0 {
+                        b.spawn(txt(format!("Recorde: {} pts  ·  melhor combo {}  ·  {:.2} km limpos", best.score, best.combo, best.clean_m / 1000.0), 14.0, FontWeight::BOLD, VOLT));
+                    }
+                });
+                root.spawn((panel(Node { position_type: PositionType::Absolute, right: Val::Px(56.0), top: Val::Px(120.0), width: Val::Px(620.0), row_gap: Val::Px(4.0), ..default() }), enter(1.0, 0.05))).with_children(|c| {
+                    section(c, "Condições da rodovia", VOLT);
+                    setting_lines(c, kit, &pick(&|i| matches!(i, Item::Setting(_))), s);
+                    c.spawn(Node { height: Val::Px(12.0), ..default() });
+                    for (i, it) in &items {
+                        if matches!(it, Item::StartCostura) {
+                            primary(c, kit, *i, Val::Percent(100.0));
+                        }
+                    }
+                });
+            }
             Screen::Race => {
                 top_bar(root, kit, Some(0), "Monzaire", "Corrida");
                 root.spawn((panel(Node { position_type: PositionType::Absolute, left: Val::Px(56.0), bottom: Val::Px(84.0), width: Val::Px(500.0), ..default() }), enter(-1.0, 0.05))).with_children(|b| {
@@ -1939,6 +1980,14 @@ fn activate(item: &Item, menu: &mut Menu, settings: &mut Settings, next: &mut Ne
         }
         Item::StartRace => {
             menu.mode = crate::modes::Mode::Race;
+            settings.save();
+            next.set(AppState::Driving);
+        }
+        Item::StartCostura => {
+            menu.mode = crate::modes::Mode::Costura;
+            if track_list().iter().any(|t| t.id == "rodovia-anel") {
+                settings.track = "rodovia-anel".into();
+            }
             settings.save();
             next.set(AppState::Driving);
         }
@@ -2284,6 +2333,7 @@ fn refresh(
                     let rec = records.best(&settings.car, &settings.track).map(|l| format!("  ·  recorde {}", crate::fmt_time(Some(l.time)))).unwrap_or_default();
                     format!("Volta livre: {} em {}{}", car_info(&settings.car).name, track_name(&settings.track), rec)
                 }
+                Some(Item::Go(Screen::Costura)) => format!("Costura no tráfego  ·  {}  ·  {}", car_info(&settings.car).name, if settings.night { "Noite" } else { "Dia" }),
                 Some(Item::Go(Screen::Race)) => format!("{} rivais  ·  {} voltas  ·  {} em {}", settings.race_opponents, settings.race_laps, car_info(&settings.car).name, track_name(&settings.track)),
                 Some(Item::Go(Screen::Career)) => {
                     let medals = (0..crate::modes::EVENTS.len()).filter(|k| crate::modes::medal(*k, records.career(*k)).is_some()).count();

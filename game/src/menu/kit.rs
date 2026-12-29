@@ -30,24 +30,16 @@ pub const RED: Color = Color::srgb(1.0, 0.18, 0.22);
 pub const SKY: Color = Color::srgb(0.2, 0.72, 1.0);
 pub const GOLD: Color = Color::srgb(1.0, 0.78, 0.15);
 
-// ---- Faces, read from the system at start (never shipped) ----
+// ---- Faces: embedded OFL fonts so macOS, Windows and Linux render identically ----
 static BODY_FONT: std::sync::OnceLock<Handle<Font>> = std::sync::OnceLock::new();
 static DISPLAY_FONT: std::sync::OnceLock<Handle<Font>> = std::sync::OnceLock::new();
 
+const INTER_TTF: &[u8] = include_bytes!("../../assets/fonts/Inter.ttf");
+const BARLOW_BOLD_TTF: &[u8] = include_bytes!("../../assets/fonts/BarlowCondensed-Bold.ttf");
+
 pub fn load_fonts(mut fonts: ResMut<Assets<Font>>) {
-    for path in ["/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/HelveticaNeue.ttc"] {
-        if let Ok(bytes) = std::fs::read(path) {
-            let _ = BODY_FONT.set(fonts.add(Font::from_bytes(bytes)));
-            break;
-        }
-    }
-    // A narrow, tall face for the big words, as painted on a pit wall
-    for path in ["/System/Library/Fonts/Supplemental/DIN Condensed Bold.ttf", "/System/Library/Fonts/Supplemental/Impact.ttf", "/System/Library/Fonts/SFNS.ttf"] {
-        if let Ok(bytes) = std::fs::read(path) {
-            let _ = DISPLAY_FONT.set(fonts.add(Font::from_bytes(bytes)));
-            break;
-        }
-    }
+    let _ = BODY_FONT.set(fonts.add(Font::from_bytes(INTER_TTF.to_vec())));
+    let _ = DISPLAY_FONT.set(fonts.add(Font::from_bytes(BARLOW_BOLD_TTF.to_vec())));
 }
 
 /// Body text: the system face

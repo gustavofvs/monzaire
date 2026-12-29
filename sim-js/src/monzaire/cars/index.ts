@@ -15,11 +15,13 @@ import { modSimProfile } from '@/lib/mods/mod-physics';
 import { GT3_296 } from './gt3-296';
 import { LMH_499 } from './lmh-499';
 import { SR3_XXR } from './sr3-xxr';
+import { M3_G80 } from './m3-g80';
 
 const OWN: Record<string, CarSimProfile> = {
   'gt3-296': GT3_296,
   'lmh-499': LMH_499,
   'sr3-xxr': SR3_XXR,
+  'm3-g80': M3_G80,
 };
 
 /** A car by id: Monzaire's own first, then LibreCorsa's vehicle models */

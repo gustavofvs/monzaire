@@ -159,7 +159,33 @@ export function step(dt: number, throttle: number, brake: number, stick: number,
   row.push(...(t.tirePressuresPsi ?? z4), ...(t.tireOptimalPsi ?? z4), ...(t.tireOptimalTempC ?? [85, 105]));
   row.push(...(t.brakeTempsC ?? z4), ...(t.brakeCoreTempsC ?? z4), ...(t.tireDirtyLevel ?? z4));
   row.push(t.mgukPowerKw ?? 0, t.manualOverrideActive ? 1 : 0, t.ffbTorqueNorm ?? 0, t.ffbClipping ? 1 : 0, t.offTrack ? 1 : 0);
+  // What LibreCorsa's CarAudio hands its sound bank: the turbo gauge (bar absolute), traction control's intervention
+  // and engine cut, engine off, the driveshafts (speed, torque; a flag first: not every physics gives them), the
+  // electric machine's speed (flag first), the suspension's mean travel speed, then per wheel FL, FR, RL, RR the slip
+  // ratio, slip angle (deg) and normal load (N)
+  const tt = t as any;
+  const fin = (x: unknown) => typeof x === 'number' && Number.isFinite(x);
+  const sv = tt.suspensionVelocityMs as number[] | undefined;
+  const susp = sv ? sv.reduce((a, x) => a + Math.abs(fin(x) ? x : 0), 0) / 4 : 0;
+  row.push(
+    fin(tt.turboBoostBar) ? tt.turboBoostBar : 0,
+    tt.f12026?.tcActive ? 1 : 0,
+    fin(tt.liveTuner?.tcCutFraction) ? tt.liveTuner.tcCutFraction : 0,
+    tt.engineStalled === true || tt.iceOff === true ? 1 : 0,
+    fin(tt.driveshaftRadS) ? 1 : 0, fin(tt.driveshaftRadS) ? tt.driveshaftRadS : 0, fin(tt.driveshaftTorqueNm) ? tt.driveshaftTorqueNm : 0,
+    fin(tt.mguRpm) ? 1 : 0, fin(tt.mguRpm) ? tt.mguRpm : 0,
+    susp,
+    ...(tt.wheelSlipRatios ?? z4), ...(tt.wheelSlipAnglesDeg ?? z4), ...(tt.wheelLoadsN ?? z4),
+  );
   return row;
+}
+
+/**
+ * A knock from something the physics does not drive (the Rodovia mode's traffic): world deltas of position and
+ * velocity (m, m/s) and of yaw rate (rad/s, + counter-clockwise from above), as the car-to-car contact gives them
+ */
+export function bump(dx: number, dz: number, dvx: number, dvz: number, dyaw: number) {
+  sim.applyRigidBodyCollision(dx, dz, dvx, dvz, dyaw);
 }
 
 /** Back on the grid, standing */
@@ -310,6 +336,12 @@ export function raceFrame() {
       steer: r3(p.steerAngle),
       rpm: p.wheelRPMs.map(r3),
       kmh: Math.round(p.speedKmh),
+      // What LibreCorsa's opponent sound plays each car from: its velocity, engine revs and gear, pedal, a touch
+      v: [r3(p.linearVelocity.x), r3(p.linearVelocity.y), r3(p.linearVelocity.z)],
+      er: Math.round(p.rpm ?? 0),
+      g: p.gear ?? 0,
+      thr: r3(p.throttle ?? 0),
+      ct: p.contact ? 1 : 0,
     })),
   };
 }

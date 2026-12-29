@@ -72,10 +72,27 @@ pub struct Race {
     pub yellow: i64,
     pub blue: Option<String>,
     pub cars: Vec<(String, Color, Vec3, Quat)>,
+    /// What each car in `cars` sounds from (same order)
+    pub sounds: Vec<RivalSound>,
     /// Race control's messages (text, colour, seconds left on screen)
     pub messages: Vec<(String, Color, f32)>,
     /// Seconds since the lights went out (the green "go" shows for a moment)
     pub since_go: f32,
+}
+
+/// A rival as LibreCorsa's opponent sound hears it
+#[derive(Clone, Copy, Default)]
+pub struct RivalSound {
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub velocity: Vec3,
+    /// Engine revs (0: not reported) and gear
+    pub rpm: f32,
+    pub gear: i32,
+    pub throttle: f32,
+    /// Wheel speeds (rpm), FL, FR, RL, RR
+    pub wheel_rpm: [f32; 4],
+    pub contact: bool,
 }
 
 fn hex(s: &str) -> Color {
@@ -147,6 +164,21 @@ impl Race {
                 )
             })
             .collect();
+        self.sounds = v["cars"]
+            .as_array()
+            .unwrap_or(&empty)
+            .iter()
+            .map(|c| RivalSound {
+                position: Vec3::new(f(&c["p"][0]), f(&c["p"][1]), f(&c["p"][2])),
+                rotation: Quat::from_xyzw(f(&c["q"][0]), f(&c["q"][1]), f(&c["q"][2]), f(&c["q"][3])).normalize(),
+                velocity: Vec3::new(f(&c["v"][0]), f(&c["v"][1]), f(&c["v"][2])),
+                rpm: f(&c["er"]),
+                gear: c["g"].as_i64().unwrap_or(0) as i32,
+                throttle: f(&c["thr"]),
+                wheel_rpm: std::array::from_fn(|k| f(&c["rpm"][k])),
+                contact: c["ct"].as_i64().unwrap_or(0) != 0,
+            })
+            .collect();
         for m in v["rc"].as_array().unwrap_or(&empty) {
             let colour = match m["kind"].as_str().unwrap_or("") {
                 "yellow" => AMBER,
@@ -197,7 +229,7 @@ fn start(mut commands: Commands, menu: Res<crate::menu::Menu>, settings: Res<Set
 }
 
 /// This frame's race from the physics
-fn follow(time: Res<Time>, mut drive: ResMut<Drive>, mut race: ResMut<Race>, mut rivals: ResMut<crate::hud::Rivals>) {
+fn follow(time: Res<Time>, drive: Res<Drive>, mut race: ResMut<Race>, mut rivals: ResMut<crate::hud::Rivals>) {
     // The race frame comes back with each step (see `step_ahead`)
     let v: Value = serde_json::from_str(drive.sim.race_line()).unwrap_or_default();
     race.read(&v);

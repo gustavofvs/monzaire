@@ -1,0 +1,11 @@
+{
+  "car": "BMW M3 Competition Sedan G80 (RWD, 8-speed)",
+  "note": "BMW Media Information 03/2021 (newsroom.bmwgroup.com spec PDF): 0-100 km/h 3.9 s, 80-120 km/h in 4th 2.6 s, 250 km/h limited / 290 with M Driver's Package. t200, braking and lateral g are road-test style estimates for a 1.8 t car on UHP tyres [est].",
+  "t100": 3.9,
+  "t200": 12.5,
+  "vmaxKmh": 300,
+  "brake200m": 140,
+  "brake300m": 310,
+  "peakBrakeG": 1.25,
+  "latG": { "90": 1.0, "180": 1.0, "250": 1.0 }
+}

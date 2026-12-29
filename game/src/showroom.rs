@@ -146,6 +146,7 @@ fn show_car(
     old: Query<Entity, Or<(With<ShowCar>, With<EmptyPlinth>)>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    livery: Res<Livery>,
 ) {
     let want = wanted_car(&menu, &settings);
     if want == stage.car {
@@ -157,21 +158,18 @@ fn show_car(
     }
     stage.car = want.clone();
     stage.painted = false;
-    if crate::car_model::cars_dir().join(&want).join("car.glb").exists() {
-        let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(format!("user://{want}/car.glb")));
+    if let Some((dir, source)) = crate::paths::find_car_model_dir(&want) {
+        let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(format!("{source}://{want}/car.glb")));
         commands.entity(table).with_children(|c| {
             c.spawn((ShowCar, WorldAssetRoot(scene), Transform::from_xyz(0.0, 0.0, 0.0)));
         });
+        let _ = dir;
     } else {
-        // No model yet: a cartoon cover in its place
-        commands.entity(table).with_children(|c| {
-            c.spawn((
-                EmptyPlinth,
-                Mesh3d(meshes.add(Capsule3d::new(0.55, 3.2))),
-                MeshMaterial3d(mat(&mut materials, Color::srgb(0.31, 0.7, 1.0))),
-                Transform::from_xyz(0.0, 0.42, 0.0).with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)).with_scale(Vec3::new(1.5, 1.0, 0.55)),
-            ));
-        });
+        // No GLB yet: show the game's detailed procedural car on the turntable
+        let show = crate::car_visual::spawn_showroom_car(&mut commands, &mut meshes, &mut materials, &livery, &want);
+        commands.entity(show).insert(EmptyPlinth);
+        commands.entity(table).add_child(show);
+        stage.painted = true;
     }
 }
 
@@ -254,7 +252,8 @@ fn turn(time: Res<Time>, menu: Res<Menu>, mut table: Query<&mut Transform, With<
 
 /// The circuit's line seen from above (x, z), from its samples; the built-in circuit has none on disk
 pub fn centreline(id: &str) -> Option<(Vec<Vec2>, Vec<f32>, Vec<usize>, Vec<f32>)> {
-    let text = std::fs::read_to_string(crate::track_model::tracks_dir().join(id).join("track_data.json")).ok()?;
+    let dir = crate::paths::find_track_dir(id)?;
+    let text = std::fs::read_to_string(dir.join("track_data.json")).ok()?;
     let v: Value = serde_json::from_str(&text).ok()?;
     let samples = v["samples"].as_array()?;
     let mut pts = Vec::new();

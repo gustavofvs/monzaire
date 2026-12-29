@@ -17,25 +17,116 @@ use std::path::PathBuf;
 
 /// Where imported cars live: your user data folder, never the repository
 pub fn cars_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
-    PathBuf::from(home).join("Library/Application Support/Monzaire/cars")
+    crate::paths::user_cars_dir()
 }
 
 /// An imported car found on disk
 #[derive(Resource, Clone)]
 pub struct CarModel {
     pub id: String,
+    /// Registered Bevy asset source holding `car.glb` (`"user"` or `"bundled-cars"`)
+    pub asset_source: &'static str,
     /// Wheel centres in the model (FL, FR, RL, RR), and the tyres' radius and half width (front, rear)
     pub wheel_centres: [Vec3; 4],
     pub tyre_radius: [f32; 2],
     pub tyre_half_width: [f32; 2],
     /// The sound manifest's asset path, if the car has sound
     pub sound: Option<String>,
-    /// The model's onboard camera anchors (LibreCorsa's `cameras` extras): name → (position, pitch rad, fov deg)
-    pub cameras: std::collections::HashMap<String, (Vec3, f32, f32)>,
+    /// Where each onboard camera is bolted to the car (`cockpit`, `dash`, `tcam`, `bumper`, `tyre`, `shoulder`):
+    /// the model's own `cameras` extras, then the per-car table below, then `cameras` in its car.json
+    pub cameras: std::collections::HashMap<String, Mount>,
     /// Draw the model's own tyres (`"modelTyres": true` in car.json), spinning with the rims, instead of the game's
     /// deformable tyre: for a converted car whose tyres carry their real sidewalls
     pub model_tyres: bool,
+}
+
+/// An onboard camera fixed to the chassis, in the car's frame (+X left, +Y up, +Z forward)
+#[derive(Clone, Copy, Debug)]
+pub struct Mount {
+    pub pos: Vec3,
+    /// Down is negative (radians)
+    pub pitch: f32,
+    /// Toward the car's left is positive (radians)
+    pub yaw: f32,
+    /// Vertical field of view (degrees)
+    pub fov: f32,
+}
+
+impl Mount {
+    pub const fn new(pos: [f32; 3], pitch_deg: f32, yaw_deg: f32, fov: f32) -> Mount {
+        Mount { pos: Vec3::from_array(pos), pitch: pitch_deg * std::f32::consts::PI / 180.0, yaw: yaw_deg * std::f32::consts::PI / 180.0, fov }
+    }
+    fn from_json(c: &Value) -> Option<Mount> {
+        let p = c["pos"].as_array()?;
+        let f = |i: usize| p.get(i).and_then(|x| x.as_f64()).map(|x| x as f32);
+        let deg = |k: &str| c[k].as_f64().unwrap_or(0.0) as f32;
+        Some(Mount::new([f(0)?, f(1)?, f(2)?], deg("pitchDeg"), deg("yawDeg"), c["fov"].as_f64().unwrap_or(58.0) as f32))
+    }
+}
+
+/// The onboard cameras of the cars we know, measured on their models: the driver's eye in the seat under the roof or
+/// halo, looking over the wheel; the others where a camera really bolts on (the T-cam pod or roof, the nose, the
+/// bodywork beside the front wheel, a bracket behind the driver), clear of every panel. The converted cameras put
+/// the eye in the roof and the T-cam and nose camera floating in the air
+fn mounts_of(id: &str) -> &'static [(&'static str, Mount)] {
+    match id {
+        "lmh-499" => {
+            const M: &[(&str, Mount)] = &[
+                ("cockpit", Mount::new([0.153, 0.87, 0.15], -5.0, 0.0, 60.0)),
+                ("dash", Mount::new([0.153, 0.80, 0.30], -6.0, 0.0, 58.0)),
+                ("tcam", Mount::new([0.0, 1.30, -0.25], -6.0, 0.0, 58.0)),
+                ("bumper", Mount::new([0.0, 0.69, 1.95], -1.0, 0.0, 62.0)),
+                ("tyre", Mount::new([1.03, 0.55, 0.80], -4.0, -2.0, 62.0)),
+                ("shoulder", Mount::new([-0.05, 0.93, 0.03], -6.0, 4.0, 62.0)),
+            ];
+            M
+        }
+        "lc26" => {
+            const M: &[(&str, Mount)] = &[
+                ("cockpit", Mount::new([0.0, 0.90, 0.15], -3.0, 0.0, 60.0)),
+                ("dash", Mount::new([0.0, 0.88, 0.35], -3.0, 0.0, 58.0)),
+                ("tcam", Mount::new([0.0, 1.27, -0.33], -6.0, 0.0, 58.0)),
+                ("bumper", Mount::new([0.0, 0.76, 1.85], -3.0, 0.0, 62.0)),
+                ("tyre", Mount::new([0.32, 0.80, 1.10], -6.0, 6.0, 62.0)),
+                ("shoulder", Mount::new([0.22, 0.98, -0.25], -6.0, 2.0, 62.0)),
+            ];
+            M
+        }
+        "gt3-296" => {
+            const M: &[(&str, Mount)] = &[
+                ("cockpit", Mount::new([0.326, 0.975, 0.16], -5.0, 0.0, 60.0)),
+                ("dash", Mount::new([0.326, 0.94, 0.30], -6.0, 0.0, 58.0)),
+                ("tcam", Mount::new([0.0, 1.18, 0.32], -6.0, 0.0, 58.0)),
+                ("bumper", Mount::new([0.0, 0.79, 1.65], -3.0, 0.0, 62.0)),
+                ("tyre", Mount::new([1.02, 0.55, 0.50], -4.0, -2.0, 62.0)),
+                ("shoulder", Mount::new([0.10, 1.04, -0.15], -6.0, -3.0, 62.0)),
+            ];
+            M
+        }
+        "sr3-xxr" => {
+            const M: &[(&str, Mount)] = &[
+                ("cockpit", Mount::new([0.197, 0.85, 0.0], -6.0, 0.0, 60.0)),
+                ("dash", Mount::new([0.197, 0.82, 0.15], -6.0, 0.0, 58.0)),
+                ("tcam", Mount::new([0.0, 1.22, -0.40], -5.0, 0.0, 58.0)),
+                ("bumper", Mount::new([0.0, 0.48, 1.85], -2.0, 0.0, 62.0)),
+                ("tyre", Mount::new([0.58, 0.76, 0.65], -8.0, 3.0, 62.0)),
+                ("shoulder", Mount::new([0.0, 1.02, -0.30], -7.0, -3.0, 62.0)),
+            ];
+            M
+        }
+        "m3-g80" => {
+            const M: &[(&str, Mount)] = &[
+                ("cockpit", Mount::new([0.35, 1.12, -0.05], -4.0, 0.0, 60.0)),
+                ("dash", Mount::new([0.35, 1.06, 0.28], -4.0, 0.0, 58.0)),
+                ("tcam", Mount::new([0.0, 1.54, -0.35], -5.0, 0.0, 58.0)),
+                ("bumper", Mount::new([0.0, 0.54, 2.28], -1.0, 0.0, 64.0)),
+                ("tyre", Mount::new([1.06, 0.58, 0.72], -5.0, -2.0, 62.0)),
+                ("shoulder", Mount::new([0.12, 1.18, -0.22], -5.0, 2.0, 62.0)),
+            ];
+            M
+        }
+        _ => &[],
+    }
 }
 
 /// The imported model of car `id`, if there is one (`none`: the built-in car)
@@ -43,7 +134,7 @@ pub fn find(id: &str) -> Option<CarModel> {
     if id.is_empty() || id == "none" {
         return None;
     }
-    let dir = cars_dir().join(&id);
+    let (dir, asset_source) = crate::paths::find_car_model_dir(id)?;
     let meta: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("car.json")).ok()?).ok()?;
     let glb = std::fs::read(dir.join(meta["model"].as_str().unwrap_or("car.glb"))).ok()?;
     // The GLB's JSON chunk: 12-byte header, then the chunk's length, type and bytes
@@ -57,22 +148,27 @@ pub fn find(id: &str) -> Option<CarModel> {
     let radius = |n: &str| ex["tyreRadius"][n].as_f64().unwrap_or(0.36) as f32;
     // Half widths: from the extras if given, else measured later from the tyre meshes; a 2026 car's as a default
     let half = |n: &str, d: f32| ex["tyreHalfWidth"][n].as_f64().map(|x| x as f32).unwrap_or(d);
-    let cameras = ex["cameras"]
-        .as_object()
-        .map(|o| {
-            o.iter()
-                .map(|(k, c)| (k.clone(), (v3(&c["pos"]), (c["pitchDeg"].as_f64().unwrap_or(0.0) as f32).to_radians(), c["fov"].as_f64().unwrap_or(55.0) as f32)))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut cameras: std::collections::HashMap<String, Mount> =
+        ex["cameras"].as_object().map(|o| o.iter().filter_map(|(k, c)| Some((k.clone(), Mount::from_json(c)?))).collect()).unwrap_or_default();
+    for (k, m) in mounts_of(id) {
+        cameras.insert(k.to_string(), *m);
+    }
+    if let Some(o) = meta["cameras"].as_object() {
+        for (k, c) in o {
+            if let Some(m) = Mount::from_json(c) {
+                cameras.insert(k.clone(), m);
+            }
+        }
+    }
     Some(CarModel {
         model_tyres: meta["modelTyres"].as_bool().unwrap_or(false),
         cameras,
         id: id.to_string(),
+        asset_source,
         wheel_centres,
         tyre_radius: [radius("WHEEL_LF"), radius("WHEEL_LR")],
         tyre_half_width: [half("LF", 0.167), half("LR", 0.212)],
-        sound: meta["sound"].as_str().map(|s| format!("user://{id}/{s}")),
+        sound: meta["sound"].as_str().map(|s| format!("{asset_source}://{id}/{s}")),
     })
 }
 
@@ -86,7 +182,10 @@ pub struct Finish {
 }
 
 pub fn finish_of(id: &str) -> Finish {
-    let meta: Value = std::fs::read_to_string(cars_dir().join(id).join("car.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let meta: Value = crate::paths::find_car_dir(id)
+        .and_then(|d| std::fs::read_to_string(d.join("car.json")).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
     let list = |k: &str| meta["finish"][k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
     Finish { paint: list("paint"), carbon: list("carbon"), metal: list("metal") }
 }
@@ -121,11 +220,14 @@ pub fn finish_material(name: &str, finish: &Finish, mat: &mut StandardMaterial) 
     true
 }
 
-/// Make `user://` read from the imported cars' folder. Call before adding the default plugins
+/// Make `user://` and `bundled-cars://` read from the user and bundled car folders. Call before default plugins
 pub fn register_source(app: &mut App) {
     let dir = cars_dir();
     let _ = std::fs::create_dir_all(&dir);
     app.register_asset_source("user", AssetSourceBuilder::platform_default(&dir.to_string_lossy(), None));
+    if let Some(bundled) = crate::paths::bundled_cars_dir() {
+        app.register_asset_source("bundled-cars", AssetSourceBuilder::platform_default(&bundled.to_string_lossy(), None));
+    }
 }
 
 /// The model's scene, under the car body
@@ -156,7 +258,7 @@ pub struct Rigged(pub bool);
 pub fn spawn(commands: &mut Commands, assets: &AssetServer, model: &CarModel, body: Entity, body_centres: [Vec3; 4]) {
     let mean = |c: &[Vec3; 4]| c.iter().copied().sum::<Vec3>() / 4.0;
     let offset = mean(&body_centres) - mean(&model.wheel_centres);
-    let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(format!("user://{}/car.glb", model.id)));
+    let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(format!("{}://{}/car.glb", model.asset_source, model.id)));
     commands.entity(body).with_children(|c| {
         c.spawn((ModelRoot, WorldAssetRoot(scene), Transform::from_translation(offset)));
     });

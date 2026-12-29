@@ -30,6 +30,8 @@ mod lc_sim;
 mod lc_track;
 mod menu;
 mod modes;
+mod paths;
+mod rodovia;
 mod scenery;
 mod showroom;
 #[allow(dead_code)]
@@ -76,6 +78,8 @@ pub struct CarState {
     pub steering: f32,
     pub straight_mode: bool,
     pub wheels: [WheelState; 4],
+    /// The physics' extras for the car's sound (`engine_audio`)
+    pub audio: lc_sim::AudioFeed,
 }
 
 /// One corner (FL, FR, RL, RR)
@@ -212,6 +216,7 @@ fn main() {
         .init_resource::<CameraMode>()
         .insert_resource(modes::Records::load())
         .init_resource::<modes::Timing>()
+        .init_resource::<engine_audio::ExhaustFlash>()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Monzaire".into(),
@@ -223,8 +228,8 @@ fn main() {
             ..default()
         }))
         // The screenshot run skips the menu
-        .insert_state(if shots { AppState::Driving } else { AppState::Menu })
-        .add_plugins((menu::plugin, showroom::plugin))
+        .insert_state(if shots || std::env::var("MONZAIRE_COSTURA_SHOTS").is_ok() { AppState::Driving } else { AppState::Menu })
+        .add_plugins((menu::plugin, showroom::plugin, rodovia::RodoviaPlugin))
         .add_plugins(hud::HudPlugin)
         .add_plugins(wheel_display::WheelDisplayPlugin)
         .add_plugins(race::RacePlugin)
@@ -233,10 +238,10 @@ fn main() {
         .add_plugins(toon::ToonPlugin)
         .add_systems(OnEnter(AppState::Driving), (menu::leave_menu, start_session, setup).chain())
         .add_systems(Update, (read_input, step_physics).chain().run_if(driving.clone()).run_if(running))
-        .add_systems(Update, (sync_car, suspension_arms, follow_camera, modes::track_lap, modes::update_hud, modes::late_font, shot_run, bench, apply_settings, session_command).chain().after(step_physics).run_if(driving.clone()))
+        .add_systems(Update, (sync_car, suspension_arms, follow_camera, modes::track_lap, modes::update_hud, modes::late_font, shot_run, bench, cam_shots, apply_settings, session_command).chain().after(step_physics).run_if(driving.clone()))
         .add_systems(Update, (graphics::speed_post, graphics::speed_streaks).after(follow_camera).run_if(in_state(AppState::Driving)))
         .add_systems(PostUpdate, graphics::cull_far_props.run_if(in_state(AppState::Driving)))
-        .add_systems(Update, (render_scale::follow, track_model::prepare, track_model::budget, car_model::rig, car_model::animate, update_tyres, tyre_visual::fly_marbles, engine_audio::update).chain().after(sync_car).run_if(driving))
+        .add_systems(Update, (render_scale::follow, track_model::prepare, track_model::budget, car_model::rig, car_model::animate, update_tyres, tyre_visual::fly_marbles, engine_audio::update, car_visual::update_exhaust_flames).chain().after(sync_car).run_if(driving))
         .run();
 }
 
@@ -251,7 +256,8 @@ pub fn start_session(mut commands: Commands, settings: Res<Settings>, menu: Res<
         }
     };
     sim.set_hd_haptics(pad.haptics.is_some());
-    commands.insert_resource(modes::Timing::new(menu.mode, &settings.car, &settings.track, &records));
+    let mode_now = if rodovia::active(&menu) { modes::Mode::Costura } else { menu.mode };
+    commands.insert_resource(modes::Timing::new(mode_now, &settings.car, &settings.track, &records));
     commands.insert_resource(Circuit::new(sim.track()));
     if let Some(dir) = &track_dir {
         commands.insert_resource(track_model::TrackModel { id: dir.file_name().unwrap().to_string_lossy().into_owned() });
@@ -368,6 +374,7 @@ pub fn setup(
     mut images: ResMut<Assets<Image>>,
     assets: Res<AssetServer>,
     model: Option<Res<car_model::CarModel>>,
+    settings: Res<Settings>,
     livery: Res<Livery>,
     circuit: Res<Circuit>,
     track: Option<Res<track_model::TrackModel>>,
@@ -380,16 +387,16 @@ pub fn setup(
     // The car at rest on the grid gives where its wheels are
     let rest = drive.sim.step(1e-4, &Controls::default());
     let (fr, rr) = (rest.wheels[0].loaded_radius.max(0.3), rest.wheels[2].loaded_radius.max(0.3));
-    let body = car_visual::spawn_car(&mut commands, &mut meshes, &mut materials, &livery, fr, rr, model.is_none());
+    let body = car_visual::spawn_car(&mut commands, &mut meshes, &mut materials, &livery, &settings.car, fr, rr, model.is_none());
+    // Start engine audio whenever a bank exists (user override or bundled `data/cars/<id>/audio`), even for procedural cars
+    if let Some(dir) = paths::find_car_audio_dir(&settings.car) {
+        if let Some(sound) = engine_audio::start(&mut commands, &assets, &format!("user://{}/audio", settings.car), &dir) {
+            commands.insert_resource(sound);
+        }
+    }
     let centres = if let Some(model) = &model {
         // LibreCorsa draws its car with the model's origin at the physics' ground-level origin
         car_model::spawn(&mut commands, &assets, model, body, model.wheel_centres);
-        if model.sound.is_some() {
-            let dir = car_model::cars_dir().join(&model.id).join("audio");
-            if let Some(sound) = engine_audio::start(&mut commands, &assets, &format!("user://{}/audio", model.id), &dir) {
-                commands.insert_resource(sound);
-            }
-        }
         model.wheel_centres
     } else {
         rest.wheels.map(|w| Vec3::new(w.contact[0], w.contact[1] + w.loaded_radius, w.contact[2]))
@@ -471,9 +478,63 @@ fn bench(time: Res<Time>, drive: Res<Drive>, mut mode: ResMut<CameraMode>, mut f
     }
 }
 
+/// `MONZAIRE_CAMSHOTS=1` with the screenshot run: every onboard camera once on a fast straight and once in a corner
+/// (`straight-<view>.png`, `corner-<view>.png`), then quit: to check where the cameras sit on each car
+fn cam_shots(drive: Res<Drive>, run: Option<Res<ShotRun>>, mut mode: ResMut<CameraMode>, mut commands: Commands, mut exit: MessageWriter<AppExit>, mut st: Local<(u32, usize, u32)>) {
+    let Some(run) = run else { return };
+    if std::env::var("MONZAIRE_CAMSHOTS").is_err() {
+        return;
+    }
+    const VIEWS: [(CameraMode, &str); 6] = [
+        (CameraMode::Cockpit, "cockpit"),
+        (CameraMode::Dash, "dash"),
+        (CameraMode::TCam, "tcam"),
+        (CameraMode::Nose, "nose"),
+        (CameraMode::Tyre, "tyre"),
+        (CameraMode::Shoulder, "shoulder"),
+    ];
+    let (phase, view, frames) = &mut *st;
+    let f = &drive.frame;
+    match *phase {
+        0 | 2 => {
+            let ready = drive.elapsed > 12.0
+                && if *phase == 0 { f.speed_ms > 50.0 && f.lat_g.abs() < 0.25 } else { f.speed_ms > 22.0 && f.lat_g.abs() > 1.4 };
+            if ready {
+                *phase += 1;
+                *view = 0;
+                *frames = 0;
+                *mode = VIEWS[0].0;
+            }
+        }
+        1 | 3 => {
+            *frames += 1;
+            if *frames == 3 {
+                let name = format!("{}-{}.png", if *phase == 1 { "straight" } else { "corner" }, VIEWS[*view].1);
+                println!("camshot {name}: t {:.1}s {:.0} km/h {:.1} g", drive.elapsed, f.speed_ms * 3.6, f.lat_g);
+                commands.spawn(Screenshot::primary_window()).observe(save_to_disk(run.dir.join(name)));
+            } else if *frames > 4 {
+                *view += 1;
+                *frames = 0;
+                if *view < VIEWS.len() {
+                    *mode = VIEWS[*view].0;
+                } else {
+                    *phase += 1;
+                    *mode = CameraMode::Chase;
+                }
+            }
+        }
+        _ => {
+            *frames += 1;
+            if *frames > 40 {
+                exit.write(AppExit::Success);
+            }
+        }
+    }
+}
+
 fn shot_run(mut commands: Commands, drive: Res<Drive>, circuit: Res<Circuit>, run: Option<ResMut<ShotRun>>, mut mode: ResMut<CameraMode>, mut exit: MessageWriter<AppExit>) {
     let Some(mut run) = run else { return };
-    if std::env::var("MONZAIRE_BENCH").is_ok() {
+    if std::env::var("MONZAIRE_BENCH").is_ok() || std::env::var("MONZAIRE_CAMSHOTS").is_ok() {
         return;
     }
     if drive.elapsed < run.next {
@@ -646,6 +707,7 @@ fn sync_car(
     car.limiter_rpm = f.limiter_rpm;
     car.gear = f.gear;
     car.throttle = f.throttle;
+    car.audio = f.audio;
     car.steering = f.steering;
     car.straight_mode = f.x_mode;
     // Road-wheel angle: the rack over the lock; + right is a turn about −Y
@@ -726,29 +788,21 @@ fn update_tyres(mut commands: Commands, car: Res<CarState>, mut tyres: Query<&mu
     }
 }
 
-/// A camera bolted to the car at one of the model's anchors (car frame: +X left, +Y up, +Z forward), pitched down
-fn onboard(car: &CarState, model: Option<&car_model::CarModel>, name: &str, fallback: (Vec3, f32, f32)) -> (Transform, f32) {
-    let (pos, pitch, fov) = model.and_then(|m| m.cameras.get(name).copied()).unwrap_or(fallback);
-    // A Bevy camera looks down −Z: turned to the car's +Z, then pitched
-    let rot = car.rotation * Quat::from_rotation_y(std::f32::consts::PI) * Quat::from_rotation_x(pitch);
-    (Transform::from_translation(car.position + car.rotation * pos).with_rotation(rot), fov)
+/// An onboard camera, bolted to the chassis like a real one: it goes where the car goes and does nothing else (no head
+/// sway, no look into the corner, no shake), the way the sims' onboard views are fixed to the car
+fn onboard(car: &CarState, model: Option<&car_model::CarModel>, name: &str, fallback: car_model::Mount) -> (Transform, f32) {
+    let m = model.and_then(|m| m.cameras.get(name).copied()).unwrap_or(fallback);
+    // A Bevy camera looks down −Z: turned to the car's +Z, then yawed and pitched on its mount
+    let rot = car.rotation * Quat::from_rotation_y(std::f32::consts::PI + m.yaw) * Quat::from_rotation_x(m.pitch);
+    (Transform::from_translation(car.position + car.rotation * m.pos).with_rotation(rot), m.fov)
 }
 
-/// The driver's head: where it is pushed by the forces, where it looks
+/// The car's path: its velocity and acceleration, for the chase camera
 #[derive(Default)]
 struct Head {
     last_pos: Option<Vec3>,
-    last_fwd: Vec3,
     vel: Vec3,
     accel: Vec3,
-    offset: Vec3,
-    offset_vel: Vec3,
-    look: f32,
-}
-
-/// A cheap smooth noise: a few sines at odd rates
-fn wobble(t: f32, seed: f32) -> f32 {
-    (t * 31.0 + seed).sin() * 0.5 + (t * 53.7 + seed * 2.3).sin() * 0.3 + (t * 89.1 + seed * 4.1).sin() * 0.2
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -760,11 +814,13 @@ fn follow_camera(
     mode: Res<CameraMode>,
     settings: Res<Settings>,
     model: Option<Res<car_model::CarModel>>,
+    costura: Option<Res<rodovia::Costura>>,
     mut cam: Query<(&mut Transform, &mut Projection), With<MainCamera>>,
     mut head: Local<Head>,
     mut chase: Local<chase_camera::ChaseCamera>,
     mut heli: Local<Option<(Vec3, Vec3, Vec3)>>,
 ) {
+    use car_model::Mount;
     let model = model.as_deref();
     let Ok((mut t, mut proj)) = cam.single_mut() else { return };
     let pos = car.position;
@@ -772,7 +828,6 @@ fn follow_camera(
     let fwd = rot * Vec3::Z;
     let flat_fwd = Vec3::new(fwd.x, 0.0, fwd.z).normalize_or(Vec3::Z);
     let dt = time.delta_secs().max(1e-4);
-    // The car's acceleration (from its path) and how fast it turns: what the driver's body feels
     if let Some(last) = head.last_pos {
         let v = (pos - last) / dt;
         if (v - head.vel).length() < 80.0 {
@@ -783,26 +838,12 @@ fn follow_camera(
         head.vel = v;
     }
     head.last_pos = Some(pos);
-    if !(head.vel.is_finite() && head.accel.is_finite() && head.offset.is_finite() && head.offset_vel.is_finite() && head.look.is_finite()) {
+    if !(head.vel.is_finite() && head.accel.is_finite()) {
         *head = Head { last_pos: Some(pos), ..default() };
     }
-    let yaw_rate = if head.last_fwd.length_squared() > 0.5 { head.last_fwd.cross(flat_fwd).y.clamp(-1.0, 1.0).asin() / dt } else { 0.0 };
-    head.last_fwd = flat_fwd;
-    // The head on its neck: a spring, pushed against the acceleration (back under power, forward on the brakes,
-    // out of the corner), in the car's frame
-    let felt = rot.inverse() * head.accel;
-    let push = Vec3::new(-felt.x * 0.0035, -felt.y * 0.0015, -felt.z * 0.0045).clamp_length_max(0.09);
-    let (stiff, damp) = (90.0, 13.0);
-    let force = (push - head.offset) * stiff - head.offset_vel * damp;
-    head.offset_vel += force * dt;
-    let step = head.offset_vel * dt;
-    head.offset += step;
-    // Eyes into the corner, ahead of the car's own turning
-    let want_look = (yaw_rate * 0.32).clamp(-0.22, 0.22);
-    head.look += (want_look - head.look) * (1.0 - (-dt * 5.0).exp());
-    let rush = ((car.speed_ms - 15.0) / 70.0).clamp(0.0, 1.0);
-    let tm = time.elapsed_secs();
-    let shake = |amp: f32| Vec3::new(wobble(tm, 1.0), wobble(tm, 7.0), wobble(tm * 0.7, 3.0)) * amp * rush * rush;
+    // Where the model gives no mount: the built-in car's, or ones worked out from the wheels and the driver's eye
+    let eye = model.and_then(|m| m.cameras.get("cockpit")).map(|c| c.pos).unwrap_or(Vec3::new(0.0, 0.74, 0.0));
+    let fl = model.map(|m| m.wheel_centres[0]).unwrap_or(Vec3::new(0.8, 0.33, 1.6));
     let fov = match *mode {
         CameraMode::Chase => {
             // LibreCorsa's dynamic chase camera
@@ -826,26 +867,26 @@ fn follow_camera(
                 *chase = default();
                 o = chase.update(dt, &input);
             }
-            *t = Transform::from_translation(o.position).looking_at(o.look_at, o.up);
+            let mut cam_pos = o.position;
+            if let Some(co) = costura.as_deref().filter(|c| c.shake > 0.01) {
+                let s = co.shake * 0.22;
+                let et = time.elapsed_secs();
+                cam_pos += Vec3::new((et * 61.0).sin() * s, (et * 79.0).cos() * s * 0.8, 0.0);
+            }
+            *t = Transform::from_translation(cam_pos).looking_at(o.look_at, o.up);
             o.fov_deg
         }
         CameraMode::Dash => {
-            // Just ahead of the wheel, from the driver's eye (LibreCorsa's fallback over-wheel view)
-            let (tr, _) = onboard(&car, model, "cockpit", (Vec3::new(0.0, 0.74, 0.0), 0.0, 55.0));
-            let eye = model.and_then(|m| m.cameras.get("cockpit").map(|c| c.0)).unwrap_or(Vec3::new(0.0, 0.74, 0.0));
-            let at = car.position + rot * (eye + Vec3::new(0.0, -0.05, 0.25));
-            let _ = tr;
-            *t = Transform::from_translation(at + rot * shake(0.003)).with_rotation(rot * Quat::from_rotation_y(std::f32::consts::PI) * Quat::from_rotation_x((-8f32).to_radians()));
-            58.0 + rush * 4.0
+            // The driver's eye leant forward over the wheel: the wheel and its screen big in shot
+            let (tr, fov) = onboard(&car, model, "dash", Mount::new((eye + Vec3::new(0.0, -0.04, 0.18)).to_array(), -6.0, 0.0, 58.0));
+            *t = tr;
+            fov
         }
         CameraMode::Shoulder => {
-            // Over the driver's left shoulder: the helmet on the right, the wheel and the halo in shot
-            let eye = model.and_then(|m| m.cameras.get("cockpit").map(|c| c.0)).unwrap_or(Vec3::new(0.0, 0.74, 0.0));
-            let base = model.and_then(|m| m.cameras.get("shoulder").map(|c| c.0)).unwrap_or(eye + Vec3::new(0.24, 0.04, -0.15));
-            let at = car.position + rot * (base + head.offset * 0.7 + shake(0.003));
-            let target = car.position + rot * (base + Vec3::new(-0.13, -0.1, 5.5));
-            *t = Transform::from_translation(at).looking_at(target, rot * Vec3::Y);
-            58.0 + rush * 5.0
+            // A bracket behind the driver, over the shoulder: the helmet, the wheel and the road ahead
+            let (tr, fov) = onboard(&car, model, "shoulder", Mount::new((eye + Vec3::new(0.2, 0.08, -0.3)).to_array(), -6.0, -3.0, 62.0));
+            *t = tr;
+            fov
         }
         CameraMode::Helicopter => {
             // High behind the car, flying after it
@@ -864,40 +905,28 @@ fn follow_camera(
             52.0
         }
         CameraMode::Cockpit => {
-            // The helmet camera: the driver's eyes, carried by the head. It sways with the forces, turns into the
-            // corner before the car does, keeps the horizon steadier than the chassis (a neck does that), and
-            // buzzes at speed. The view widens as the speed climbs and narrows a touch under braking
-            let (tr, fov) = onboard(&car, model, "cockpit", (Vec3::new(0.0, 0.74, 0.0), -5.9f32.to_radians(), 55.0));
-            let eye = tr.translation + rot * (Vec3::new(0.0, 0.07, 0.04) + head.offset + shake(0.0035));
-            let chassis = tr.rotation;
-            let (yaw, _, _) = chassis.to_euler(EulerRot::YXZ);
-            let (_, pitch0, _) = chassis.to_euler(EulerRot::YXZ);
-            let level = Quat::from_euler(EulerRot::YXZ, yaw, pitch0, 0.0);
-            let steady = chassis.slerp(level, 0.55);
-            let sway = Quat::from_rotation_z(-head.offset.x * 1.4) * Quat::from_rotation_x(head.offset.z * 0.8);
-            let buzz = Quat::from_euler(EulerRot::YXZ, wobble(tm, 11.0) * 0.0025 * rush, wobble(tm, 5.0) * 0.003 * rush, 0.0);
-            *t = Transform::from_translation(eye).with_rotation(Quat::from_rotation_y(head.look) * steady * sway * buzz);
-            let braking = (felt.z.min(0.0) / -30.0).clamp(0.0, 1.0);
-            fov + 4.0 + rush.powf(1.4) * 16.0 - braking * 3.0
+            // The driver's eyes, in the seat: fixed to the chassis, as in the sims
+            let (tr, fov) = onboard(&car, model, "cockpit", Mount::new([0.0, 0.74, 0.0], -5.9, 0.0, 60.0));
+            *t = tr;
+            fov
         }
         CameraMode::TCam => {
-            let (tr, fov) = onboard(&car, model, "tcam", (Vec3::new(0.09, 1.06, -0.36), -12.3f32.to_radians(), 55.0));
+            // On the T-cam pod over the roll hoop (or the roof)
+            let (tr, fov) = onboard(&car, model, "tcam", Mount::new([0.09, 1.06, -0.36], -12.3, 0.0, 58.0));
             *t = tr;
-            t.translation += rot * shake(0.006);
-            fov + rush.powf(1.4) * 12.0
+            fov
         }
         CameraMode::Nose => {
-            let (tr, fov) = onboard(&car, model, "bumper", (Vec3::new(0.0, 0.71, 2.38), 0.0, 55.0));
+            // On the nose, looking down the road
+            let (tr, fov) = onboard(&car, model, "bumper", Mount::new([0.0, 0.71, 2.38], -3.0, 0.0, 62.0));
             *t = tr;
-            t.translation += rot * shake(0.008);
-            fov + 10.0 + rush.powf(1.4) * 12.0
+            fov
         }
         CameraMode::Tyre => {
-            // Bolted to the car ahead of and outside the front-left wheel, at hub height
-            let eye = pos + rot * Vec3::new(1.55, 0.3, 2.6);
-            let target = pos + rot * Vec3::new(0.75, 0.15, 1.5);
-            *t = Transform::from_translation(eye).looking_at(target, rot * Vec3::Y);
-            50.0
+            // On the bodywork behind the front-left wheel, looking forward past the tyre
+            let (tr, fov) = onboard(&car, model, "tyre", Mount::new([fl.x, fl.y + 0.45, fl.z - 0.6], -6.0, -4.0, 62.0));
+            *t = tr;
+            fov
         }
         CameraMode::TV => {
             // The nearest of the trackside cameras, every 250 m
@@ -913,6 +942,8 @@ fn follow_camera(
     };
     if let Projection::Perspective(p) = &mut *proj {
         p.fov = (fov + settings.fov_offset).clamp(10.0, 110.0).to_radians();
+        // A camera bolted a few centimetres from the bodywork must not cut into it
+        p.near = if matches!(*mode, CameraMode::Chase | CameraMode::TV | CameraMode::Helicopter) { 0.1 } else { 0.02 };
     }
 }
 

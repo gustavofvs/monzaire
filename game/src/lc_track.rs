@@ -219,7 +219,7 @@ pub fn spawn_world(c: &Circuit, commands: &mut Commands, meshes: &mut Assets<Mes
     // Painted run-off (asphalt, green-tinted), then gravel, then grass to the barrier and past it
     for side in [-1.0f32, 1.0] {
         let k = (side > 0.0) as usize;
-        let edge = move |i: usize| half(i) + if (if side < 0.0 { c.samples[i].kerb_left } else { c.samples[i].kerb_right }) { 1.3 } else { 0.0 };
+        let edge = move |i: usize| half(i) + if if side < 0.0 { c.samples[i].kerb_left } else { c.samples[i].kerb_right } { 1.3 } else { 0.0 };
         let run_end = move |i: usize| edge(i) + c.samples[i].runoff[k].max(0.0);
         let grav_end = move |i: usize| run_end(i) + c.samples[i].gravel[k].max(0.0);
         let span = move |a: f32, b: f32| { let (a, b) = (side * a, side * b); (a.min(b), a.max(b)) };

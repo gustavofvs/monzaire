@@ -108,6 +108,7 @@ impl MeshBuilder {
 }
 
 /// A flat strip along the track between two lateral offsets, `y` above the ground; `color(i)` per sample
+#[allow(dead_code)]
 fn strip(track: &Track, from: f64, to: f64, y: f32, uv_scale: f32, color: impl Fn(usize, f64) -> [f32; 4]) -> Mesh {
     let mut b = MeshBuilder::default();
     let m = track.points.len();
@@ -132,6 +133,7 @@ fn strip(track: &Track, from: f64, to: f64, y: f32, uv_scale: f32, color: impl F
 }
 
 /// A vertical wall following the track at `offset`, facing the track, striped
+#[allow(dead_code)]
 fn wall(track: &Track, offset: f64, height: f32) -> Mesh {
     let mut b = MeshBuilder::default();
     let m = track.points.len();
@@ -155,6 +157,7 @@ fn wall(track: &Track, offset: f64, height: f32) -> Mesh {
     b.build()
 }
 
+#[allow(dead_code)]
 pub fn spawn_world(
     track: &Track,
     commands: &mut Commands,

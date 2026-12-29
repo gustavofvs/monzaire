@@ -4,6 +4,7 @@
 //   R | V | A 0/1 | G 0/1          -> reset to grid | recover | autopilot | auto gearbox; answered "ok"
 //   C {json}                       -> the menu's settings (entry.ts configure); answers the car's tuner state
 //   P {json} | F | E               -> start a race against the AI field | this frame's race (JSON) | end it
+//   K dx dz dvx dvz dyaw           -> a knock from the traffic (entry.ts bump): no answer, so it can go between steps
 const sim = require('./lc_sim.cjs');
 const rl = require('readline').createInterface({ input: process.stdin });
 const out = (s) => process.stdout.write(s + '\n');
@@ -35,11 +36,13 @@ rl.on('line', (line) => {
       case 'F': out(JSON.stringify(sim.raceFrame())); break;
       case 'E': sim.endRace(); out('ok'); break;
       // LibreCorsa's HUD page: T its telemetry this frame, M the circuit for its map
+      case 'K': { const n = a.slice(1).map(Number); sim.bump(n[0], n[1], n[2], n[3], n[4]); break; }
       case 'T': out(sim.telemetryJson()); break;
       case 'M': out(sim.hudMap()); break;
       default: out('err unknown ' + a[0]);
     }
   } catch (e) {
+    if (a[0] === 'K') return;
     out('err ' + String(e && e.stack || e).replace(/\n/g, ' | '));
   }
   if (prof) {

@@ -7,18 +7,12 @@ use bevy::prelude::*;
 use std::path::PathBuf;
 
 pub fn tracks_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
-    PathBuf::from(home).join("Library/Application Support/Monzaire/tracks")
+    crate::paths::user_tracks_dir()
 }
 
-/// The circuit to drive: `MONZAIRE_TRACK=<id>` (an imported one) or `rise` (the built-in RISE Motordrome); by
-/// default Sebring when it is imported
+/// The circuit to drive: `MONZAIRE_TRACK=<id>` (user imported first, then bundled `data/tracks/<id>`) or `rise`
 pub fn dir_for(id: &str) -> Option<PathBuf> {
-    if id.is_empty() || id == "rise" {
-        return None;
-    }
-    let dir = tracks_dir().join(id);
-    dir.join("track_data.json").exists().then_some(dir)
+    crate::paths::find_track_dir(id)
 }
 
 #[derive(Resource, Clone)]
@@ -36,10 +30,17 @@ pub fn register_source(app: &mut App) {
     let dir = tracks_dir();
     let _ = std::fs::create_dir_all(&dir);
     app.register_asset_source("tracks", AssetSourceBuilder::platform_default(&dir.to_string_lossy(), None));
+    if let Some(bundled) = crate::paths::bundled_tracks_dir() {
+        app.register_asset_source("bundled-tracks", AssetSourceBuilder::platform_default(&bundled.to_string_lossy(), None));
+    }
 }
 
 pub fn spawn(commands: &mut Commands, assets: &AssetServer, model: &TrackModel) {
-    let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(format!("tracks://{}/track.glb", model.id)));
+    // A circuit with no model (a procedural one, such as the Rodovia mode's highway) is drawn by its own code
+    let Some((_, source)) = crate::paths::find_track_model_source(&model.id) else {
+        return;
+    };
+    let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(format!("{source}://{}/track.glb", model.id)));
     commands.spawn((TrackRoot, WorldAssetRoot(scene), Transform::default()));
 }
 

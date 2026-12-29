@@ -92,6 +92,29 @@ pub struct Frame {
     pub ffb: f32,
     pub ffb_clip: bool,
     pub off_track: bool,
+    pub audio: AudioFeed,
+}
+
+/// What LibreCorsa's `CarAudio` gives its sound bank from the physics, beyond the basics. Wheels FL, FR, RL, RR
+#[derive(Clone, Copy, Default, Debug)]
+pub struct AudioFeed {
+    /// Turbo gauge, bar absolute (1 with no boost)
+    pub boost_bar: f32,
+    pub tc_active: bool,
+    /// The share of the throttle traction control takes away, 0..1
+    pub tc_cut: f32,
+    /// The engine stopped, or the car running on its electric motor alone
+    pub stalled: bool,
+    /// Mean driven-shaft speed (rad/s) and the torque they carry (Nm), where the physics gives them
+    pub driveshaft: Option<(f32, f32)>,
+    pub mgu_rpm: Option<f32>,
+    /// The suspension's mean travel speed (m/s)
+    pub suspension_ms: f32,
+    /// MGU-K power (kW, either sign)
+    pub mguk_kw: f32,
+    pub slip_ratio: [f32; 4],
+    pub slip_angle_deg: [f32; 4],
+    pub load_n: [f32; 4],
 }
 
 /// One sample of the circuit: centre, unit vectors (right across the road, up) and the widths LibreCorsa gives it
@@ -145,27 +168,63 @@ pub struct LcProcess {
     haptic_fields: usize,
 }
 
-/// `sim-js/`: `MONZAIRE_SIM_JS`, else beside the game's sources, else beside the executable
+/// `sim-js/`: `MONZAIRE_SIM_JS`, beside the executable, inside a macOS bundle, or beside the game's sources
 fn sim_dir() -> PathBuf {
     if let Ok(d) = std::env::var("MONZAIRE_SIM_JS") {
         return d.into();
     }
-    let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sim-js");
-    if src.join("server.cjs").exists() {
-        return src;
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let beside = dir.join("sim-js");
+            if beside.join("server.cjs").exists() {
+                return beside;
+            }
+            let mac_res = dir.join("../Resources/sim-js");
+            if mac_res.join("server.cjs").exists() {
+                return mac_res;
+            }
+        }
     }
-    std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.join("sim-js"))).unwrap_or(src)
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../sim-js")
 }
 
-/// Node: `MONZAIRE_NODE`, else on the PATH, else the usual install folders
+/// Node: `MONZAIRE_NODE`, bundled `runtime/node(.exe)`, `PATH`, or the usual install folders per OS
 fn node() -> PathBuf {
+    let exe_name = if cfg!(target_os = "windows") { "node.exe" } else { "node" };
     if let Ok(n) = std::env::var("MONZAIRE_NODE") {
-        return n.into();
+        let p = PathBuf::from(n);
+        if !p.as_os_str().is_empty() {
+            return p;
+        }
     }
-    let home = std::env::var("HOME").unwrap_or_default();
-    let mut dirs: Vec<PathBuf> = std::env::var("PATH").unwrap_or_default().split(':').map(PathBuf::from).collect();
-    dirs.extend([format!("{home}/.local/node/bin"), "/opt/homebrew/bin".into(), "/usr/local/bin".into()].map(PathBuf::from));
-    dirs.into_iter().map(|d| d.join("node")).find(|p| p.exists()).unwrap_or_else(|| "node".into())
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let bundled = dir.join("runtime").join(exe_name);
+            if bundled.exists() {
+                return bundled;
+            }
+            let mac_res = dir.join("../Resources/runtime").join(exe_name);
+            if mac_res.exists() {
+                return mac_res;
+            }
+        }
+    }
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(pf) = std::env::var("ProgramFiles") {
+            dirs.push(PathBuf::from(pf).join("nodejs"));
+        }
+        dirs.push(PathBuf::from(r"C:\Program Files\nodejs"));
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let home = std::env::var("HOME").unwrap_or_default();
+        dirs.extend([format!("{home}/.local/node/bin"), "/opt/homebrew/bin".into(), "/usr/local/bin".into()].map(PathBuf::from));
+    }
+    dirs.into_iter().map(|d| d.join(exe_name)).find(|p| p.exists()).unwrap_or_else(|| exe_name.into())
 }
 
 fn f(v: &Value) -> f32 {
@@ -177,21 +236,25 @@ fn f3(v: &Value) -> [f32; 3] {
 }
 
 impl LcProcess {
-    /// `track`: an imported circuit's folder, else the built-in RISE Motordrome
+    /// `track`: an imported or bundled circuit's folder, else the built-in RISE Motordrome
     pub fn start(track: Option<&std::path::Path>, car: &str) -> Result<Self, String> {
         let dir = sim_dir();
         if !dir.join("lc_sim.cjs").exists() {
             return Err(format!("{} has no lc_sim.cjs: run `npm install && npm run build` there", dir.display()));
         }
         let mut cmd = Command::new(node());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
         match track {
             Some(t) => cmd.env("MONZAIRE_TRACK", t),
             None => cmd.env_remove("MONZAIRE_TRACK"),
         };
         cmd.env("MONZAIRE_CAR", car);
         // A converted car's folder: its car.json may give its own physics (a patch on one of the vehicle models)
-        let car_dir = crate::car_model::cars_dir().join(car);
-        if car_dir.join("car.json").exists() {
+        if let Some(car_dir) = crate::paths::find_car_dir(car).filter(|d| d.join("car.json").exists()) {
             cmd.env("MONZAIRE_CAR_DIR", &car_dir);
         } else {
             cmd.env_remove("MONZAIRE_CAR_DIR");
@@ -444,7 +507,27 @@ impl LcProcess {
             ffb: tyre(48, 0),
             ffb_clip: tyre(49, 0) > 0.5,
             off_track: tyre(50, 0) > 0.5,
+            audio: AudioFeed {
+                boost_bar: tyre(51, 0),
+                tc_active: tyre(52, 0) > 0.5,
+                tc_cut: tyre(53, 0).clamp(0.0, 1.0),
+                stalled: tyre(54, 0) > 0.5,
+                driveshaft: (tyre(55, 0) > 0.5).then(|| (tyre(56, 0), tyre(57, 0))),
+                mgu_rpm: (tyre(58, 0) > 0.5).then(|| tyre(59, 0)),
+                suspension_ms: tyre(60, 0),
+                mguk_kw: tyre(46, 0),
+                slip_ratio: std::array::from_fn(|k| tyre(61, k)),
+                slip_angle_deg: std::array::from_fn(|k| tyre(65, k)),
+                load_n: std::array::from_fn(|k| tyre(69, k)),
+            },
         }
+    }
+
+    /// A knock from the traffic (world deltas: position m, velocity m/s, yaw rate rad/s + counter-clockwise from
+    /// above). Unanswered, so it goes out between pipelined steps and lands before the next one
+    pub fn bump(&mut self, dx: f32, dz: f32, dvx: f32, dvz: f32, dyaw: f32) {
+        let _ = writeln!(self.stdin, "K {dx:.4} {dz:.4} {dvx:.4} {dvz:.4} {dyaw:.4}");
+        let _ = self.stdin.flush();
     }
 
     /// Back on the start grid

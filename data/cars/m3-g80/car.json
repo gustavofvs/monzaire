@@ -1,0 +1,69 @@
+{
+  "id": "m3-g80",
+  "name": "M3 Competition (G80)",
+  "class": "Sedã esportivo",
+  "procedural": true,
+  "sound": "audio/manifest.json",
+  "cameras": {
+    "cockpit": {
+      "pos": [
+        0.35,
+        1.12,
+        -0.05
+      ],
+      "pitchDeg": -4,
+      "yawDeg": 0,
+      "fov": 60
+    },
+    "dash": {
+      "pos": [
+        0.35,
+        1.06,
+        0.28
+      ],
+      "pitchDeg": -4,
+      "yawDeg": 0,
+      "fov": 58
+    },
+    "tcam": {
+      "pos": [
+        0,
+        1.54,
+        -0.35
+      ],
+      "pitchDeg": -5,
+      "yawDeg": 0,
+      "fov": 58
+    },
+    "bumper": {
+      "pos": [
+        0,
+        0.54,
+        2.28
+      ],
+      "pitchDeg": -1,
+      "yawDeg": 0,
+      "fov": 64
+    },
+    "tyre": {
+      "pos": [
+        1.06,
+        0.58,
+        0.72
+      ],
+      "pitchDeg": -5,
+      "yawDeg": -2,
+      "fov": 62
+    },
+    "shoulder": {
+      "pos": [
+        0.12,
+        1.18,
+        -0.22
+      ],
+      "pitchDeg": -5,
+      "yawDeg": 2,
+      "fov": 62
+    }
+  }
+}

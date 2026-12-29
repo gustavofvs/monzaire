@@ -1,0 +1,298 @@
+{
+  "source": "Monzaire procedural 1.5L NA inline-4 prototype",
+  "sampleRate": 24000,
+  "loopSeconds": 0.9,
+  "engine": {
+    "ext": [
+      {
+        "file": "engine_ext_on_1600.wav",
+        "layer": "on",
+        "rpm": 1600,
+        "channels": 1,
+        "rms": 0.21
+      },
+      {
+        "file": "engine_ext_on_3200.wav",
+        "layer": "on",
+        "rpm": 3200,
+        "channels": 1,
+        "rms": 0.21
+      },
+      {
+        "file": "engine_ext_on_5200.wav",
+        "layer": "on",
+        "rpm": 5200,
+        "channels": 1,
+        "rms": 0.21
+      },
+      {
+        "file": "engine_ext_on_7400.wav",
+        "layer": "on",
+        "rpm": 7400,
+        "channels": 1,
+        "rms": 0.21
+      },
+      {
+        "file": "engine_ext_on_9800.wav",
+        "layer": "on",
+        "rpm": 9800,
+        "channels": 1,
+        "rms": 0.21
+      },
+      {
+        "file": "engine_ext_off_1600.wav",
+        "layer": "off",
+        "rpm": 1600,
+        "channels": 1,
+        "rms": 0.15
+      },
+      {
+        "file": "engine_ext_off_3200.wav",
+        "layer": "off",
+        "rpm": 3200,
+        "channels": 1,
+        "rms": 0.15
+      },
+      {
+        "file": "engine_ext_off_5200.wav",
+        "layer": "off",
+        "rpm": 5200,
+        "channels": 1,
+        "rms": 0.15
+      },
+      {
+        "file": "engine_ext_off_7400.wav",
+        "layer": "off",
+        "rpm": 7400,
+        "channels": 1,
+        "rms": 0.15
+      },
+      {
+        "file": "engine_ext_off_9800.wav",
+        "layer": "off",
+        "rpm": 9800,
+        "channels": 1,
+        "rms": 0.15
+      }
+    ],
+    "int": [
+      {
+        "file": "engine_int_on_1600.wav",
+        "layer": "on",
+        "rpm": 1600,
+        "channels": 1,
+        "rms": 0.17
+      },
+      {
+        "file": "engine_int_on_3200.wav",
+        "layer": "on",
+        "rpm": 3200,
+        "channels": 1,
+        "rms": 0.17
+      },
+      {
+        "file": "engine_int_on_5200.wav",
+        "layer": "on",
+        "rpm": 5200,
+        "channels": 1,
+        "rms": 0.17
+      },
+      {
+        "file": "engine_int_on_7400.wav",
+        "layer": "on",
+        "rpm": 7400,
+        "channels": 1,
+        "rms": 0.17
+      },
+      {
+        "file": "engine_int_on_9800.wav",
+        "layer": "on",
+        "rpm": 9800,
+        "channels": 1,
+        "rms": 0.17
+      },
+      {
+        "file": "engine_int_off_1600.wav",
+        "layer": "off",
+        "rpm": 1600,
+        "channels": 1,
+        "rms": 0.12
+      },
+      {
+        "file": "engine_int_off_3200.wav",
+        "layer": "off",
+        "rpm": 3200,
+        "channels": 1,
+        "rms": 0.12
+      },
+      {
+        "file": "engine_int_off_5200.wav",
+        "layer": "off",
+        "rpm": 5200,
+        "channels": 1,
+        "rms": 0.12
+      },
+      {
+        "file": "engine_int_off_7400.wav",
+        "layer": "off",
+        "rpm": 7400,
+        "channels": 1,
+        "rms": 0.12
+      },
+      {
+        "file": "engine_int_off_9800.wav",
+        "layer": "off",
+        "rpm": 9800,
+        "channels": 1,
+        "rms": 0.12
+      }
+    ]
+  },
+  "turbo": [],
+  "skid": {
+    "ext": {
+      "file": "skid_ext.wav",
+      "gain": 0.8,
+      "rate": 1
+    },
+    "int": {
+      "file": "skid_int.wav",
+      "gain": 0.45,
+      "rate": 0.95
+    }
+  },
+  "wind": {
+    "file": "wind.wav",
+    "gain": [
+      [
+        0,
+        0
+      ],
+      [
+        80,
+        0.05
+      ],
+      [
+        200,
+        0.2
+      ],
+      [
+        330,
+        0.38
+      ]
+    ],
+    "rate": [
+      [
+        0,
+        0.7
+      ],
+      [
+        300,
+        1.4
+      ]
+    ],
+    "view": {
+      "ext": 0.65,
+      "int": 0.35
+    }
+  },
+  "tyreRolling": {
+    "file": "rolling.wav",
+    "gain": [
+      [
+        0,
+        0
+      ],
+      [
+        40,
+        0.08
+      ],
+      [
+        220,
+        0.24
+      ]
+    ],
+    "rate": [
+      [
+        0,
+        0.75
+      ],
+      [
+        300,
+        1.5
+      ]
+    ],
+    "view": {
+      "ext": 0.4,
+      "int": 0.6
+    }
+  },
+  "oneshots": [
+    {
+      "role": "gear_up",
+      "file": "shift_up.wav",
+      "gain": 0.72,
+      "rate": 1
+    },
+    {
+      "role": "gear_down",
+      "file": "shift_down.wav",
+      "gain": 0.65,
+      "rate": 1
+    },
+    {
+      "role": "limiter",
+      "file": "limiter.wav",
+      "gain": 0.55,
+      "rate": 1
+    },
+    {
+      "role": "backfire_ext",
+      "file": "backfire_ext_1.wav",
+      "gain": 0.75,
+      "rate": 1
+    },
+    {
+      "role": "backfire_int",
+      "file": "backfire_int_1.wav",
+      "gain": 0.54,
+      "rate": 1
+    },
+    {
+      "role": "pop_ext",
+      "file": "pop_ext_1.wav",
+      "gain": 0.6900000000000001,
+      "rate": 1
+    },
+    {
+      "role": "backfire_ext",
+      "file": "backfire_ext_2.wav",
+      "gain": 0.75,
+      "rate": 1
+    },
+    {
+      "role": "backfire_int",
+      "file": "backfire_int_2.wav",
+      "gain": 0.54,
+      "rate": 1
+    },
+    {
+      "role": "pop_ext",
+      "file": "pop_ext_2.wav",
+      "gain": 0.6900000000000001,
+      "rate": 1
+    }
+  ],
+  "lift": {
+    "popMinRpm": 5800,
+    "crackleMinRpm": 6200,
+    "downshiftPopChance": 0.58,
+    "popGain": 0.44,
+    "crackleGain": 0.28,
+    "downshiftGain": 0.48,
+    "maxBurst": 2,
+    "crackleRate": 3.5,
+    "liftDurationS": 0.8
+  },
+  "shift": {}
+}

@@ -18,6 +18,8 @@ pub enum Mode {
     Career(usize),
     /// A race against the AI field
     Race,
+    /// Highway traffic weaving ("Costura")
+    Costura,
 }
 
 pub struct Event {
@@ -53,8 +55,7 @@ pub fn unlocked(records: &Records, event: usize) -> bool {
 }
 
 fn records_path() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_default();
-    PathBuf::from(home).join("Library/Application Support/Monzaire/records.json")
+    crate::paths::records_path()
 }
 
 /// Best laps by car and circuit, and the career's best times
@@ -183,12 +184,16 @@ impl Timing {
             Mode::TimeAttack => "TIME ATTACK".into(),
             Mode::Career(k) => format!("CARREIRA  ·  {}", EVENTS[k].name.to_uppercase()),
             Mode::Race => "CORRIDA".into(),
+            Mode::Costura => "RODOVIA  ·  COSTURA".into(),
         }
     }
 }
 
 /// Follow the lap: sectors, the live gap, track limits; at the line, the result
 pub fn track_lap(drive: Res<Drive>, circuit: Res<Circuit>, mut timing: ResMut<Timing>, mut records: ResMut<Records>, time: Res<Time>) {
+    if timing.mode == Mode::Costura {
+        return;
+    }
     let f = &drive.frame;
     let now = drive.elapsed;
     let p = f.progress;
@@ -381,7 +386,7 @@ pub fn update_hud(drive: Res<Drive>, timing: Res<Timing>, records: Res<Records>,
                         let m = medal(e, mine).map(|m| format!("   ·   sua medalha: {}", MEDALS[m])).unwrap_or_default();
                         format!("Ouro {}  Prata {}  Bronze {}{}", crate::fmt_time(Some(ev.targets[0])), crate::fmt_time(Some(ev.targets[1])), crate::fmt_time(Some(ev.targets[2])), m)
                     }
-                    Mode::TimeAttack | Mode::Race => "Voltas limpas contam para o recorde".into(),
+                    Mode::TimeAttack | Mode::Race | Mode::Costura => "Voltas limpas contam para o recorde".into(),
                 };
             }
             Field::Banner => match &timing.banner {
