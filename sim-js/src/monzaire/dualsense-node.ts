@@ -63,7 +63,8 @@ export class NodeDualSense {
     const now = Date.now();
     if (!this.hid || now < this.retryAt) return false;
     this.retryAt = now + RETRY_MS;
-    const info = this.hid.devices().find((d: any) => isDualSenseIds(d.vendorId, d.productId) && d.usagePage === 1 && d.usage === 5);
+    const matches = this.hid.devices().filter((d: any) => isDualSenseIds(d.vendorId, d.productId));
+    const info = matches.find((d: any) => d.usagePage === 1 && d.usage === 5) ?? matches[0];
     if (!info) return false;
     try {
       // Shared, never exclusive: macOS would otherwise seize the pad and the game would get no buttons or sticks

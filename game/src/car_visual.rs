@@ -286,7 +286,7 @@ pub fn spawn_car(
     rear_radius: f32,
     with_body: bool,
 ) -> Entity {
-    let body = commands.spawn((CarBody, Transform::default(), Visibility::default())).id();
+    let body = commands.spawn((crate::SessionEntity, CarBody, Transform::default(), Visibility::default())).id();
     if !with_body {
         return body;
     }
@@ -312,7 +312,7 @@ pub fn spawn_car(
         let r = if front { front_radius } else { rear_radius };
         let w = if front { fw } else { rw };
         let lay = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
-        let carrier = commands.spawn((CarWheel(i), Transform::default(), Visibility::default())).id();
+        let carrier = commands.spawn((crate::SessionEntity, CarWheel(i), Transform::default(), Visibility::default())).id();
         commands.entity(carrier).with_children(|c| {
             c.spawn((WheelSpin(i), Transform::default(), Visibility::default())).with_children(|c| {
                 c.spawn((Mesh3d(meshes.add(Cylinder::new(r * 0.69, w * 0.92))), MeshMaterial3d(rim.clone()), Transform::from_rotation(lay)));

@@ -5,13 +5,15 @@
 use crate::car_visual::Livery;
 use crate::menu::{AppState, Menu, MenuCamera, Screen, Settings};
 use crate::toon::{Ink, Toon, ToonMaterial};
+use bevy::anti_alias::fxaa::Fxaa;
+use bevy::asset::RenderAssetUsages;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::gltf::GltfMaterialName;
-use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap};
+use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, GeneratedEnvironmentMapLight};
 use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use bevy::render::render_resource::TextureUsages;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor, TextureViewDimension};
 use bevy::render::view::Msaa;
 use serde_json::Value;
 
@@ -45,42 +47,127 @@ pub fn plugin(app: &mut App) {
 }
 
 fn mat(materials: &mut Assets<StandardMaterial>, c: Color) -> Handle<StandardMaterial> {
-    materials.add(StandardMaterial { base_color: c, perceptual_roughness: 0.9, reflectance: 0.1, ..default() })
+    materials.add(StandardMaterial { base_color: c, perceptual_roughness: 0.35, reflectance: 0.45, ..default() })
 }
 
-fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, mut stage: ResMut<Stage>) {
+/// Studio softbox cubemap for crisp automotive clearcoat & glass reflections in the showroom
+fn studio_env(images: &mut Assets<Image>) -> Handle<Image> {
+    let n = 128u32;
+    let mut data = Vec::with_capacity((n * n * 6 * 4) as usize);
+    for face in 0..6 {
+        for y in 0..n {
+            for x in 0..n {
+                let u = 2.0 * (x as f32 + 0.5) / n as f32 - 1.0;
+                let v = 2.0 * (y as f32 + 0.5) / n as f32 - 1.0;
+                let d = match face {
+                    0 => Vec3::new(1.0, -v, -u),
+                    1 => Vec3::new(-1.0, -v, u),
+                    2 => Vec3::new(u, 1.0, v),
+                    3 => Vec3::new(u, -1.0, -v),
+                    4 => Vec3::new(u, -v, 1.0),
+                    _ => Vec3::new(-u, -v, -1.0),
+                }
+                .normalize();
+                let mut c = if d.y >= 0.0 {
+                    Vec3::new(0.05, 0.06, 0.09).lerp(Vec3::new(0.14, 0.16, 0.22), d.y.powf(0.6))
+                } else {
+                    Vec3::new(0.05, 0.06, 0.08).lerp(Vec3::new(0.02, 0.02, 0.03), (-d.y).min(1.0))
+                };
+                // Overhead studio softbox strips (carve crisp specular bands across hood, roof & glass)
+                if d.y > 0.42 {
+                    let sx = (d.x / d.y).abs();
+                    let sz = (d.z / d.y).abs();
+                    if (sx < 0.22 || (sx > 0.58 && sx < 0.85)) && sz < 1.15 {
+                        c += Vec3::new(0.95, 0.97, 1.0) * 0.95;
+                    }
+                }
+                // Warm front-right & cool left rim light panels along the horizon
+                if d.y > 0.04 && d.y < 0.38 {
+                    let az = d.x.atan2(d.z);
+                    let panel = ((az * 6.0).cos() - 0.72).max(0.0) / 0.28;
+                    let tint = if d.x > 0.0 { Vec3::new(1.0, 0.95, 0.86) } else { Vec3::new(0.75, 0.88, 1.0) };
+                    c += tint * (panel * 0.65);
+                }
+                // Subtle volt studio accent strip at horizon
+                if d.y.abs() < 0.035 {
+                    c += Vec3::new(0.32, 0.40, 0.02) * (1.0 - d.y.abs() / 0.035);
+                }
+                for k in 0..3 {
+                    data.push((c[k].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8);
+                }
+                data.push(255);
+            }
+        }
+    }
+    let mut img = Image::new(Extent3d { width: n, height: n, depth_or_array_layers: 6 }, TextureDimension::D2, data, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
+    img.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::Cube), ..default() });
+    images.add(img)
+}
+
+fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials: ResMut<Assets<StandardMaterial>>, mut images: ResMut<Assets<Image>>, mut stage: ResMut<Stage>) {
     *stage = Stage::default();
-    // A night stage: the car lit on a dark floor that fades into the dark, light panels round the back
-    let night = Color::srgb(0.018, 0.022, 0.035);
+    let is_toon = crate::graphics::toon();
+    // A night automotive studio: glossy turntable, crisp studio reflections, soft bloom on headlights & volt ring
+    let night = Color::srgb(0.014, 0.017, 0.028);
     commands.insert_resource(ClearColor(night));
-    commands.spawn((
-        Showroom,
-        MenuCamera,
-        Camera3d { depth_texture_usages: (TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING).into(), ..default() },
-        Camera { clear_color: ClearColorConfig::Custom(night), ..default() },
-        Projection::Perspective(PerspectiveProjection { fov: 30f32.to_radians(), near: 0.1, far: 400.0, ..default() }),
-        Tonemapping::None,
-        Msaa::Off,
-        Ink { a: Vec4::new(0.1, 1.6, 30.0, 90.0), ..default() },
-        DistanceFog { color: night, falloff: FogFalloff::Linear { start: 14.0, end: 60.0 }, ..default() },
-        Transform::from_xyz(5.5, 1.4, 8.5).looking_at(Vec3::new(0.0, 0.6, 0.0), Vec3::Y),
-    ));
+    let env_map = studio_env(&mut images);
+    if is_toon {
+        commands.spawn((
+            Showroom,
+            MenuCamera,
+            Camera3d { depth_texture_usages: (TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING).into(), ..default() },
+            Camera { clear_color: ClearColorConfig::Custom(night), ..default() },
+            Projection::Perspective(PerspectiveProjection { fov: 30f32.to_radians(), near: 0.1, far: 400.0, ..default() }),
+            Tonemapping::None,
+            Msaa::Off,
+            Ink { a: Vec4::new(0.1, 1.6, 30.0, 90.0), ..default() },
+            DistanceFog { color: night, falloff: FogFalloff::Linear { start: 18.0, end: 68.0 }, ..default() },
+            Transform::from_xyz(5.5, 1.4, 8.5).looking_at(Vec3::new(0.0, 0.6, 0.0), Vec3::Y),
+        ));
+    } else {
+        commands.spawn((
+            Showroom,
+            MenuCamera,
+            Camera3d::default(),
+            Camera { clear_color: ClearColorConfig::Custom(night), ..default() },
+            Projection::Perspective(PerspectiveProjection { fov: 30f32.to_radians(), near: 0.1, far: 400.0, ..default() }),
+            Tonemapping::TonyMcMapface,
+            crate::graphics::grade(),
+            Msaa::Off,
+            Fxaa::default(),
+            GeneratedEnvironmentMapLight { environment_map: env_map, intensity: 820.0, ..default() },
+            DistanceFog { color: night, falloff: FogFalloff::Linear { start: 18.0, end: 68.0 }, ..default() },
+            Transform::from_xyz(5.5, 1.4, 8.5).looking_at(Vec3::new(0.0, 0.6, 0.0), Vec3::Y),
+        ));
+    }
     // The menu's text, drawn last over the scene
     commands.spawn((Showroom, IsDefaultUiCamera, Camera2d, Msaa::Off, Camera { order: 2, clear_color: ClearColorConfig::None, ..default() }));
-    // The key light, high and in front, warm; a cool fill from the sky
+    // Three-point automotive studio lighting: overhead warm key, cool rim edge light, front-quarter fill
     commands.spawn((
         Showroom,
-        DirectionalLight { illuminance: 11_000.0, shadow_maps_enabled: true, color: Color::srgb(1.0, 0.95, 0.88), ..default() },
-        Transform::from_xyz(4.0, 9.0, 6.0).looking_at(Vec3::ZERO, Vec3::Y),
+        DirectionalLight { illuminance: if is_toon { 11_000.0 } else { 14_500.0 }, shadow_maps_enabled: true, color: Color::srgb(1.0, 0.96, 0.90), ..default() },
+        Transform::from_xyz(4.5, 9.5, 6.5).looking_at(Vec3::ZERO, Vec3::Y),
         CascadeShadowConfigBuilder { num_cascades: 1, first_cascade_far_bound: 20.0, maximum_distance: 30.0, ..default() }.build(),
     ));
+    if !is_toon {
+        commands.spawn((
+            Showroom,
+            DirectionalLight { illuminance: 8_500.0, shadow_maps_enabled: false, color: Color::srgb(0.74, 0.86, 1.0), ..default() },
+            Transform::from_xyz(-6.0, 5.0, -7.0).looking_at(Vec3::ZERO, Vec3::Y),
+        ));
+        commands.spawn((
+            Showroom,
+            PointLight { intensity: 70_000.0, range: 18.0, radius: 1.2, shadow_maps_enabled: false, color: Color::srgb(1.0, 0.96, 0.90), ..default() },
+            Transform::from_xyz(3.2, 1.6, 5.5),
+        ));
+    }
     commands.insert_resource(DirectionalLightShadowMap { size: 2048 });
-    commands.insert_resource(GlobalAmbientLight { color: Color::srgb(0.55, 0.65, 1.0), brightness: 500.0, ..default() });
+    commands.insert_resource(GlobalAmbientLight { color: Color::srgb(0.65, 0.74, 1.0), brightness: if is_toon { 500.0 } else { 150.0 }, ..default() });
 
     let glow = |m: &mut Assets<StandardMaterial>, c: Color| m.add(StandardMaterial { base_color: c, unlit: true, ..default() });
-    // The floor: dark asphalt, a faint grid painted on it
-    commands.spawn((Showroom, Mesh3d(meshes.add(Plane3d::default().mesh().size(400.0, 400.0))), MeshMaterial3d(mat(&mut materials, Color::srgb(0.10, 0.11, 0.13)))));
-    let grid = glow(&mut materials, Color::srgb(0.13, 0.15, 0.19));
+    // The floor: dark obsidian studio asphalt, a faint grid painted on it
+    commands.spawn((Showroom, Mesh3d(meshes.add(Plane3d::default().mesh().size(400.0, 400.0))), MeshMaterial3d(materials.add(StandardMaterial { base_color: Color::srgb(0.015, 0.018, 0.024), perceptual_roughness: 0.44, reflectance: 0.35, ..default() }))));
+    let grid = glow(&mut materials, Color::srgb(0.09, 0.11, 0.15));
     let along = meshes.add(Cuboid::new(0.03, 0.005, 80.0));
     let across = meshes.add(Cuboid::new(80.0, 0.005, 0.03));
     for k in -12..=12 {
@@ -91,7 +178,7 @@ fn spawn(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, mut materials
 
     // The turntable: a dark disc ringed with a volt light and a fainter white one
     let volt = glow(&mut materials, Color::srgb(0.8, 1.0, 0.0));
-    commands.spawn((Showroom, Mesh3d(meshes.add(Cylinder::new(3.6, 0.12).mesh().resolution(96))), MeshMaterial3d(mat(&mut materials, Color::srgb(0.15, 0.16, 0.19))), Transform::from_xyz(0.0, 0.06, 0.0)));
+    commands.spawn((Showroom, Mesh3d(meshes.add(Cylinder::new(3.6, 0.12).mesh().resolution(96))), MeshMaterial3d(mat(&mut materials, Color::srgb(0.035, 0.040, 0.050))), Transform::from_xyz(0.0, 0.06, 0.0)));
     commands.spawn((Showroom, Mesh3d(meshes.add(Torus::new(3.58, 3.66).mesh().major_resolution(128).minor_resolution(6))), MeshMaterial3d(volt.clone()), Transform::from_xyz(0.0, 0.12, 0.0)));
     commands.spawn((Showroom, Mesh3d(meshes.add(Torus::new(4.3, 4.34).mesh().major_resolution(128).minor_resolution(6))), MeshMaterial3d(glow(&mut materials, Color::srgb(0.35, 0.40, 0.48))), Transform::from_xyz(0.0, 0.01, 0.0)));
     // The turning part: marks round its edge, so the turn is seen
@@ -142,7 +229,7 @@ fn show_car(
     settings: Res<Settings>,
     assets: Res<AssetServer>,
     mut stage: ResMut<Stage>,
-    table: Query<Entity, With<Turntable>>,
+    mut table: Query<(Entity, &mut Transform), With<Turntable>>,
     old: Query<Entity, Or<(With<ShowCar>, With<EmptyPlinth>)>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -152,7 +239,9 @@ fn show_car(
     if want == stage.car {
         return;
     }
-    let Ok(table) = table.single() else { return };
+    let Ok((table, mut table_tr)) = table.single_mut() else { return };
+    // Reset to hero front-3/4 angle so headlights, grille & side profile greet the player immediately
+    table_tr.rotation = Quat::from_rotation_y(-0.55);
     for e in &old {
         commands.entity(e).despawn();
     }

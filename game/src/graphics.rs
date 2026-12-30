@@ -194,9 +194,9 @@ pub fn off(what: &str) -> bool {
     std::env::var("MONZAIRE_NO").is_ok_and(|v| v.split(',').any(|w| w == what))
 }
 
-/// Whether the stylised look is on (`MONZAIRE_NO=toon` brings back the old realistic one, for comparing)
+/// Whether the stylised toon look is on (opt-in via `MONZAIRE_TOON=1`; default is realistic PBR with reflections & bloom)
 pub fn toon() -> bool {
-    !off("toon")
+    std::env::var("MONZAIRE_TOON").is_ok() && !off("toon")
 }
 
 /// The stylised look's fog: a clean blue-grey haze that swallows the far scenery into the sky's horizon, with no
@@ -396,7 +396,7 @@ pub fn speed_streaks(
         // One material for all of them: changing it is one upload, not one per streak
         let mat = materials.add(StandardMaterial { base_color: Color::srgba(1.0, 1.0, 1.0, 0.0), unlit: true, alpha_mode: AlphaMode::Add, ..default() });
         for _ in 0..STREAKS {
-            commands.spawn((Streak, Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), Transform::from_translation(Vec3::splat(-1e4)), Visibility::Hidden, bevy::light::NotShadowCaster));
+            commands.spawn((crate::SessionEntity, Streak, Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), Transform::from_translation(Vec3::splat(-1e4)), Visibility::Hidden, bevy::light::NotShadowCaster));
         }
         return;
     }

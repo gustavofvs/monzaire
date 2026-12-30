@@ -317,6 +317,7 @@ pub enum Field {
 /// The timing itself is drawn by the HUD's tower (hud.rs); this keeps the banner that announces sectors and laps
 pub fn spawn_hud(commands: &mut Commands) {
     commands.spawn((
+        crate::SessionEntity,
         TimingHud,
         Node { position_type: PositionType::Absolute, top: Val::Percent(22.0), width: Val::Percent(100.0), justify_content: JustifyContent::Center, ..default() },
     )).with_children(|c| {

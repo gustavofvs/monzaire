@@ -1,0 +1,7 @@
+BMW M3 G80 2025
+by Drifter Models (@Golden-Models)
+CC BY 4.0
+https://sketchfab.com/3d-models/bmw-m3-g80-2025-bb30c32dc0624ca89bd865aed5214ca3
+Ported into Monzaire's standard CAR rig (CAR -> BODY, STEER_BASE, WHEEL_{LF,RF,LR,RR}) with tools/port_sketchfab_car.py.
+
+Sound: Monzaire S58 biturbo sound bank (data/cars/m3-g80/audio).

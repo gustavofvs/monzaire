@@ -53,7 +53,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev pkg-config libgl1-mesa-dev
+          sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev pkg-config libgl1-mesa-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libgtk-3-dev
 
       - name: Build sim-js bundle
         working-directory: sim-js
@@ -61,8 +61,29 @@ jobs:
           npm ci --ignore-scripts
           npm run build
 
-      - name: Build Monzaire & Launcher (release)
-        run: cargo build --release -p monzaire -p monzaire-launcher
+      - name: Build Monzaire (release)
+        run: cargo build --release -p monzaire
+
+      - name: Build Tauri Launcher (macOS)
+        if: runner.os == 'macOS'
+        working-directory: launcher
+        run: |
+          npm ci
+          npx tauri build --bundles dmg
+
+      - name: Build Tauri Launcher (Windows)
+        if: runner.os == 'Windows'
+        working-directory: launcher
+        run: |
+          npm ci
+          npx tauri build --bundles nsis
+
+      - name: Build Tauri Launcher (Linux)
+        if: runner.os == 'Linux'
+        working-directory: launcher
+        run: |
+          npm ci
+          npx tauri build --bundles deb
 
       - name: Package bundle (Unix)
         if: runner.os != 'Windows'
@@ -70,9 +91,14 @@ jobs:
         run: |
           set -euo pipefail
           STAGE="dist/Monzaire-${{ matrix.platform }}"
-          mkdir -p "$STAGE/sim-js" "$STAGE/runtime"
+          mkdir -p "$STAGE/sim-js/node_modules" "$STAGE/runtime"
           cp "target/release/monzaire" "$STAGE/monzaire"
           cp sim-js/server.cjs sim-js/lc_sim.cjs sim-js/package.json "$STAGE/sim-js/"
+          for dep in node-hid node-addon-api pkg-prebuilds; do
+            if [ -d "sim-js/node_modules/$dep" ]; then
+              cp -r "sim-js/node_modules/$dep" "$STAGE/sim-js/node_modules/"
+            fi
+          done
           cp -r data "$STAGE/data"
           cp LICENSE README.md "$STAGE/"
 
@@ -89,19 +115,32 @@ jobs:
           mkdir -p artifacts
           tar -C dist -czf "artifacts/Monzaire-${{ matrix.platform }}.tar.gz" "Monzaire-${{ matrix.platform }}"
 
-          mkdir -p "launcher_dist/Monzaire-Launcher-${{ matrix.platform }}"
-          cp "target/release/monzaire-launcher" "launcher_dist/Monzaire-Launcher-${{ matrix.platform }}/monzaire-launcher"
-          chmod +x "launcher_dist/Monzaire-Launcher-${{ matrix.platform }}/monzaire-launcher"
-          tar -C launcher_dist -czf "artifacts/Monzaire-Launcher-${{ matrix.platform }}.tar.gz" "Monzaire-Launcher-${{ matrix.platform }}"
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            DMG="$(find launcher/src-tauri/target/release/bundle/dmg -maxdepth 1 -name '*.dmg' | head -n 1)"
+            cp "$DMG" "artifacts/Monzaire-Launcher-${{ matrix.platform }}.dmg"
+          else
+            DEB="$(find launcher/src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' | head -n 1)"
+            cp "$DEB" "artifacts/Monzaire-Launcher-${{ matrix.platform }}.deb"
+            mkdir -p "launcher_dist/Monzaire-Launcher-${{ matrix.platform }}"
+            cp "launcher/src-tauri/target/release/monzaire-launcher" "launcher_dist/Monzaire-Launcher-${{ matrix.platform }}/monzaire-launcher"
+            chmod +x "launcher_dist/Monzaire-Launcher-${{ matrix.platform }}/monzaire-launcher"
+            tar -C launcher_dist -czf "artifacts/Monzaire-Launcher-${{ matrix.platform }}.tar.gz" "Monzaire-Launcher-${{ matrix.platform }}"
+          fi
 
       - name: Package bundle (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $Stage = "dist/Monzaire-${{ matrix.platform }}"
-          New-Item -ItemType Directory -Force -Path "$Stage/sim-js", "$Stage/runtime", "artifacts" | Out-Null
+          New-Item -ItemType Directory -Force -Path "$Stage/sim-js/node_modules", "$Stage/runtime", "artifacts" | Out-Null
           Copy-Item "target/release/monzaire.exe" "$Stage/monzaire.exe"
           Copy-Item "sim-js/server.cjs", "sim-js/lc_sim.cjs", "sim-js/package.json" "$Stage/sim-js/"
+          foreach ($dep in @("node-hid", "node-addon-api", "pkg-prebuilds")) {
+            $src = "sim-js/node_modules/$dep"
+            if (Test-Path $src) {
+              Copy-Item -Recurse $src "$Stage/sim-js/node_modules/$dep"
+            }
+          }
           Copy-Item -Recurse "data" "$Stage/data"
           Copy-Item "LICENSE", "README.md" "$Stage/"
 
@@ -110,7 +149,8 @@ jobs:
           Copy-Item "node_tmp/${{ matrix.node_pkg }}/node.exe" "$Stage/runtime/node.exe"
 
           Compress-Archive -Path $Stage -DestinationPath "artifacts/Monzaire-${{ matrix.platform }}.zip" -CompressionLevel Optimal
-          Copy-Item "target/release/monzaire-launcher.exe" "artifacts/Monzaire-Launcher-${{ matrix.platform }}.exe"
+          $Setup = Get-ChildItem "launcher/src-tauri/target/release/bundle/nsis" -Filter "*setup.exe" | Select-Object -First 1
+          Copy-Item $Setup.FullName "artifacts/Monzaire-Launcher-${{ matrix.platform }}-setup.exe"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -141,22 +181,24 @@ jobs:
           body: |
             ## Monzaire ${{ github.ref_name }}
 
-            Simulador de corrida multiplataforma (**macOS, Windows e Linux**) com **modelos 3D `.glb` reais/esculpidos** (zero carros quadrados!), física 500 Hz do LibreCorsa, modo **Rodovia (Costura)** com tráfego 3D suave de 7 faixas, **BMW M3 Competition (G80)** com motor **S58 biturbo e estralos reais**, **Launcher estilo studio (Brixell)**, **zero janela de CMD/Terminal** e **Node.js embutido** (baixou, jogou).
+            Simulador de corrida multiplataforma (**macOS, Windows e Linux**) com **tela cheia nativa (`F11` / `Alt+Enter`)**, **transição instantânea de volta ao menu (sem fechar/reabrir a janela)**, **suporte completo a controles (Xbox, DualSense, DualShock e genéricos)**, **5 modelos 3D `.glb` reais no rig padrão do Monzaire**, **circuito GP `RISE Short` incluso**, modo **Rodovia (Costura)** com **BMW M3 Competition (G80)** e som **S58 biturbo com estralos reais**, **Launcher Apple-style em Tauri v2 + shadcn/ui + Magic UI**, **zero janela de CMD/Terminal** e **Node.js + `node-hid` embutidos**.
 
-            ### Carros 3D inclusos no pacote
-            - **BMW M3 Competition (G80)** — modelo 3D `.glb` esculpido + som S58 com estralos + 4 ponteiras com labaredas
-            - **F1 2026 (LC26)** — modelo 3D original por Nimaxo (CC BY 4.0)
-            - **Hypercar 499** — modelo 3D `.glb` esculpido
-            - **SR3 XXR** — modelo 3D `.glb` esculpido
+            ### Novidades da `v0.2.0`
+            - **Renderização PBR de estúdio e faróis detalhados:** iluminação PBR com reflexos de estúdio (cubemap softbox), clearcoat na pintura e vidros transparentes, tonemapping `TonyMcMapface`, FXAA e faróis internos detalhados na M3 G80 (DRLs CSL, projetores bi-LED e carcaça cromada) e GT3 296.
+            - **Jogo de verdade:** abre em tela cheia (`BorderlessFullscreen`, alternável por `F11` ou `Ajustes -> Gráficos`) e clicar em **Trocar carro ou pista** volta ao menu instantaneamente na mesma janela, sem reiniciar o app.
+            - **Suporte completo a controles:** leitura analógica e fallback por eixo Z (`RightZ`/`LeftZ`) para gatilhos no macOS/Windows/Linux, navegação suave no menu com analógico/D-pad/L1/R1/L2/R2, vibração nativa Bevy para Xbox/genéricos, indicador ao vivo de controle conectado no menu e **`node-hid` embutido** para gatilhos adaptativos, LEDs e lightbar do DualSense.
+            - **Carros 3D `.glb` reais inclusos (`data/cars/`):** `lc26` (F1 2026, CC BY 4.0), `m3-g80` (BMW M3 G80 2025, CC BY 4.0, no rig padrão `CAR -> BODY, STEER_BASE, WHEEL_{LF,RF,LR,RR}`), `gt3-296` (Ferrari 296 GT3, CC BY-NC 4.0) e `lmh-499` (Hypercar LMH, CC BY-NC-SA 4.0), além do `sr3-xxr` com banco de som próprio.
+            - **Pistas inclusas:** `rodovia-anel` (14,28 km, 7 faixas), `rise-short` (5,34 km GP) e `RISE Motordrome` procedural.
+            - **Launcher Tauri v2 estilo macOS/Apple:** interface moderna com React + Tailwind + shadcn/ui + Magic UI, barra de progresso em tempo real, verificação SHA-256 e atalho rápido para a pasta de mods locais.
 
             ### Downloads
-            - **Launcher (visual studio, instala e atualiza sozinho):**
-              - macOS (Apple Silicon): `Monzaire-Launcher-macos-arm64.tar.gz`
-              - Windows (x64): `Monzaire-Launcher-windows-x64.exe`
-              - Linux (x64): `Monzaire-Launcher-linux-x64.tar.gz`
-            - **Pacotes completos (com Node.js, modelos 3D e áudio embutidos):**
+            - **Monzaire Launcher (instala e atualiza sozinho):**
+              - macOS (Apple Silicon): `Monzaire-Launcher-macos-arm64.dmg`
+              - Windows (x64): `Monzaire-Launcher-windows-x64-setup.exe`
+              - Linux (x64): `Monzaire-Launcher-linux-x64.deb` (ou `.tar.gz`)
+            - **Pacotes completos (com Node.js, `node-hid`, modelos 3D, pistas e áudio embutidos):**
               - `Monzaire-macos-arm64.tar.gz`
               - `Monzaire-windows-x64.zip`
               - `Monzaire-linux-x64.tar.gz`
 
-            > Mods de terceiros com licença pessoal não são distribuídos neste repositório; importe os seus localmente em `cars/` e `tracks/` na pasta de dados do sistema.
+            > Sobre mods de uso pessoal (**Sebring** e **SR3 XXR AC mod**): permanecem fora do repositório público por licença/tamanho e continuam carregando automaticamente da sua pasta local de mods (`cars/` e `tracks/`).

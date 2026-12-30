@@ -72,11 +72,11 @@ pub struct Rivals(pub Vec<(Vec3, Quat)>);
 
 /// When the HUD was (re)built, for its entrance
 #[derive(Resource, Default)]
-struct Born(f32);
+pub struct Born(f32);
 
 /// The input trace: the last five seconds of pedals and steering
 #[derive(Resource)]
-struct Trace {
+pub struct Trace {
     samples: [[f32; 3]; TRACE_N],
     head: usize,
     clock: f32,
@@ -319,6 +319,11 @@ fn input_bar(p: &mut ChildSpawnerCommands, st: &Style, bar: Bar, letter: &str, c
     });
 }
 
+#[derive(Resource, Default)]
+pub struct HudState {
+    last: Option<Style>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build(
     mut commands: Commands,
@@ -329,15 +334,20 @@ fn build(
     mut born: ResMut<Born>,
     main: Query<Entity, With<crate::render_scale::ViewCamera>>,
     old: Query<Entity, With<HudRoot>>,
-    mut last: Local<Option<Style>>,
+    state: Option<ResMut<HudState>>,
 ) {
     let st = Style::of(&settings);
-    if *last == Some(st) {
+    let last_val = state.as_ref().and_then(|s| s.last);
+    if last_val == Some(st) && (old.iter().next().is_some() == st.on) {
         return;
     }
     let Ok(cam) = main.single() else { return };
-    born.0 = if last.is_none() { time.elapsed_secs() + 0.4 } else { -100.0 };
-    *last = Some(st);
+    born.0 = if last_val.is_none() { time.elapsed_secs() + 0.4 } else { -100.0 };
+    if let Some(mut s) = state {
+        s.last = Some(st);
+    } else {
+        commands.insert_resource(HudState { last: Some(st) });
+    }
     for e in &old {
         commands.entity(e).despawn();
     }
@@ -351,6 +361,7 @@ fn build(
 
     // ---- Off the track: a crimson edge glow behind everything ----
     commands.spawn((
+        crate::SessionEntity,
         HudRoot,
         OffTrackGlow,
         Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() },
@@ -361,7 +372,7 @@ fn build(
 
     // ---- Top left: the lap panel ----
     commands
-        .spawn((HudRoot, Enter(Vec2::new(-60.0, 0.0), 0.1), UiTransform::IDENTITY, Node { position_type: PositionType::Absolute, left: m, top: m, ..default() }))
+        .spawn((crate::SessionEntity, HudRoot, Enter(Vec2::new(-60.0, 0.0), 0.1), UiTransform::IDENTITY, Node { position_type: PositionType::Absolute, left: m, top: m, ..default() }))
         .with_children(|corner| {
             corner.spawn(st.glass(24.0)).insert(Node { width: st.px(256.0), padding: UiRect::all(st.px(14.0)), flex_direction: FlexDirection::Column, border: UiRect::all(Val::Px(1.0)), border_radius: BorderRadius::all(st.px(24.0)), ..default() }).with_children(|p| {
                 // Lap counter and the live delta pill

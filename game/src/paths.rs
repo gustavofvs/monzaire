@@ -216,8 +216,8 @@ mod tests {
     }
 
     #[test]
-    fn all_four_bundled_cars_have_valid_glb_models() {
-        for id in ["lc26", "m3-g80", "lmh-499", "sr3-xxr"] {
+    fn all_bundled_cars_have_valid_glb_models() {
+        for id in ["lc26", "m3-g80", "lmh-499", "sr3-xxr", "gt3-296"] {
             let found = find_car_model_dir(id);
             assert!(found.is_some(), "expected car.glb for {id}");
             let model = crate::car_model::find(id);

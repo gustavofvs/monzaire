@@ -96,6 +96,12 @@ fn prims_of(e: Entity, children: &Query<&Children>, meshes: &Query<(&Mesh3d, &Me
     v
 }
 
+#[derive(Resource, Default)]
+pub struct WheelRigState {
+    config: Option<Option<Value>>,
+    done: bool,
+}
+
 /// Once the car's model is in: put the live screen on the wheel and wire the buttons
 #[allow(clippy::too_many_arguments)]
 fn rig(
@@ -108,19 +114,26 @@ fn rig(
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut config: Local<Option<Option<Value>>>,
-    mut done: Local<bool>,
+    state: Option<ResMut<WheelRigState>>,
 ) {
-    if *done {
+    let mut state = match state {
+        Some(s) => s,
+        None => {
+            commands.insert_resource(WheelRigState::default());
+            return;
+        }
+    };
+    if state.done {
         return;
     }
-    let cfg = config.get_or_insert_with(|| {
-        let path = crate::car_model::cars_dir().join(&settings.car).join("car.json");
+    let cfg = state.config.get_or_insert_with(|| {
+        let (dir, _) = crate::paths::find_car_model_dir(&settings.car)?;
+        let path = dir.join("car.json");
         let meta: Value = std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok())?;
         meta.get("wheel").cloned()
     });
     let Some(cfg) = cfg.clone() else {
-        *done = true;
+        state.done = true;
         return;
     };
     let find = |n: &str| names.iter().find(|(_, name)| name.as_str() == n).map(|(e, _)| e);
@@ -143,7 +156,7 @@ fn rig(
     if lo.x > hi.x {
         return;
     }
-    *done = true;
+    state.done = true;
     let node_t = transforms.get(lcd).copied().unwrap_or_default();
     let (lo, hi) = (node_t.transform_point(lo), node_t.transform_point(hi));
     commands.entity(lcd).insert(Visibility::Hidden);
@@ -158,7 +171,7 @@ fn rig(
     let centre = Vec3::new((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0, lo.z - 0.0012);
     let px = (size * PX_PER_M).round();
     let image = images.add(Image::new_target_texture(px.x as u32, px.y as u32, TextureFormat::Bgra8UnormSrgb, None));
-    let cam = commands.spawn((Camera2d, Camera { order: -3, clear_color: ClearColorConfig::Custom(Color::BLACK), ..default() }, RenderTarget::Image(image.clone().into()))).id();
+    let cam = commands.spawn((crate::SessionEntity, Camera2d, Camera { order: -3, clear_color: ClearColorConfig::Custom(Color::BLACK), ..default() }, RenderTarget::Image(image.clone().into()))).id();
     let material = materials.add(StandardMaterial { base_color: Color::BLACK, emissive: LinearRgba::rgb(1.6, 1.6, 1.6), emissive_texture: Some(image.clone()), base_color_texture: Some(image), perceptual_roughness: 0.15, reflectance: 0.6, ..default() });
     commands.spawn((
         Mesh3d(meshes.add(Rectangle::new(size.x, size.y))),
@@ -172,7 +185,7 @@ fn rig(
     let k = px.y / 352.0;
     let dim = Color::srgba(1.0, 1.0, 1.0, 0.45);
     commands
-        .spawn((UiTargetCamera(cam), Node { width: Val::Percent(100.0), height: Val::Percent(100.0), flex_direction: FlexDirection::Column, padding: UiRect::axes(Val::Px(14.0 * k), Val::Px(10.0 * k)), row_gap: Val::Px(6.0 * k), ..default() }))
+        .spawn((crate::SessionEntity, UiTargetCamera(cam), Node { width: Val::Percent(100.0), height: Val::Percent(100.0), flex_direction: FlexDirection::Column, padding: UiRect::axes(Val::Px(14.0 * k), Val::Px(10.0 * k)), row_gap: Val::Px(6.0 * k), ..default() }))
         .with_children(|s| {
             // Shift lights: green, red, blue
             s.spawn(Node { flex_direction: FlexDirection::Row, column_gap: Val::Px(6.0 * k), justify_content: JustifyContent::Center, ..default() }).with_children(|r| {

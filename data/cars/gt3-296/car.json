@@ -1,0 +1,30 @@
+{
+  "id": "gt3-296",
+  "model": "car.glb",
+  "sound": "audio/manifest.json",
+  "root": "CAR",
+  "source": "https://sketchfab.com/3d-models/ferrari-296-gt3-wwwvecarzcom-a463226115184535928ec75660c6571f",
+  "credit": {
+    "title": "Ferrari 296 GT3 | www.vecarz.com",
+    "author": "vecarz (@heynic)",
+    "license": "CC BY-NC 4.0",
+    "url": "https://sketchfab.com/3d-models/ferrari-296-gt3-wwwvecarzcom-a463226115184535928ec75660c6571f"
+  },
+  "finish": {
+    "paint": [
+      "mat_220"
+    ],
+    "carbon": [
+      "mat_218",
+      "mat_219",
+      "mat_227"
+    ],
+    "metal": [
+      "mat_75",
+      "mat_36",
+      "mat_217",
+      "mat_262",
+      "mat_37"
+    ]
+  }
+}

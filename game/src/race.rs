@@ -270,7 +270,7 @@ fn spawn_rivals(
         return;
     }
     for (i, (_, colour, p, q)) in race.cars.iter().enumerate() {
-        let mut e = commands.spawn((RivalCar(i), Transform::from_translation(*p).with_rotation(*q), Visibility::default()));
+        let mut e = commands.spawn((crate::SessionEntity, RivalCar(i), Transform::from_translation(*p).with_rotation(*q), Visibility::default()));
         match &model {
             Some(m) => {
                 let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(format!("user://{}/car.glb", m.id)));
@@ -417,7 +417,7 @@ fn spawn_hud(mut commands: Commands, have: Query<(), With<RaceHud>>) {
         return;
     }
     commands
-        .spawn((RaceHud, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, Pickable::IGNORE, GlobalZIndex(5)))
+        .spawn((crate::SessionEntity, RaceHud, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, Pickable::IGNORE, GlobalZIndex(5)))
         .with_children(|root| {
             // The start lights: five columns of two lamps, high in the middle
             root.spawn((Lights, Node { position_type: PositionType::Absolute, top: Val::Px(84.0), width: Val::Percent(100.0), justify_content: JustifyContent::Center, ..default() })).with_children(|w| {

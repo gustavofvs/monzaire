@@ -21,7 +21,7 @@ pub struct TrackModel {
 }
 
 #[derive(Resource, Default)]
-pub struct Prepared(bool);
+pub struct Prepared(pub bool);
 
 #[derive(Component)]
 pub struct TrackRoot;
@@ -41,7 +41,7 @@ pub fn spawn(commands: &mut Commands, assets: &AssetServer, model: &TrackModel) 
         return;
     };
     let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(format!("{source}://{}/track.glb", model.id)));
-    commands.spawn((TrackRoot, WorldAssetRoot(scene), Transform::default()));
+    commands.spawn((crate::SessionEntity, TrackRoot, WorldAssetRoot(scene), Transform::default()));
 }
 
 /// Once the scene is in: hide what is only physics (colliders, surface patches, nodes marked hidden or collider)

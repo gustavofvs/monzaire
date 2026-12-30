@@ -41,3 +41,17 @@ jobs:
           sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev pkg-config libgl1-mesa-dev
       - name: Run cargo test
         run: cargo test --workspace
+
+  launcher:
+    name: Launcher frontend check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install & build launcher UI
+        working-directory: launcher
+        run: |
+          npm ci
+          npm run build

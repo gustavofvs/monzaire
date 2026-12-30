@@ -197,23 +197,32 @@ pub fn finish_of(id: &str) -> Finish {
 pub fn finish_material(name: &str, finish: &Finish, mat: &mut StandardMaterial) -> bool {
     let has = |l: &[String]| l.iter().any(|p| p == name);
     if has(&finish.paint) {
-        mat.metallic = 0.0;
-        mat.perceptual_roughness = 0.42;
+        mat.metallic = if mat.base_color_texture.is_some() { 0.0 } else { 0.30 };
+        mat.perceptual_roughness = 0.24;
         mat.metallic_roughness_texture = None;
         mat.clearcoat = 1.0;
-        mat.clearcoat_perceptual_roughness = 0.05;
-        mat.reflectance = 0.5;
+        mat.clearcoat_perceptual_roughness = 0.04;
+        mat.reflectance = 0.65;
     } else if has(&finish.carbon) {
-        mat.metallic = 0.0;
-        mat.perceptual_roughness = 0.4;
+        mat.metallic = 0.08;
+        mat.perceptual_roughness = 0.32;
         mat.metallic_roughness_texture = None;
-        mat.clearcoat = 0.8;
-        mat.clearcoat_perceptual_roughness = 0.1;
+        mat.clearcoat = 0.9;
+        mat.clearcoat_perceptual_roughness = 0.08;
+        mat.reflectance = 0.55;
     } else if has(&finish.metal) {
-        mat.perceptual_roughness = mat.perceptual_roughness.max(0.15);
+        mat.metallic = mat.metallic.max(0.75);
+        mat.perceptual_roughness = mat.perceptual_roughness.clamp(0.14, 0.38);
+    } else if matches!(mat.alpha_mode, AlphaMode::Blend) && mat.perceptual_roughness <= 0.15 {
+        // Automotive glass & headlight covers: glossy reflections over clear/tinted transparency
+        mat.metallic = 0.0;
+        mat.perceptual_roughness = 0.03;
+        mat.clearcoat = 1.0;
+        mat.clearcoat_perceptual_roughness = 0.02;
+        mat.reflectance = 0.9;
     } else if !matches!(mat.alpha_mode, AlphaMode::Blend | AlphaMode::Add) && mat.metallic_roughness_texture.is_none() {
         mat.metallic = 0.0;
-        mat.perceptual_roughness = mat.perceptual_roughness.max(0.35);
+        mat.perceptual_roughness = mat.perceptual_roughness.max(0.32);
     } else {
         return false;
     }

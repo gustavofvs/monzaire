@@ -16,7 +16,7 @@
 //! looking along increasing s, dir +1 along s). A circuit with neither gets lanes laid across its width.
 //! `tools/make_highway.mjs` writes a procedural highway with lanes (no model: `mundo.rs` draws it).
 
-mod hud;
+pub mod hud;
 pub mod mundo;
 
 use crate::lc_track::Circuit;

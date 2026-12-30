@@ -5,85 +5,31 @@
   "model": "car.glb",
   "sound": "audio/manifest.json",
   "root": "CAR",
-  "procedural": true,
+  "modelTyres": true,
+  "source": "https://sketchfab.com/3d-models/bmw-m3-g80-2025-bb30c32dc0624ca89bd865aed5214ca3",
   "credit": {
-    "title": "Monzaire M3 G80 Sculpted Model",
-    "author": "Monzaire",
-    "license": "AGPL-3.0"
+    "title": "BMW M3 G80 2025",
+    "author": "Drifter Models (@Golden-Models)",
+    "license": "CC BY 4.0",
+    "url": "https://sketchfab.com/3d-models/bmw-m3-g80-2025-bb30c32dc0624ca89bd865aed5214ca3"
   },
   "finish": {
     "paint": [
-      "paint_m3_green"
+      "mat_237_41"
     ],
     "carbon": [
-      "carbon_m3"
+      "mat_237_51",
+      "mat_237_79",
+      "mat_237_21"
     ],
     "metal": [
-      "metal_m3",
-      "rim_m3",
-      "rotor_m3"
+      "mat_237_69",
+      "mat_237_70",
+      "mat_237_65",
+      "mat_237_80",
+      "mat_237_6",
+      "mat_237_34",
+      "mat_237_35"
     ]
-  },
-  "cameras": {
-    "cockpit": {
-      "pos": [
-        0.35,
-        1.12,
-        -0.05
-      ],
-      "pitchDeg": -4,
-      "yawDeg": 0,
-      "fov": 60
-    },
-    "dash": {
-      "pos": [
-        0.35,
-        1.06,
-        0.28
-      ],
-      "pitchDeg": -4,
-      "yawDeg": 0,
-      "fov": 58
-    },
-    "tcam": {
-      "pos": [
-        0,
-        1.54,
-        -0.35
-      ],
-      "pitchDeg": -5,
-      "yawDeg": 0,
-      "fov": 58
-    },
-    "bumper": {
-      "pos": [
-        0,
-        0.54,
-        2.28
-      ],
-      "pitchDeg": -1,
-      "yawDeg": 0,
-      "fov": 64
-    },
-    "tyre": {
-      "pos": [
-        1.06,
-        0.58,
-        0.72
-      ],
-      "pitchDeg": -5,
-      "yawDeg": -2,
-      "fov": 62
-    },
-    "shoulder": {
-      "pos": [
-        0.12,
-        1.18,
-        -0.22
-      ],
-      "pitchDeg": -5,
-      "yawDeg": 2,
-      "fov": 62
-    }
   }
 }

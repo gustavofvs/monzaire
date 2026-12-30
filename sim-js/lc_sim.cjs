@@ -73794,7 +73794,8 @@ var NodeDualSense = class {
     const now = Date.now();
     if (!this.hid || now < this.retryAt) return false;
     this.retryAt = now + RETRY_MS;
-    const info = this.hid.devices().find((d) => isDualSenseIds(d.vendorId, d.productId) && d.usagePage === 1 && d.usage === 5);
+    const matches = this.hid.devices().filter((d) => isDualSenseIds(d.vendorId, d.productId));
+    const info = matches.find((d) => d.usagePage === 1 && d.usage === 5) ?? matches[0];
     if (!info) return false;
     try {
       this.dev = new this.hid.HID(info.path, { nonExclusive: true });

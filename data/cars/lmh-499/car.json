@@ -1,89 +1,27 @@
 {
   "id": "lmh-499",
-  "name": "Hypercar 499",
-  "class": "Le Mans Hypercar",
   "model": "car.glb",
   "sound": "audio/manifest.json",
   "root": "CAR",
-  "procedural": true,
+  "source": "https://sketchfab.com/3d-models/2024-peugeot-9x8-hybrid-hypercar-lmh-0f86d9080f9a4ae891f6361dd72b34ea",
   "credit": {
-    "title": "Monzaire Hypercar 499 Sculpted Model",
-    "author": "Monzaire",
-    "license": "AGPL-3.0"
+    "title": "2024 Peugeot 9X8 Hybrid Hypercar LMH",
+    "author": "Ddiaz Design (@ddiaz-design)",
+    "license": "CC BY-NC-SA 4.0",
+    "url": "https://sketchfab.com/3d-models/2024-peugeot-9x8-hybrid-hypercar-lmh-0f86d9080f9a4ae891f6361dd72b34ea"
   },
   "finish": {
     "paint": [
-      "paint_lmh_red",
-      "paint_lmh_yellow"
+      "x8Vehicle_Exterior_mm_ext1"
     ],
     "carbon": [
-      "carbon_lmh"
+      "carbon",
+      "bosy_Carbon"
     ],
     "metal": [
-      "rim_lmh",
-      "rotor_lmh"
+      "x8Vehicle_Exterior_mm_wheel1",
+      "x8Vehicle_Exterior_mm_rotor1",
+      "x8Vehicle_Exterior_mm_chassis1"
     ]
-  },
-  "cameras": {
-    "cockpit": {
-      "pos": [
-        0.153,
-        0.87,
-        0.15
-      ],
-      "pitchDeg": -5,
-      "yawDeg": 0,
-      "fov": 60
-    },
-    "dash": {
-      "pos": [
-        0.153,
-        0.8,
-        0.3
-      ],
-      "pitchDeg": -6,
-      "yawDeg": 0,
-      "fov": 58
-    },
-    "tcam": {
-      "pos": [
-        0,
-        1.3,
-        -0.25
-      ],
-      "pitchDeg": -6,
-      "yawDeg": 0,
-      "fov": 58
-    },
-    "bumper": {
-      "pos": [
-        0,
-        0.69,
-        1.95
-      ],
-      "pitchDeg": -1,
-      "yawDeg": 0,
-      "fov": 62
-    },
-    "tyre": {
-      "pos": [
-        1.03,
-        0.55,
-        0.8
-      ],
-      "pitchDeg": -4,
-      "yawDeg": -2,
-      "fov": 62
-    },
-    "shoulder": {
-      "pos": [
-        -0.05,
-        0.93,
-        0.03
-      ],
-      "pitchDeg": -6,
-      "yawDeg": 4,
-      "fov": 62
-    }
   }
 }

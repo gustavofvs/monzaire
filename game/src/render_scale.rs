@@ -54,9 +54,10 @@ pub fn follow(
         return;
     }
     let view_cam = commands
-        .spawn((ViewCamera, IsDefaultUiCamera, Camera2d, Msaa::Off, Camera { order: 1, clear_color: ClearColorConfig::Custom(Color::BLACK), ..default() }))
+        .spawn((crate::SessionEntity, ViewCamera, IsDefaultUiCamera, Camera2d, Msaa::Off, Camera { order: 1, clear_color: ClearColorConfig::Custom(Color::BLACK), ..default() }))
         .id();
     commands.spawn((
+        crate::SessionEntity,
         ViewImage,
         UiTargetCamera(view_cam),
         ImageNode::new(image),

@@ -41,10 +41,11 @@ mod track_model;
 mod toon;
 mod tyre_visual;
 
+use bevy::input::gamepad::{GamepadAxis, GamepadRumbleIntensity, GamepadRumbleRequest};
 use bevy::light::CascadeShadowConfigBuilder;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
-use bevy::window::{PresentMode, WindowResolution};
+use bevy::window::{MonitorSelection, PresentMode, WindowMode, WindowResolution};
 use car_visual::{CarBody, CarWheel, Livery, WheelSpin};
 use lc_sim::{Controls, Frame, LcProcess};
 use lc_track::Circuit;
@@ -193,9 +194,37 @@ pub enum SessionCommand {
     BackToMenu,
 }
 
+/// Marker component for every entity spawned during `AppState::Driving` so returning to the menu
+/// despawns the session cleanly in the same window without restarting the executable.
+#[derive(Component)]
+pub struct SessionEntity;
+
+/// Per-session mutable state previously held in `Local<...>` (cleared cleanly on `OnExit(AppState::Driving)`).
+#[derive(Resource, Default)]
+struct DrivingLocals {
+    was_paused: bool,
+    suspension_made: bool,
+    head: Head,
+    chase: chase_camera::ChaseCamera,
+    heli: Option<(Vec3, Vec3, Vec3)>,
+}
+
+/// True when automated screenshot runs or `MONZAIRE_WINDOWED=1` force windowed mode.
+pub fn windowed_override() -> bool {
+    std::env::var("MONZAIRE_WINDOWED").is_ok()
+        || std::env::var("MONZAIRE_SHOTS").is_ok()
+        || std::env::var("MONZAIRE_MENU_SHOTS").is_ok()
+        || std::env::var("MONZAIRE_COSTURA_SHOTS").is_ok()
+}
+
 fn main() {
     let settings = Settings::load();
     let shots = std::env::var("MONZAIRE_SHOTS").is_ok();
+    let start_mode = if settings.fullscreen && !windowed_override() {
+        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+    } else {
+        WindowMode::Windowed
+    };
     // The DualSense's HD haptics on its USB audio, when it is plugged in
     let pad = haptics::Pad { haptics: haptics::Haptics::start(), ..default() };
     let mut app = App::new();
@@ -222,6 +251,7 @@ fn main() {
             primary_window: Some(Window {
                 title: "Monzaire".into(),
                 resolution: WindowResolution::new(1600, 900),
+                mode: start_mode,
                 // No waiting on the display: a frame that misses 16 ms is shown at 18 ms, not held to 33 ms (the stutter)
                 present_mode: PresentMode::AutoNoVsync,
                 ..default()
@@ -237,13 +267,49 @@ fn main() {
         .add_plugins((neon::NeonPlugin, f1like::F1LikePlugin, webhud::WebHudPlugin))
         .add_plugins(loading::LoadingPlugin)
         .add_plugins(toon::ToonPlugin)
+        .add_systems(Update, sync_fullscreen)
         .add_systems(OnEnter(AppState::Driving), (menu::leave_menu, start_session, setup).chain())
-        .add_systems(Update, (read_input, step_physics).chain().run_if(driving.clone()).run_if(running))
+        .add_systems(OnExit(AppState::Driving), teardown_session)
+        .add_systems(Update, (read_input, step_physics, pad_rumble).chain().run_if(driving.clone()).run_if(running))
         .add_systems(Update, (sync_car, suspension_arms, follow_camera, modes::track_lap, modes::update_hud, modes::late_font, shot_run, bench, cam_shots, apply_settings, session_command).chain().after(step_physics).run_if(driving.clone()))
         .add_systems(Update, (graphics::speed_post, graphics::speed_streaks).after(follow_camera).run_if(in_state(AppState::Driving)))
         .add_systems(PostUpdate, graphics::cull_far_props.run_if(in_state(AppState::Driving)))
         .add_systems(Update, (render_scale::follow, track_model::prepare, track_model::budget, car_model::rig, car_model::animate, update_tyres, tyre_visual::fly_marbles, engine_audio::update, car_visual::update_exhaust_flames).chain().after(sync_car).run_if(driving))
         .run();
+}
+
+/// Toggle fullscreen via `F11`, `Alt+Enter`, or the Graphics setting without restarting the window.
+fn sync_fullscreen(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut settings: ResMut<Settings>,
+    mut window: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
+) {
+    let alt = keys.pressed(KeyCode::AltLeft) || keys.pressed(KeyCode::AltRight);
+    let mac_fs = cfg!(target_os = "macos")
+        && (keys.pressed(KeyCode::SuperLeft) || keys.pressed(KeyCode::SuperRight))
+        && (keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight))
+        && keys.just_pressed(KeyCode::KeyF);
+    let toggled = keys.just_pressed(KeyCode::F11) || (alt && keys.just_pressed(KeyCode::Enter)) || mac_fs;
+    if toggled {
+        settings.fullscreen = !settings.fullscreen;
+        settings.save();
+    }
+    if !toggled && !settings.is_changed() {
+        return;
+    }
+    if windowed_override() {
+        return;
+    }
+    let want = if settings.fullscreen {
+        WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+    } else {
+        WindowMode::Windowed
+    };
+    if let Ok(mut w) = window.single_mut() {
+        if w.mode != want {
+            w.mode = want;
+        }
+    }
 }
 
 /// Start the physics process with the chosen car and circuit
@@ -278,7 +344,76 @@ pub fn start_session(mut commands: Commands, settings: Res<Settings>, menu: Res<
         autopilot: false,
         timing: false,
     });
+    commands.init_resource::<DrivingLocals>();
     *mode = CameraMode::parse(&settings.camera);
+}
+
+/// Cleanly tear down every entity and resource belonging to a Driving session so returning to the menu
+/// happens instantaneously inside the same window with zero leaks or restart flicker.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn teardown_session(
+    mut commands: Commands,
+    entities: Query<
+        Entity,
+        Or<(
+            With<SessionEntity>,
+            With<rodovia::mundo::HighwayWorld>,
+            With<rodovia::mundo::TrafficCar>,
+            With<rodovia::hud::CosturaHud>,
+        )>,
+    >,
+    pads: Query<Entity, With<Gamepad>>,
+    mut rumble: MessageWriter<GamepadRumbleRequest>,
+    mut paused: ResMut<Paused>,
+    mut rigged: ResMut<car_model::Rigged>,
+    mut prepared: ResMut<track_model::Prepared>,
+    mut car_state: ResMut<CarState>,
+    mut flash: ResMut<engine_audio::ExhaustFlash>,
+    mut turned: ResMut<toon::Turned>,
+    mut rivals: ResMut<hud::Rivals>,
+    mut born: ResMut<hud::Born>,
+    mut trace: ResMut<hud::Trace>,
+    mut cmd: ResMut<SessionCommand>,
+    pad: NonSend<haptics::Pad>,
+) {
+    if let Some(h) = pad.haptics.as_ref() {
+        h.silence();
+    }
+    for entity in &pads {
+        rumble.write(GamepadRumbleRequest::Stop { gamepad: entity });
+    }
+    for e in &entities {
+        commands.entity(e).despawn();
+    }
+    commands.remove_resource::<Drive>();
+    commands.remove_resource::<engine_audio::EngineSound>();
+    commands.remove_resource::<rodovia::Costura>();
+    commands.remove_resource::<rodovia::mundo::TrafficAssets>();
+    commands.remove_resource::<rodovia::mundo::NightApplied>();
+    commands.remove_resource::<race::Race>();
+    commands.remove_resource::<car_model::CarModel>();
+    commands.remove_resource::<track_model::TrackModel>();
+    commands.remove_resource::<Circuit>();
+    commands.remove_resource::<DrawnCentres>();
+    commands.remove_resource::<tyre_visual::Marbles>();
+    commands.remove_resource::<graphics::SkyMap>();
+    commands.remove_resource::<ShotRun>();
+    commands.remove_resource::<DrivingLocals>();
+    commands.remove_resource::<wheel_display::WheelRigState>();
+    commands.remove_resource::<f1like::F1LikeState>();
+    commands.remove_resource::<neon::NeonState>();
+    commands.remove_resource::<hud::HudState>();
+
+    paused.0 = false;
+    rigged.0 = false;
+    prepared.0 = false;
+    *car_state = CarState::default();
+    *flash = engine_audio::ExhaustFlash::default();
+    *turned = toon::Turned::default();
+    *rivals = hud::Rivals::default();
+    *born = hud::Born::default();
+    *trace = hud::Trace::default();
+    *cmd = SessionCommand::None;
 }
 
 /// The settings into the session: the physics' aids and the DualSense, the HUD, the picture, the sound
@@ -289,7 +424,7 @@ fn apply_settings(
     paused: Res<Paused>,
     mut drive: ResMut<Drive>,
     sound: Option<ResMut<engine_audio::EngineSound>>,
-    mut was_paused: Local<bool>,
+    mut locals: ResMut<DrivingLocals>,
     cam: Query<Entity, With<MainCamera>>,
     mut sun: Query<(Entity, &mut DirectionalLight), With<Sun>>,
     sky: Option<Res<graphics::SkyMap>>,
@@ -304,8 +439,8 @@ fn apply_settings(
             s.master = want;
         }
     }
-    if paused.0 != *was_paused {
-        *was_paused = paused.0;
+    if paused.0 != locals.was_paused {
+        locals.was_paused = paused.0;
         drive.sim.set_driving(!paused.0);
         if paused.0 {
             drive.sim.quiet_pad();
@@ -338,8 +473,14 @@ fn apply_settings(
     }
 }
 
-/// The pause menu's restart and back-to-menu
-fn session_command(mut cmd: ResMut<SessionCommand>, mut drive: ResMut<Drive>, race: Option<Res<race::Race>>, mut exit: MessageWriter<AppExit>) {
+/// The pause menu's restart and back-to-menu (in-app transition, zero window close/reopen)
+fn session_command(
+    mut cmd: ResMut<SessionCommand>,
+    mut drive: ResMut<Drive>,
+    race: Option<Res<race::Race>>,
+    mut paused: ResMut<Paused>,
+    mut next_state: ResMut<NextState<AppState>>,
+) {
     match std::mem::take(&mut *cmd) {
         SessionCommand::None => {}
         SessionCommand::Restart => {
@@ -356,13 +497,9 @@ fn session_command(mut cmd: ResMut<SessionCommand>, mut drive: ResMut<Drive>, ra
             drive.last_lap = None;
         }
         SessionCommand::BackToMenu => {
-            // A fresh start is the clean way to swap the car and circuit: the physics process, the models and the
-            // sound all go with this one
             drive.sim.quiet_pad();
-            if let Ok(exe) = std::env::current_exe() {
-                let _ = std::process::Command::new(exe).env_remove("MONZAIRE_CAR").env_remove("MONZAIRE_TRACK").spawn();
-            }
-            exit.write(AppExit::Success);
+            paused.0 = false;
+            next_state.set(AppState::Menu);
         }
     }
 }
@@ -410,6 +547,7 @@ pub fn setup(
 
     // Sun with three shadow cascades over the near 300 m: sharp at the car, cheap on a weak GPU
     commands.spawn((
+        SessionEntity,
         Sun,
         DirectionalLight { illuminance: 14_000.0, shadow_maps_enabled: true, color: Color::srgb(1.0, 0.94, 0.84), ..default() },
         Transform::from_rotation(graphics::sun_rotation()),
@@ -419,6 +557,7 @@ pub fn setup(
 
     let start = Vec3::from(rest.position);
     commands.spawn((
+        SessionEntity,
         Camera3d::default(),
         MainCamera,
         Projection::Perspective(PerspectiveProjection { fov: 62f32.to_radians(), far: 4000.0, ..default() }),
@@ -563,15 +702,23 @@ fn shot_run(mut commands: Commands, drive: Res<Drive>, circuit: Res<Circuit>, ru
 
 fn spawn_hud(commands: &mut Commands) {
     commands.spawn((
+        SessionEntity,
         HelpText,
-        Text::new("W/S acelerar/frear | A/D virar | E/Q marchas | X modo reta | Espaco boost | T auto/manual | C camera | R volta a pista | Backspace grid | P piloto automatico | Esc pausa\nControle: analogico, R2/L2, R1/L1 marchas, X boost, Quadrado modo reta, Triangulo camera, Options pausa"),
+        Text::new("W/S acelerar/frear | A/D virar | E/Q marchas | X modo reta | Espaco boost | T auto/manual | C camera | R volta a pista | Backspace grid | P piloto automatico | F11 tela cheia | Esc pausa\nControle: analogico/D-pad, R2/L2, R1/L1 marchas, X/A boost, Quadrado/X modo reta, Triangulo/Y camera, O/B pista, Share/View grid, Options/Start pausa"),
         TextFont { font_size: FontSize::Px(14.0), ..default() },
         TextColor(Color::srgba(1.0, 1.0, 1.0, 0.75)),
         Node { position_type: PositionType::Absolute, top: Val::Px(12.0), left: Val::Px(14.0), ..default() },
     ));
 }
 
-fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut drive: ResMut<Drive>, mut cam: ResMut<CameraMode>, mut settings: ResMut<Settings>) {
+fn read_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    pads: Query<(Entity, &Gamepad)>,
+    mut rest_axes: Local<std::collections::HashMap<Entity, (f32, f32)>>,
+    mut drive: ResMut<Drive>,
+    mut cam: ResMut<CameraMode>,
+    mut settings: ResMut<Settings>,
+) {
     let down = |k: &[KeyCode]| k.iter().any(|k| keys.pressed(*k));
     let hit = |k: &[KeyCode]| k.iter().any(|k| keys.just_pressed(*k));
     let mut c = Controls {
@@ -586,17 +733,66 @@ fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut drive:
     };
     let mut camera = hit(&[KeyCode::KeyC]);
     let mut restart = hit(&[KeyCode::Backspace]);
-    for pad in &pads {
-        // The raw stick: LibreCorsa's dead zone, curve and steering assist shape it in the physics process
-        c.stick = Some(pad.left_stick().x);
-        c.throttle = c.throttle.max(pad.get(GamepadButton::RightTrigger2).unwrap_or(0.0));
-        c.brake = c.brake.max(pad.get(GamepadButton::LeftTrigger2).unwrap_or(0.0));
+    let mut recover = hit(&[KeyCode::KeyR]);
+    let mut best_stick: Option<f32> = None;
+    let mut dpad_steer = 0.0f32;
+    for (entity, pad) in &pads {
+        let sx = pad.left_stick().x;
+        if best_stick.is_none_or(|b| sx.abs() > b.abs()) {
+            best_stick = Some(sx);
+        }
+        // D-pad digital steering fallback for older/arcade gamepads
+        if pad.pressed(GamepadButton::DPadRight) {
+            dpad_steer += 1.0;
+        }
+        if pad.pressed(GamepadButton::DPadLeft) {
+            dpad_steer -= 1.0;
+        }
+        // Trigger pressure with digital fallback + Z-axis fallback (handles Xbox, DualSense, generic HID across OSes)
+        let mut rt = pad
+            .get(GamepadButton::RightTrigger2)
+            .unwrap_or(0.0)
+            .max(if pad.pressed(GamepadButton::RightTrigger2) { 1.0 } else { 0.0 });
+        let mut lt = pad
+            .get(GamepadButton::LeftTrigger2)
+            .unwrap_or(0.0)
+            .max(if pad.pressed(GamepadButton::LeftTrigger2) { 1.0 } else { 0.0 });
+        let rz = pad.get(GamepadAxis::RightZ);
+        let lz = pad.get(GamepadAxis::LeftZ);
+        if rz.is_some() || lz.is_some() {
+            let entry = rest_axes.entry(entity).or_insert((rz.unwrap_or(0.0), lz.unwrap_or(0.0)));
+            let norm = |v: f32, rest: f32| {
+                if rest < -0.5 {
+                    ((v + 1.0) * 0.5).clamp(0.0, 1.0)
+                } else {
+                    v.clamp(0.0, 1.0)
+                }
+            };
+            if let Some(v) = rz {
+                rt = rt.max(norm(v, entry.0));
+            }
+            if let Some(v) = lz {
+                lt = lt.max(norm(v, entry.1));
+            }
+        }
+        c.throttle = c.throttle.max(rt);
+        c.brake = c.brake.max(lt);
         c.shift_up |= pad.just_pressed(GamepadButton::RightTrigger);
         c.shift_down |= pad.just_pressed(GamepadButton::LeftTrigger);
         c.aero |= pad.just_pressed(GamepadButton::West);
         c.boost |= pad.pressed(GamepadButton::South);
         camera |= pad.just_pressed(GamepadButton::North);
+        recover |= pad.just_pressed(GamepadButton::East);
         restart |= pad.just_pressed(GamepadButton::Select);
+    }
+    // Only let a controller stick override keyboard steering when moved or keyboard is idle
+    if let Some(s) = best_stick {
+        if s.abs() > 0.03 || c.keys == 0.0 {
+            c.stick = Some(s);
+        }
+    }
+    if c.keys == 0.0 && dpad_steer != 0.0 {
+        c.keys = dpad_steer.clamp(-1.0, 1.0);
     }
     drive.controls = c;
     // The driver takes the car back from the autopilot with a pedal or the stick, as in LibreCorsa
@@ -616,13 +812,43 @@ fn read_input(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut drive:
     if camera {
         *cam = cam.next();
     }
-    if keys.just_pressed(KeyCode::KeyR) {
+    if recover {
         drive.sim.recover();
     }
     if restart {
         drive.sim.reset();
         drive.timing = false;
         drive.last_progress = -1.0;
+    }
+}
+
+/// Native Bevy rumble fallback for Xbox, DualShock, Switch Pro and generic controllers when DualSense HID is absent.
+fn pad_rumble(
+    drive: Res<Drive>,
+    settings: Res<Settings>,
+    pads: Query<Entity, With<Gamepad>>,
+    mut rumble: MessageWriter<GamepadRumbleRequest>,
+) {
+    if drive.frame.pad != 0 || settings.rumble_strength <= 0.01 {
+        return;
+    }
+    let h = &drive.frame.haptics;
+    let gain = h[0] * settings.rumble_strength;
+    let low = (h[1].max(h[2]) * 0.6 + h[4].max(h[5]) * 0.45 + h[12] * 1.1 + h[13] * 0.15) * gain;
+    let high = (h[6].max(h[7]) * 0.65 + h[8].max(h[9]) * 0.55 + h[10] * 0.45 + h[11] * 0.7) * gain;
+    if low < 0.02 && high < 0.02 {
+        return;
+    }
+    let intensity = GamepadRumbleIntensity {
+        strong_motor: low.clamp(0.0, 1.0),
+        weak_motor: high.clamp(0.0, 1.0),
+    };
+    for gamepad in &pads {
+        rumble.write(GamepadRumbleRequest::Add {
+            gamepad,
+            duration: std::time::Duration::from_millis(60),
+            intensity,
+        });
     }
 }
 
@@ -820,10 +1046,9 @@ fn follow_camera(
     model: Option<Res<car_model::CarModel>>,
     costura: Option<Res<rodovia::Costura>>,
     mut cam: Query<(&mut Transform, &mut Projection), With<MainCamera>>,
-    mut head: Local<Head>,
-    mut chase: Local<chase_camera::ChaseCamera>,
-    mut heli: Local<Option<(Vec3, Vec3, Vec3)>>,
+    mut locals: ResMut<DrivingLocals>,
 ) {
+    let DrivingLocals { head, chase, heli, .. } = &mut *locals;
     use car_model::Mount;
     let model = model.as_deref();
     let Ok((mut t, mut proj)) = cam.single_mut() else { return };
@@ -970,7 +1195,7 @@ struct Link {
 #[allow(clippy::too_many_arguments)]
 fn suspension_arms(
     mut commands: Commands,
-    mut made: Local<bool>,
+    mut locals: ResMut<DrivingLocals>,
     settings: Res<Settings>,
     car: Res<CarState>,
     centres: Res<DrawnCentres>,
@@ -978,8 +1203,8 @@ fn suspension_arms(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut links: Query<(&Link, &mut Transform)>,
 ) {
-    if !*made {
-        *made = true;
+    if !locals.suspension_made {
+        locals.suspension_made = true;
         if settings.car != "lc26" {
             return;
         }
@@ -1005,7 +1230,7 @@ fn suspension_arms(
             let tz = if front { 0.12 } else { -0.14 };
             parts.push((Vec3::new(inner_x, c.y + 0.02, c.z + tz), Vec3::new(inward, 0.0, tz), 0.012));
             for (inner, outer, r) in parts {
-                commands.spawn((Link { wheel: i, inner, outer }, Mesh3d(rod.clone()), MeshMaterial3d(carbon.clone()), Transform::from_scale(Vec3::new(r, 1.0, r))));
+                commands.spawn((SessionEntity, Link { wheel: i, inner, outer }, Mesh3d(rod.clone()), MeshMaterial3d(carbon.clone()), Transform::from_scale(Vec3::new(r, 1.0, r))));
             }
         }
         return;

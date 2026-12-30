@@ -103,6 +103,19 @@ fn loft_vehicle(stations: &[(f32, f32, f32, f32, f32)], segs: usize, roundness: 
     cap(&mut mb, 0, s0.0, (s0.2 + s0.3) * 0.5, -Vec3::Z, false);
     let sn = stations[s_count - 1];
     cap(&mut mb, (s_count - 1) as u32 * r, sn.0, (sn.2 + sn.3) * 0.5, Vec3::Z, true);
+    // Guarantee mathematically positive signed volume (outward CCW winding) so no traffic car is inside-out
+    let mut vol6 = 0.0f32;
+    for tri in mb.indices.chunks_exact(3) {
+        let a = Vec3::from(mb.positions[tri[0] as usize]);
+        let b = Vec3::from(mb.positions[tri[1] as usize]);
+        let c = Vec3::from(mb.positions[tri[2] as usize]);
+        vol6 += a.dot(b.cross(c));
+    }
+    if vol6 < 0.0 {
+        for tri in mb.indices.chunks_exact_mut(3) {
+            tri.swap(1, 2);
+        }
+    }
     let mut mesh = mb.build();
     mesh.compute_smooth_normals();
     mesh
@@ -568,20 +581,29 @@ pub fn spawn(
     }
 }
 
+/// Tracks whether night lighting has already been applied for the current session.
+#[derive(Resource, Default)]
+pub struct NightApplied(pub Option<bool>);
+
 /// Apply night-time mood when `co.night` is enabled in Rodovia mode.
 pub fn night(
+    mut commands: Commands,
     co: Option<Res<Costura>>,
     mut clear: ResMut<ClearColor>,
     mut ambient: ResMut<GlobalAmbientLight>,
     mut sun: Query<&mut DirectionalLight, With<crate::Sun>>,
     mut fog: Query<&mut DistanceFog, With<crate::MainCamera>>,
-    mut applied: Local<Option<bool>>,
+    applied: Option<ResMut<NightApplied>>,
 ) {
     let Some(co) = co else { return };
-    if *applied == Some(co.night) {
-        return;
+    if let Some(mut app) = applied {
+        if app.0 == Some(co.night) {
+            return;
+        }
+        app.0 = Some(co.night);
+    } else {
+        commands.insert_resource(NightApplied(Some(co.night)));
     }
-    *applied = Some(co.night);
     if co.night {
         let sky = Color::srgb(0.025, 0.032, 0.068);
         clear.0 = sky;

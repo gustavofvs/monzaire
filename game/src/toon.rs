@@ -55,7 +55,7 @@ pub struct KeepPbr;
 
 /// Each standard material already turned, so a car or circuit sharing one gets the same
 #[derive(Resource, Default)]
-struct Turned(HashMap<AssetId<StandardMaterial>, Handle<ToonMaterial>>);
+pub struct Turned(pub HashMap<AssetId<StandardMaterial>, Handle<ToonMaterial>>);
 
 /// The ink pass's settings, on the driving camera
 #[derive(Component, ExtractComponent, Clone, Copy, ShaderType)]
@@ -116,7 +116,7 @@ fn turn(
     mut turned: ResMut<Turned>,
     mut waiting: Local<Vec<Entity>>,
 ) {
-    if crate::graphics::off("toon") {
+    if !crate::graphics::toon() {
         return;
     }
     let mut todo = std::mem::take(&mut *waiting);

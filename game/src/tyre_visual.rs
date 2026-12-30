@@ -362,7 +362,7 @@ impl Marbles {
             let vel = car_vel * 0.55 + Vec3::new(self.rand() * 1.5, 1.5 + self.rand().abs() * 2.0, self.rand() * 1.5);
             let s = 0.6 + 0.6 * self.rand().abs();
             let e = commands
-                .spawn((Marble { vel, landed: false }, Mesh3d(self.mesh.clone()), MeshMaterial3d(self.material.clone()), Transform::from_translation(at).with_scale(Vec3::splat(s))))
+                .spawn((crate::SessionEntity, Marble { vel, landed: false }, Mesh3d(self.mesh.clone()), MeshMaterial3d(self.material.clone()), Transform::from_translation(at).with_scale(Vec3::splat(s))))
                 .id();
             self.queue.push_back(e);
             if self.queue.len() > MAX_MARBLES {

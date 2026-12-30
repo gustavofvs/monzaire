@@ -178,6 +178,12 @@ fn glass(k: f32, mut node: Node) -> impl Bundle {
     (node, BackgroundColor(GLASS), BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.1)))
 }
 
+#[derive(Resource, Default)]
+pub struct F1LikeState {
+    last: Option<(bool, i32, bool)>,
+    xf: Option<(Vec2, f32, Vec2)>,
+}
+
 fn build(
     mut commands: Commands,
     settings: Res<Settings>,
@@ -186,14 +192,20 @@ fn build(
     old: Query<Entity, With<Root>>,
     mut dials: ResMut<Assets<DialMaterial>>,
     mut rings: ResMut<Assets<RingMaterial>>,
-    mut last: Local<Option<(bool, i32, bool)>>,
+    state: Option<ResMut<F1LikeState>>,
 ) {
     let has_ers = settings.car == "lc26" || drive.frame.ers_pct < 99.5;
     let key = (on(&settings), (settings.hud_scale * 100.0) as i32, has_ers);
-    if last.as_ref() == Some(&key) {
+    let last = state.as_ref().and_then(|s| s.last);
+    if last.as_ref() == Some(&key) && (old.iter().next().is_some() == key.0) {
         return;
     }
-    *last = Some(key);
+    if let Some(mut s) = state {
+        s.last = Some(key);
+        s.xf = None;
+    } else {
+        commands.insert_resource(F1LikeState { last: Some(key), xf: None });
+    }
     for e in &old {
         commands.entity(e).despawn();
     }
@@ -203,7 +215,7 @@ fn build(
     let k = settings.hud_scale.clamp(0.6, 1.6) * 1.15;
     let px = |v: f32| Val::Px(v * k);
     commands
-        .spawn((Root, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, Pickable::IGNORE, GlobalZIndex(4)))
+        .spawn((crate::SessionEntity, Root, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, Pickable::IGNORE, GlobalZIndex(4)))
         .with_children(|root| {
             // ---------------- Top left: the running order ----------------
             root.spawn(Node { position_type: PositionType::Absolute, left: px(EDGE), top: px(EDGE), width: px(264.0), flex_direction: FlexDirection::Column, ..default() }).with_children(|col| {
@@ -695,12 +707,15 @@ fn to_map(xf: (Vec2, f32, Vec2), p: Vec3) -> Vec2 {
 }
 
 #[allow(clippy::type_complexity)]
-fn minimap(settings: Res<Settings>, car: Res<CarState>, circuit: Res<Circuit>, race: Option<Res<Race>>, mut me: Query<&mut Node, (With<MapMe>, Without<MapRival>)>, mut rivals: Query<(&MapRival, &mut Node, &mut BackgroundColor), Without<MapMe>>, mut xf: Local<Option<(Vec2, f32, Vec2)>>) {
+fn minimap(settings: Res<Settings>, car: Res<CarState>, circuit: Res<Circuit>, race: Option<Res<Race>>, mut me: Query<&mut Node, (With<MapMe>, Without<MapRival>)>, mut rivals: Query<(&MapRival, &mut Node, &mut BackgroundColor), Without<MapMe>>, state: Option<ResMut<F1LikeState>>) {
     if !on(&settings) {
         return;
     }
     let k = settings.hud_scale.clamp(0.6, 1.6) * 1.15;
-    let xf = *xf.get_or_insert_with(|| fit_xf(&circuit));
+    let xf = match state {
+        Some(mut s) => *s.xf.get_or_insert_with(|| fit_xf(&circuit)),
+        None => fit_xf(&circuit),
+    };
     if let Ok(mut n) = me.single_mut() {
         let q = to_map(xf, car.position);
         n.left = Val::Px((q.x - 5.0) * k);

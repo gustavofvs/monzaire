@@ -1,0 +1,25 @@
+[workspace]
+
+[package]
+name = "monzaire-launcher"
+version = "0.2.0"
+description = "Apple-style Tauri v2 installer and launcher for Monzaire"
+edition = "2021"
+license = "AGPL-3.0-only"
+
+[lib]
+name = "monzaire_launcher_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", features = ["json"] }
+flate2 = "1"
+tar = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+sha2 = "0.10"

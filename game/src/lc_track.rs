@@ -197,11 +197,11 @@ pub fn spawn_world(c: &Circuit, commands: &mut Commands, meshes: &mut Assets<Mes
     let half = |i: usize| c.samples[i].w * 0.5;
 
     // Road
-    commands.spawn((Mesh3d(meshes.add(ribbon(c, 0.0, 10.0, 8, |i| (-half(i), half(i)), white))), MeshMaterial3d(asphalt.clone())));
+    commands.spawn((crate::SessionEntity, Mesh3d(meshes.add(ribbon(c, 0.0, 10.0, 8, |i| (-half(i), half(i)), white))), MeshMaterial3d(asphalt.clone())));
     // Edge lines
     for side in [-1.0f32, 1.0] {
         let m = ribbon(c, 0.008, 1.0, 1, move |i| { let (a, b) = (side * (half(i) - 0.45), side * (half(i) - 0.2)); (a.min(b), a.max(b)) }, white);
-        commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(painted.clone())));
+        commands.spawn((crate::SessionEntity, Mesh3d(meshes.add(m)), MeshMaterial3d(painted.clone())));
     }
     // Kerbs where the data has them, red and white every 3 m; elsewhere the same strip in asphalt
     for side in [-1.0f32, 1.0] {
@@ -214,7 +214,7 @@ pub fn spawn_world(c: &Circuit, commands: &mut Commands, meshes: &mut Assets<Mes
             move |i| { let (a, b) = (side * half(i), side * (half(i) + if kerb(i) { 1.3 } else { 0.0 })); (a.min(b), a.max(b)) },
             move |i, _| if ((c.samples[i].s / 3.0) as i64) % 2 == 0 { [0.86, 0.07, 0.07, 1.0] } else { [0.95, 0.95, 0.95, 1.0] },
         );
-        commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(painted.clone())));
+        commands.spawn((crate::SessionEntity, Mesh3d(meshes.add(m)), MeshMaterial3d(painted.clone())));
     }
     // Painted run-off (asphalt, green-tinted), then gravel, then grass to the barrier and past it
     for side in [-1.0f32, 1.0] {
@@ -224,16 +224,16 @@ pub fn spawn_world(c: &Circuit, commands: &mut Commands, meshes: &mut Assets<Mes
         let grav_end = move |i: usize| run_end(i) + c.samples[i].gravel[k].max(0.0);
         let span = move |a: f32, b: f32| { let (a, b) = (side * a, side * b); (a.min(b), a.max(b)) };
         let tint = |_: usize, _: f32| [0.55, 0.72, 0.6, 1.0];
-        commands.spawn((Mesh3d(meshes.add(ribbon(c, 0.004, 10.0, 3, move |i| span(edge(i), run_end(i)), tint))), MeshMaterial3d(asphalt.clone())));
-        commands.spawn((Mesh3d(meshes.add(ribbon(c, 0.002, 4.0, 3, move |i| span(run_end(i), grav_end(i)), white))), MeshMaterial3d(gravel.clone())));
+        commands.spawn((crate::SessionEntity, Mesh3d(meshes.add(ribbon(c, 0.004, 10.0, 3, move |i| span(edge(i), run_end(i)), tint))), MeshMaterial3d(asphalt.clone())));
+        commands.spawn((crate::SessionEntity, Mesh3d(meshes.add(ribbon(c, 0.002, 4.0, 3, move |i| span(run_end(i), grav_end(i)), white))), MeshMaterial3d(gravel.clone())));
         let outer: Vec<f32> = (0..c.n()).map(|i| c.reach(i, side, c.samples[i].wall[k] + 45.0)).collect();
         let m = ribbon(c, 0.0, 8.0, 6, move |i| span(grav_end(i).min(outer[i]), outer[i]), white);
-        commands.spawn((Mesh3d(meshes.add(m)), MeshMaterial3d(grass.clone())));
+        commands.spawn((crate::SessionEntity, Mesh3d(meshes.add(m)), MeshMaterial3d(grass.clone())));
     }
     // Barriers
     let barrier = materials.add(StandardMaterial { base_color: Color::WHITE, perceptual_roughness: 0.6, ..default() });
     for side in [-1.0f32, 1.0] {
-        commands.spawn((Mesh3d(meshes.add(wall(c, side, 1.1))), MeshMaterial3d(barrier.clone())));
+        commands.spawn((crate::SessionEntity, Mesh3d(meshes.add(wall(c, side, 1.1))), MeshMaterial3d(barrier.clone())));
     }
     // Far ground under it all, below the lowest road
     let min_y = c.samples.iter().map(|s| s.p[1]).fold(f32::INFINITY, f32::min);
@@ -251,13 +251,13 @@ pub fn spawn_world(c: &Circuit, commands: &mut Commands, meshes: &mut Assets<Mes
         }
     }
     let mid = (lo + hi) * 0.5;
-    commands.spawn((Mesh3d(meshes.add(ground)), MeshMaterial3d(grass.clone()), Transform::from_xyz(mid.x, min_y - 3.0, mid.y)));
+    commands.spawn((crate::SessionEntity, Mesh3d(meshes.add(ground)), MeshMaterial3d(grass.clone()), Transform::from_xyz(mid.x, min_y - 3.0, mid.y)));
 
     // Start / finish line
     let p = c.point(0, 0.0) + Vec3::Y * 0.01;
     let f = c.forward(0);
     let yaw = f.x.atan2(f.z);
-    commands.spawn((Mesh3d(meshes.add(Cuboid::new(c.samples[0].w, 0.01, 1.0))), MeshMaterial3d(painted.clone()), Transform::from_translation(p).with_rotation(Quat::from_rotation_y(yaw))));
+    commands.spawn((crate::SessionEntity, Mesh3d(meshes.add(Cuboid::new(c.samples[0].w, 0.01, 1.0))), MeshMaterial3d(painted.clone()), Transform::from_translation(p).with_rotation(Quat::from_rotation_y(yaw))));
 
     // Trees beyond the barriers
     let trunk_mesh = meshes.add(Cylinder::new(0.25, 3.0));
@@ -281,8 +281,9 @@ pub fn spawn_world(c: &Circuit, commands: &mut Commands, meshes: &mut Assets<Mes
             continue;
         }
         let scale = 2.2 + hash(k, 4, 77) * 2.8;
-        commands.spawn((Mesh3d(trunk_mesh.clone()), MeshMaterial3d(trunk.clone()), Transform::from_translation(pos + Vec3::Y * 1.5 * scale / 3.0).with_scale(Vec3::splat(scale / 3.0))));
+        commands.spawn((crate::SessionEntity, Mesh3d(trunk_mesh.clone()), MeshMaterial3d(trunk.clone()), Transform::from_translation(pos + Vec3::Y * 1.5 * scale / 3.0).with_scale(Vec3::splat(scale / 3.0))));
         commands.spawn((
+            crate::SessionEntity,
             Mesh3d(crown_mesh.clone()),
             MeshMaterial3d(leaves[(k % 2) as usize].clone()),
             Transform::from_translation(pos + Vec3::Y * (scale * 0.9 + 1.0)).with_scale(Vec3::new(scale, scale * 1.25, scale)),

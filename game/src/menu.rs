@@ -45,6 +45,7 @@ pub struct Settings {
     pub lightbar: String,
     // Audio and video
     pub volume: f32,
+    pub fullscreen: bool,
     // Graphics: a preset (0 low .. 3 ultra, 4 custom) and what it sets
     pub quality: i32,
     /// 0 off, 1 low, 2 medium, 3 high, 4 ultra
@@ -107,6 +108,7 @@ impl Default for Settings {
             rev_leds: true,
             lightbar: "revs".into(),
             volume: 0.9,
+            fullscreen: true,
             quality: 1,
             shadow_q: 2,
             aa: 1,
@@ -192,7 +194,7 @@ impl Settings {
             "adaptiveTriggers": self.adaptive_triggers, "triggerStrength": self.trigger_strength,
             "rumbleStrength": self.rumble_strength, "hapticStrength": self.haptic_strength,
             "engineHaptics": self.engine_haptics, "revLeds": self.rev_leds, "lightbar": self.lightbar,
-            "volume": self.volume, "quality": self.quality, "shadowQ": self.shadow_q, "aa": self.aa, "bloom": self.bloom,
+            "volume": self.volume, "fullscreen": self.fullscreen, "quality": self.quality, "shadowQ": self.shadow_q, "aa": self.aa, "bloom": self.bloom,
             "motionBlur": self.motion_blur, "reflections": self.reflections, "fog": self.fog, "speedFx": self.speed_fx,
             "camera": self.camera, "fovOffset": self.fov_offset, "hud": self.hud, "help": self.help, "kmh": self.kmh,
             "hudMap": self.hud_map, "hudRadar": self.hud_radar, "hudTyres": self.hud_tyres, "hudGmeter": self.hud_gmeter,
@@ -240,6 +242,7 @@ impl Settings {
         b("revLeds", &mut self.rev_leds);
         s("lightbar", &mut self.lightbar);
         f("volume", &mut self.volume);
+        b("fullscreen", &mut self.fullscreen);
         i("quality", &mut self.quality);
         i("shadowQ", &mut self.shadow_q);
         i("aa", &mut self.aa);
@@ -372,6 +375,14 @@ const OWN_CARS: &[CarInfo] = &[
         stats: [("510 cv", "S58 biturbo"), ("1805 kg", "com piloto"), ("300 km/h", "velocidade máxima")],
         specs: "3,0 seis cilindros em linha biturbo · tração traseira · câmbio M Steptronic 8 marchas · Active M Diff",
         behaviour: "Forte desde 2750 rpm com 650 Nm planos. Aliviar o pé ou reduzir marcha dispara os estralos reais do escapamento S58. Perfeito para costurar o tráfego da rodovia ou atacar curvas com traseira viva e ABS de rua.",
+    },
+    CarInfo {
+        id: "gt3-296",
+        name: "GT3 296",
+        class: "GT3",
+        stats: [("600 cv", "3,0 V6 biturbo"), ("1330 kg", "com piloto"), ("290 km/h", "velocidade máxima")],
+        specs: "3,0 V6 biturbo central-traseiro · tração traseira · câmbio sequencial de 6 marchas · ABS e TC de GT3",
+        behaviour: "Motor central leve e ágil na entrada de curva: aponta rápido no ápice e o biturbo enche cedo na saída. ABS e controle de tração ajudam nas freadas fortes, mas exigir demais da traseira pede correção rápida.",
     },
 ];
 
@@ -555,7 +566,7 @@ impl Tab {
     fn label(self) -> &'static str {
         match self {
             Tab::Driving => "Pilotagem",
-            Tab::Pad => "DualSense",
+            Tab::Pad => "Controle",
             Tab::Graphics => "Gráficos",
             Tab::AudioVideo => "Áudio",
             Tab::CameraHud => "Câmera",
@@ -598,6 +609,7 @@ enum Key {
     RevLeds,
     Lightbar,
     Volume,
+    Fullscreen,
     Quality,
     Shadows,
     Aa,
@@ -755,7 +767,7 @@ fn items_for(screen: Screen) -> Vec<Item> {
         let keys: &[Key] = match tab {
             Tab::Driving => &[Key::AutoGearbox, Key::Tc, Key::Abs, Key::BrakeBias, Key::DiffEntry, Key::DiffExit, Key::SteeringAssist],
             Tab::Pad => &[Key::AdaptiveTriggers, Key::TriggerStrength, Key::RumbleStrength, Key::HapticStrength, Key::EngineHaptics, Key::RevLeds, Key::Lightbar],
-            Tab::Graphics => &[Key::Quality, Key::Shadows, Key::Aa, Key::Bloom, Key::MotionBlur, Key::Reflections, Key::Fog, Key::SpeedFx],
+            Tab::Graphics => &[Key::Fullscreen, Key::Quality, Key::Shadows, Key::Aa, Key::Bloom, Key::MotionBlur, Key::Reflections, Key::Fog, Key::SpeedFx],
             Tab::AudioVideo => &[Key::Volume],
             Tab::CameraHud => &[Key::Camera, Key::Fov],
             Tab::Hud => &[Key::Hud, Key::HudStyle, Key::HudMap, Key::HudRadar, Key::HudTyres, Key::HudGmeter, Key::HudPedals, Key::HudMotion, Key::HudAccent, Key::HudScale, Key::HudOpacity, Key::Units, Key::Help],
@@ -882,6 +894,7 @@ fn row(item: &Item, s: &Settings) -> (String, Control) {
                     ),
                 ),
                 Key::Volume => ("Volume do motor", slider(s.volume, 1.0)),
+                Key::Fullscreen => ("Tela cheia (F11)", Toggle(s.fullscreen)),
                 Key::Quality => ("Qualidade gráfica", Choice(["Baixa", "Média", "Alta", "Ultra", "Personalizada"][s.quality.clamp(0, 4) as usize].into())),
                 Key::Shadows => ("Sombras", Choice(["Desligadas", "Baixas", "Médias", "Altas", "Ultra"][s.shadow_q.clamp(0, 4) as usize].into())),
                 Key::Aa => ("Anti-serrilhado", Choice(["Desligado", "FXAA (leve)", "MSAA 4×"][s.aa.clamp(0, 2) as usize].into())),
@@ -958,6 +971,7 @@ fn change(k: Key, s: &mut Settings, dir: i32) {
             s.lightbar = opts[((i + dir).rem_euclid(3)) as usize].into();
         }
         Key::Volume => stepf(&mut s.volume, 0.05, 0.0, 1.0),
+        Key::Fullscreen => s.fullscreen = !s.fullscreen,
         Key::Quality => s.set_quality((s.quality.min(3) + dir).clamp(0, 3)),
         Key::Shadows => {
             stepi(&mut s.shadow_q, 0, 4);
@@ -1164,11 +1178,11 @@ fn enter(from: f32, delay: f32) -> (Enter, UiTransform) {
 /// A numbered blade: the number, the name, and a note on the right
 fn menu_button(p: &mut ChildSpawnerCommands, kit: &mut Kit, i: usize, num: usize, width: f32, delay: f32) {
     p.spawn((Node::default(), enter(-1.0, delay))).with_children(|w| {
-        w.spawn(item_bundle(i, RowStyle::Button, Node { width: Val::Px(width), height: Val::Px(62.0), flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(16.0), padding: UiRect::new(Val::Px(30.0), Val::Px(30.0), Val::Px(6.0), Val::Px(0.0)), ..default() }))
+        w.spawn(item_bundle(i, RowStyle::Button, Node { width: Val::Px(width), height: Val::Px(52.0), flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(16.0), padding: UiRect::new(Val::Px(28.0), Val::Px(28.0), Val::Px(5.0), Val::Px(0.0)), ..default() }))
             .with_children(|b| {
-                blade(b, kit, 16.0, SHADE, VOLT, 5.0, 1.0, BladeOf(i));
-                b.spawn((ItemNum(i), big(format!("{num:02}"), 20.0, VOLT), Node { width: Val::Px(26.0), ..default() }));
-                b.spawn((ItemLabel(i), big("", 38.0, TEXT), TextLayout::no_wrap()));
+                blade(b, kit, 14.0, SHADE, VOLT, 5.0, 1.0, BladeOf(i));
+                b.spawn((ItemNum(i), big(format!("{num:02}"), 18.0, VOLT), Node { width: Val::Px(24.0), ..default() }));
+                b.spawn((ItemLabel(i), big("", 32.0, TEXT), TextLayout::no_wrap()));
                 b.spawn(Node { flex_grow: 1.0, ..default() });
                 b.spawn((ValueText(i), txt("", 14.0, FontWeight::SEMIBOLD, SUB), TextLayout::no_wrap()));
             });
@@ -1555,7 +1569,7 @@ fn card(p: &mut ChildSpawnerCommands, kit: &mut Kit, i: usize, k: usize, chosen:
 
 /// The row of cards along the bottom
 fn card_row(root: &mut ChildSpawnerCommands, f: impl FnOnce(&mut ChildSpawnerCommands)) {
-    root.spawn(Node { position_type: PositionType::Absolute, left: Val::Px(56.0), right: Val::Px(540.0), bottom: Val::Px(74.0), flex_direction: FlexDirection::Row, align_items: AlignItems::FlexEnd, column_gap: Val::Px(18.0), ..default() }).with_children(f);
+    root.spawn(Node { position_type: PositionType::Absolute, left: Val::Px(56.0), right: Val::Px(520.0), bottom: Val::Px(74.0), flex_direction: FlexDirection::Row, align_items: AlignItems::FlexEnd, column_gap: Val::Px(12.0), ..default() }).with_children(f);
 }
 
 fn car_card(p: &mut ChildSpawnerCommands, kit: &mut Kit, i: usize, k: usize, car: &CarInfo, chosen: bool) {
@@ -1568,8 +1582,11 @@ fn car_card(p: &mut ChildSpawnerCommands, kit: &mut Kit, i: usize, k: usize, car
     ];
     let colour = class_colour(car.class);
     let short = car.id.split('-').next().unwrap_or(car.id).to_uppercase();
-    card(p, kit, i, k, chosen, 220.0, colour, |a, _| {
-        a.spawn((big(short, 96.0, TEXT), TextShadow { offset: Vec2::new(4.0, 4.0), color: INK.with_alpha(0.6) }));
+    let compact = cars().len() >= 5;
+    let width = if compact { 164.0 } else { 220.0 };
+    let art_size = if compact { 76.0 } else { 96.0 };
+    card(p, kit, i, k, chosen, width, colour, |a, _| {
+        a.spawn((big(short, art_size, TEXT), TextShadow { offset: Vec2::new(4.0, 4.0), color: INK.with_alpha(0.6) }));
         a.spawn((big(format!("#{:02}", k + 1), 16.0, TEXT.with_alpha(0.7)), Node { position_type: PositionType::Absolute, right: Val::Px(12.0), bottom: Val::Px(6.0), ..default() }));
     }, car.name, car.class, &stats);
 }
@@ -1677,10 +1694,16 @@ fn build(commands: &mut Commands, kit: &mut Kit, menu: &mut Menu, s: &Settings, 
                 // The name, big, a volt chip under it
                 root.spawn((Node { position_type: PositionType::Absolute, left: Val::Px(56.0), top: Val::Px(34.0), flex_direction: FlexDirection::Column, ..default() }, enter(-1.0, 0.0))).with_children(|t| {
                     t.spawn((big("MONZAIRE", 108.0, TEXT), TextShadow { offset: Vec2::new(5.0, 5.0), color: INK.with_alpha(0.7) }));
-                    t.spawn(Node { margin: UiRect::new(Val::Px(6.0), Val::Px(0.0), Val::Px(-14.0), Val::Px(0.0)), ..default() }).with_children(|g| tag(g, kit, "SIMULADOR DE CORRIDA", VOLT, INK, 19.0));
+                    t.spawn(Node { margin: UiRect::new(Val::Px(6.0), Val::Px(0.0), Val::Px(-14.0), Val::Px(0.0)), flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(12.0), ..default() }).with_children(|g| {
+                        tag(g, kit, "SIMULADOR DE CORRIDA", VOLT, INK, 19.0);
+                        g.spawn((Node { padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)), flex_direction: FlexDirection::Row, align_items: AlignItems::Center, column_gap: Val::Px(7.0), border: UiRect::all(Val::Px(1.0)), border_radius: BorderRadius::all(Val::Px(99.0)), ..default() }, BackgroundColor(Color::srgba(0.04, 0.05, 0.08, 0.78)), BorderColor::all(HAIR))).with_children(|p| {
+                            p.spawn((PadDot, Node { width: Val::Px(8.0), height: Val::Px(8.0), border_radius: BorderRadius::MAX, ..default() }, BackgroundColor(Color::srgba(0.6, 0.65, 0.75, 0.65))));
+                            p.spawn((PadLabel, txt("TECLADO · CONECTE UM CONTROLE", 11.0, FontWeight::BOLD, SUB)));
+                        });
+                    });
                 });
-                // The blades down the left
-                root.spawn(Node { position_type: PositionType::Absolute, left: Val::Px(56.0), top: Val::Px(214.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(10.0), ..default() }).with_children(|c| {
+                // The blades down the left (sized so all 8 fit cleanly above the ticker bar)
+                root.spawn(Node { position_type: PositionType::Absolute, left: Val::Px(56.0), top: Val::Px(186.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(7.0), ..default() }).with_children(|c| {
                     for (k, (i, it)) in items.iter().enumerate() {
                         if matches!(it, Item::Challenge) {
                             continue;
@@ -1878,6 +1901,12 @@ fn build(commands: &mut Commands, kit: &mut Kit, menu: &mut Menu, s: &Settings, 
 // Systems
 // ---------------------------------------------------------------------------------------------------------------------
 
+#[derive(Component)]
+struct PadDot;
+
+#[derive(Component)]
+struct PadLabel;
+
 pub fn plugin(app: &mut App) {
     app.init_resource::<Menu>()
         .init_resource::<Paused>()
@@ -1885,12 +1914,52 @@ pub fn plugin(app: &mut App) {
         .add_plugins(kit::plugin)
         .add_systems(PreStartup, load_font)
         .add_systems(OnEnter(AppState::Menu), enter_menu)
-        .add_systems(Update, (rebuild, navigate, refresh, animate, motion, news_tick, wipe, menu_shots).chain());
+        .add_systems(Update, (rebuild, navigate, refresh, pad_status, animate, motion, news_tick, wipe, menu_shots).chain());
 }
 
-fn enter_menu(mut menu: ResMut<Menu>) {
+fn pad_status(
+    pads: Query<Option<&Name>, With<Gamepad>>,
+    mut dots: Query<&mut BackgroundColor, With<PadDot>>,
+    mut labels: Query<&mut Text, With<PadLabel>>,
+) {
+    let first = pads.iter().next();
+    let (colour, text) = match first {
+        Some(name_opt) => {
+            let short = name_opt
+                .map(|n| {
+                    let s = n.as_str();
+                    if s.to_lowercase().contains("dualsense") {
+                        "DUALSENSE"
+                    } else if s.to_lowercase().contains("dualshock") {
+                        "DUALSHOCK"
+                    } else if s.to_lowercase().contains("xbox") {
+                        "XBOX"
+                    } else {
+                        "CONTROLE"
+                    }
+                })
+                .unwrap_or("CONTROLE");
+            (VOLT, format!("{short} CONECTADO"))
+        }
+        None => (Color::srgba(0.58, 0.62, 0.72, 0.65), "TECLADO · F11 TELA CHEIA".to_string()),
+    };
+    for mut d in &mut dots {
+        d.0 = colour;
+    }
+    for mut t in &mut labels {
+        if t.0 != text {
+            t.0 = text.clone();
+        }
+    }
+}
+
+fn enter_menu(mut menu: ResMut<Menu>, mut paused: ResMut<Paused>) {
     menu.screen = Screen::Main;
     menu.built = None;
+    menu.tab_focus = false;
+    menu.pressed = None;
+    menu.flash = None;
+    paused.0 = false;
 }
 
 fn open_screen(state: &AppState, paused: &Paused, menu: &Menu) -> Option<Screen> {
@@ -2111,6 +2180,7 @@ fn navigate(
         0
     };
     menu.stick_wait -= time.delta_secs();
+    let mut best_stick = Vec2::ZERO;
     for p in &pads {
         up |= p.just_pressed(GamepadButton::DPadUp);
         down |= p.just_pressed(GamepadButton::DPadDown);
@@ -2118,27 +2188,30 @@ fn navigate(
         right |= p.just_pressed(GamepadButton::DPadRight);
         ok |= p.just_pressed(GamepadButton::South);
         cancel |= p.just_pressed(GamepadButton::East) || p.just_pressed(GamepadButton::Start);
-        if p.just_pressed(GamepadButton::LeftTrigger) {
+        if p.just_pressed(GamepadButton::LeftTrigger) || p.just_pressed(GamepadButton::LeftTrigger2) {
             tab_dir = -1;
         }
-        if p.just_pressed(GamepadButton::RightTrigger) {
+        if p.just_pressed(GamepadButton::RightTrigger) || p.just_pressed(GamepadButton::RightTrigger2) {
             tab_dir = 1;
         }
         let st = p.left_stick();
-        if menu.stick_wait <= 0.0 && st.length() > 0.6 {
-            if st.y.abs() > st.x.abs() {
-                if st.y > 0.0 { up = true } else { down = true }
-            } else if st.x < 0.0 {
-                left = true
-            } else {
-                right = true
-            }
-            // Held: repeats, quicker after the first step
-            menu.stick_wait = if menu.stick_wait < -0.05 { 0.32 } else { 0.11 };
+        if st.length_squared() > best_stick.length_squared() {
+            best_stick = st;
         }
-        if st.length() < 0.3 {
-            menu.stick_wait = -1.0;
+    }
+    if menu.stick_wait <= 0.0 && best_stick.length() > 0.55 {
+        if best_stick.y.abs() > best_stick.x.abs() {
+            if best_stick.y > 0.0 { up = true } else { down = true }
+        } else if best_stick.x < 0.0 {
+            left = true
+        } else {
+            right = true
         }
+        // Held: repeats, quicker after the first step
+        menu.stick_wait = if menu.stick_wait < -0.05 { 0.32 } else { 0.11 };
+    }
+    if best_stick.length() < 0.3 {
+        menu.stick_wait = -1.0;
     }
     let mut clicked = None;
     for (inter, item) in &buttons {
@@ -2386,10 +2459,10 @@ fn refresh(
             },
             Detail::SectorTurns(k) => track.sector_turns.get(*k).cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| "—".into()),
             Detail::Model => {
-                if crate::car_model::cars_dir().join(car.id).join("car.json").exists() {
-                    "Modelo 3D importado".into()
+                if crate::paths::find_car_model_dir(car.id).is_some() {
+                    "Modelo 3D pronto".into()
                 } else {
-                    "Modelo 3D ainda não importado: usa um corpo provisório".into()
+                    "Modelo 3D procedural".into()
                 }
             }
         };
@@ -2639,14 +2712,14 @@ fn menu_shots(mut commands: Commands, time: Res<Time>, mut menu: ResMut<Menu>, m
     // (screen, focus: 99 leaves it where it lands, news card)
     let screens = [
         (Screen::Main, 0usize, 0usize),
-        (Screen::Main, 3, 2),
-        (Screen::Main, 7, 4),
-        (Screen::Career, 99, 0),
-        (Screen::Car, 99, 0),
+        (Screen::Car, 1, 0),
+        (Screen::Car, 2, 0),
+        (Screen::Car, 3, 0),
+        (Screen::Car, 4, 0),
+        (Screen::Car, 5, 0),
         (Screen::Track, 99, 0),
         (Screen::Race, 99, 0),
         (Screen::Settings(Tab::Driving), 99, 0),
-        (Screen::Settings(Tab::Hud), 99, 0),
         (Screen::Pause, 0, 0),
     ];
     let now = time.elapsed_secs_f64();
@@ -2679,7 +2752,8 @@ fn menu_shots(mut commands: Commands, time: Res<Time>, mut menu: ResMut<Menu>, m
         }
     }
     step.0 += 1;
-    step.1 = now + 2.0;
+    let wait = if k < screens.len() && screens[k].0 == Screen::Car { 4.0 } else { 2.0 };
+    step.1 = now + wait;
 }
 
 /// The menu's cameras go when a session starts

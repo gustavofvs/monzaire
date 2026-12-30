@@ -7,3 +7,9 @@ sim-js/tests/.realism.cjs
 # The converter builds circuits here while it works
 converter/public/tracks/*/
 sim-js/tests/.scenarios.cjs
+
+# Tauri launcher frontend & Rust build outputs
+launcher/node_modules/
+launcher/dist/
+launcher/src-tauri/target/
+launcher/src-tauri/gen/

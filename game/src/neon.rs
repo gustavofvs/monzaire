@@ -100,13 +100,25 @@ struct MapRival(usize);
 #[derive(Component)]
 struct MapMe;
 
+#[derive(Resource, Default)]
+pub struct NeonState {
+    built: Option<bool>,
+    xf: Option<(Vec2, f32, Vec2)>,
+}
+
 /// The HUD, built once per style change
-fn build(mut commands: Commands, settings: Res<Settings>, circuit: Res<Circuit>, roots: Query<Entity, With<HudRoot>>, mut built: Local<Option<bool>>) {
+fn build(mut commands: Commands, settings: Res<Settings>, circuit: Res<Circuit>, roots: Query<Entity, With<HudRoot>>, state: Option<ResMut<NeonState>>) {
     let want = on(&settings);
-    if *built == Some(want) && (roots.iter().next().is_some() == want) {
+    let cur = state.as_ref().and_then(|s| s.built);
+    if cur == Some(want) && (roots.iter().next().is_some() == want) {
         return;
     }
-    *built = Some(want);
+    if let Some(mut s) = state {
+        s.built = Some(want);
+        s.xf = None;
+    } else {
+        commands.insert_resource(NeonState { built: Some(want), xf: None });
+    }
     for e in &roots {
         commands.entity(e).despawn();
     }
@@ -114,7 +126,7 @@ fn build(mut commands: Commands, settings: Res<Settings>, circuit: Res<Circuit>,
         return;
     }
     commands
-        .spawn((HudRoot, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, Pickable::IGNORE, GlobalZIndex(4)))
+        .spawn((crate::SessionEntity, HudRoot, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, Pickable::IGNORE, GlobalZIndex(4)))
         .with_children(|root| {
             // ---- Place and the cars round you, top left ----
             root.spawn((PlacePanel, panel(UiRect::left(Val::Px(3.0)), Node { position_type: PositionType::Absolute, left: Val::Px(36.0), top: Val::Px(30.0), width: Val::Px(250.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(4.0), ..default() }))).with_children(|p| {
@@ -374,11 +386,14 @@ fn list(
 }
 
 #[allow(clippy::type_complexity)]
-fn minimap(settings: Res<Settings>, car: Res<CarState>, circuit: Res<Circuit>, race: Option<Res<Race>>, mut me: Query<&mut Node, (With<MapMe>, Without<MapRival>)>, mut rivals: Query<(&MapRival, &mut Node, &mut BackgroundColor), Without<MapMe>>, mut xf: Local<Option<(Vec2, f32, Vec2)>>) {
+fn minimap(settings: Res<Settings>, car: Res<CarState>, circuit: Res<Circuit>, race: Option<Res<Race>>, mut me: Query<&mut Node, (With<MapMe>, Without<MapRival>)>, mut rivals: Query<(&MapRival, &mut Node, &mut BackgroundColor), Without<MapMe>>, state: Option<ResMut<NeonState>>) {
     if !on(&settings) {
         return;
     }
-    let xf = *xf.get_or_insert_with(|| fit_xf(&circuit));
+    let xf = match state {
+        Some(mut s) => *s.xf.get_or_insert_with(|| fit_xf(&circuit)),
+        None => fit_xf(&circuit),
+    };
     if let Ok(mut n) = me.single_mut() {
         let q = to_map(xf, car.position);
         n.left = Val::Px(q.x - 6.0);
@@ -450,7 +465,7 @@ fn countdown(
     }
     if roots.is_empty() {
         commands
-            .spawn((Count, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), justify_content: JustifyContent::Center, align_items: AlignItems::Center, flex_direction: FlexDirection::Column, row_gap: Val::Px(16.0), padding: UiRect::bottom(Val::Px(120.0)), ..default() }, Pickable::IGNORE, GlobalZIndex(8)))
+            .spawn((crate::SessionEntity, Count, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), justify_content: JustifyContent::Center, align_items: AlignItems::Center, flex_direction: FlexDirection::Column, row_gap: Val::Px(16.0), padding: UiRect::bottom(Val::Px(120.0)), ..default() }, Pickable::IGNORE, GlobalZIndex(8)))
             .with_children(|c| {
                 c.spawn((CountFrame, Node { min_width: Val::Px(220.0), height: Val::Px(220.0), padding: UiRect::horizontal(Val::Px(30.0)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, border: UiRect::all(Val::Px(4.0)), ..default() }, BackgroundColor(PANEL), BorderColor::all(WHITE), UiTransform::IDENTITY)).with_children(|f| {
                     f.spawn((CountText, t("", 170.0, FontWeight::BOLD, WHITE)));
