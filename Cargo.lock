@@ -4138,7 +4138,7 @@ dependencies = [
 
 [[package]]
 name = "monzaire"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bevy",
  "block2 0.6.2",
@@ -4155,7 +4155,7 @@ dependencies = [
 
 [[package]]
 name = "monzaire-launcher"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "eframe",
  "flate2",
@@ -4169,7 +4169,7 @@ dependencies = [
 
 [[package]]
 name = "monzaire_physics"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "glam 0.30.10",
 ]

@@ -1,8 +1,10 @@
-//! Monzaire Launcher: cross-platform installer, updater and game launcher for macOS, Windows and Linux.
-//! Downloads the matching native release bundle (including bundled Node.js runtime and redistributable cars/tracks),
-//! extracts it, writes a desktop/app shortcut and launches the simulator. Supports `--cli` for headless installs.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! Monzaire Launcher: studio-grade cross-platform installer, updater and game launcher (macOS, Windows, Linux).
+//! Inspired by the Brixell dark studio aesthetic: sidebar + topbar (`#14161B`), canvas (`#1C1F28`), rounded cards
+//! (`#1A1D24`), Cobalt Blue (`#2F6BFF`) actions and Racing Volt (`#CCFF00`) status indicators.
+//! Zero terminal/CMD windows on launch; creates native `Monzaire.app` on macOS, `.lnk` on Windows, `.desktop` on Linux.
 
-use eframe::egui;
+use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Margin, RichText, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -10,9 +12,38 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 const REPO: &str = "gustavofvs/monzaire";
 const API_LATEST: &str = "https://api.github.com/repos/gustavofvs/monzaire/releases/latest";
+
+// ---- Brixell Dark Studio Palette ----
+const SIDEBAR_BG: Color32 = Color32::from_rgb(20, 22, 27);      // #14161B
+const CANVAS_BG: Color32 = Color32::from_rgb(28, 31, 40);       // #1C1F28
+const CARD_BG: Color32 = Color32::from_rgb(26, 29, 36);         // #1A1D24
+const CARD_HOVER: Color32 = Color32::from_rgb(33, 37, 47);      // #21252F
+const BORDER: Color32 = Color32::from_rgb(43, 48, 61);          // #2B303D
+const DIVIDER: Color32 = Color32::from_rgb(37, 41, 52);         // #252934
+const COBALT: Color32 = Color32::from_rgb(47, 107, 255);        // #2F6BFF
+const COBALT_SOFT: Color32 = Color32::from_rgba_premultiplied(12, 27, 64, 96);
+const VOLT: Color32 = Color32::from_rgb(204, 255, 0);           // #CCFF00
+const GREEN: Color32 = Color32::from_rgb(34, 197, 94);
+const ORANGE: Color32 = Color32::from_rgb(249, 115, 22);
+const RED: Color32 = Color32::from_rgb(239, 68, 68);
+const TEXT_PRI: Color32 = Color32::from_rgb(243, 245, 249);     // #F3F5F9
+const TEXT_SEC: Color32 = Color32::from_rgb(154, 163, 181);     // #9AA3B5
+const TEXT_MUTED: Color32 = Color32::from_rgb(102, 112, 133);   // #667085
+
+const INTER_TTF: &[u8] = include_bytes!("../../game/assets/fonts/Inter.ttf");
+const BARLOW_TTF: &[u8] = include_bytes!("../../game/assets/fonts/BarlowCondensed-Bold.ttf");
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Home,
+    Garage,
+    Mods,
+    Settings,
+}
 
 #[derive(Deserialize, Debug, Clone)]
 struct ReleaseAsset {
@@ -42,8 +73,11 @@ struct InstalledMeta {
 struct Status {
     phase: String,
     progress: f32,
+    speed_mbs: f32,
     busy: bool,
+    checking: bool,
     error: Option<String>,
+    notice: Option<String>,
     latest: Option<Release>,
     installed: Option<InstalledMeta>,
 }
@@ -51,15 +85,77 @@ struct Status {
 impl Default for Status {
     fn default() -> Self {
         Self {
-            phase: "Verificando última versão no GitHub...".into(),
+            phase: "Consultando última versão...".into(),
             progress: 0.0,
+            speed_mbs: 0.0,
             busy: false,
+            checking: true,
             error: None,
+            notice: None,
             latest: None,
             installed: None,
         }
     }
 }
+
+struct CarCard {
+    slot: &'static str,
+    color: Color32,
+    id: &'static str,
+    name: &'static str,
+    class: &'static str,
+    power: &'static str,
+    weight: &'static str,
+    vmax: &'static str,
+    desc: &'static str,
+}
+
+const GARAGE_CARS: [CarCard; 4] = [
+    CarCard {
+        slot: "1",
+        color: Color32::from_rgb(16, 185, 129),
+        id: "m3-g80",
+        name: "M3 Competition (G80)",
+        class: "Sedã Esportivo · 3D GLB",
+        power: "510 cv",
+        weight: "1805 kg",
+        vmax: "300 km/h",
+        desc: "Motor S58 3.0L biturbo I6 com estralos reais (pops, bangs, crackles e upshift crack) e 4 ponteiras com labaredas.",
+    },
+    CarCard {
+        slot: "2",
+        color: Color32::from_rgb(59, 130, 246),
+        id: "lc26",
+        name: "F1 2026 (LC26)",
+        class: "Fórmula 1 · CC BY 4.0",
+        power: "750 kW",
+        weight: "768 kg",
+        vmax: "345 km/h",
+        desc: "Modelo 3D original de alta fidelidade por Nimaxo com aerodinâmica ativa (modo reta) e híbrido ERS.",
+    },
+    CarCard {
+        slot: "3",
+        color: Color32::from_rgb(239, 68, 68),
+        id: "lmh-499",
+        name: "Hypercar 499",
+        class: "Le Mans Hypercar · 3D GLB",
+        power: "500 kW",
+        weight: "1110 kg",
+        vmax: "340 km/h",
+        desc: "Protótipo fechado de endurance esculpido com tração híbrida AWD acima de 190 km/h e barbatana dorsal.",
+    },
+    CarCard {
+        slot: "4",
+        color: Color32::from_rgb(249, 115, 22),
+        id: "sr3-xxr",
+        name: "SR3 XXR",
+        class: "Protótipo de Clube · 3D GLB",
+        power: "232 cv",
+        weight: "742 kg",
+        vmax: "245 km/h",
+        desc: "Cockpit aberto leve com asa traseira swan-neck, motor aspirado 10.500 rpm e resposta cirúrgica em curva.",
+    },
+];
 
 fn platform_tag() -> &'static str {
     if cfg!(target_os = "macos") {
@@ -68,6 +164,15 @@ fn platform_tag() -> &'static str {
         "windows-x64"
     } else {
         "linux-x64"
+    }
+}
+
+fn platform_label() -> &'static str {
+    match platform_tag() {
+        "macos-arm64" => "macOS arm64",
+        "macos-x64" => "macOS x64",
+        "windows-x64" => "Windows x64",
+        _ => "Linux x64",
     }
 }
 
@@ -131,6 +236,20 @@ fn read_installed(install_dir: &Path) -> Option<InstalledMeta> {
     serde_json::from_str(&text).ok()
 }
 
+fn list_local_entries(sub: &str, marker: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let dir = user_mods_dir().join(sub);
+    if let Ok(rd) = fs::read_dir(dir) {
+        for e in rd.flatten() {
+            if e.path().join(marker).exists() {
+                out.push(e.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 fn find_asset(release: &Release) -> Option<ReleaseAsset> {
     let tag = platform_tag();
     let expected = format!("Monzaire-{tag}");
@@ -171,7 +290,8 @@ fn download_and_install(release: &Release, install_dir: &Path, status: &Arc<Mute
     {
         let mut s = status.lock().unwrap();
         s.phase = format!("Baixando {} ({:.1} MB)...", asset.name, asset.size as f64 / 1_048_576.0);
-        s.progress = 0.0;
+        s.progress = 0.02;
+        s.speed_mbs = 0.0;
     }
 
     let tmp_dir = std::env::temp_dir().join("monzaire-launcher");
@@ -188,6 +308,7 @@ fn download_and_install(release: &Release, install_dir: &Path, status: &Arc<Mute
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     let mut done = 0u64;
+    let t0 = Instant::now();
     loop {
         let n = reader.read(&mut buf).map_err(|e| format!("Erro lendo stream: {e}"))?;
         if n == 0 {
@@ -196,14 +317,21 @@ fn download_and_install(release: &Release, install_dir: &Path, status: &Arc<Mute
         file.write_all(&buf[..n]).map_err(|e| format!("Erro gravando disco: {e}"))?;
         hasher.update(&buf[..n]);
         done += n as u64;
+        let elapsed = t0.elapsed().as_secs_f32().max(0.05);
         if let Ok(mut s) = status.lock() {
             s.progress = (done as f32 / total as f32).clamp(0.0, 0.85);
-            s.phase = format!("Baixando... {:.1} / {:.1} MB", done as f64 / 1_048_576.0, total as f64 / 1_048_576.0);
+            s.speed_mbs = (done as f32 / 1_048_576.0) / elapsed;
+            s.phase = format!("Baixando {:.1} / {:.1} MB  ({:.1} MB/s)", done as f64 / 1_048_576.0, total as f64 / 1_048_576.0, s.speed_mbs);
         }
     }
     drop(file);
 
     if let Some(expected) = sums.get(&asset.name) {
+        {
+            let mut s = status.lock().unwrap();
+            s.phase = "Verificando integridade SHA-256...".into();
+            s.progress = 0.87;
+        }
         let actual = format!("{:x}", hasher.finalize());
         if &actual != expected {
             let _ = fs::remove_file(&archive_path);
@@ -213,8 +341,8 @@ fn download_and_install(release: &Release, install_dir: &Path, status: &Arc<Mute
 
     {
         let mut s = status.lock().unwrap();
-        s.phase = "Extraindo arquivos...".into();
-        s.progress = 0.88;
+        s.phase = "Extraindo pacote e preparando atalho...".into();
+        s.progress = 0.92;
     }
 
     if install_dir.exists() {
@@ -246,8 +374,6 @@ fn download_and_install(release: &Release, install_dir: &Path, status: &Arc<Mute
         }
     }
     let _ = fs::remove_file(&archive_path);
-
-    // Flatten single nested folder if archive wrapped everything in `Monzaire-<platform>/`
     flatten_single_subdir(install_dir)?;
 
     #[cfg(unix)]
@@ -267,12 +393,14 @@ fn download_and_install(release: &Release, install_dir: &Path, status: &Arc<Mute
     fs::write(install_dir.join("version.json"), serde_json::to_string_pretty(&meta).unwrap_or_default())
         .map_err(|e| format!("Erro salvando version.json: {e}"))?;
 
-    let _ = create_shortcut(install_dir);
+    let _ = create_shortcut(install_dir, &release.tag_name);
 
     let mut s = status.lock().unwrap();
     s.installed = Some(meta);
     s.progress = 1.0;
-    s.phase = format!("Monzaire {} instalado com sucesso!", release.tag_name);
+    s.speed_mbs = 0.0;
+    s.phase = format!("Monzaire {} instalado e pronto!", release.tag_name);
+    s.notice = Some("Atalho nativo criado sem abrir terminal/CMD.".into());
     Ok(())
 }
 
@@ -294,21 +422,42 @@ fn flatten_single_subdir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn create_shortcut(install_dir: &Path) -> Result<(), String> {
+/// Create a native OS shortcut that never flashes a CMD or Terminal.app window.
+fn create_shortcut(install_dir: &Path, tag: &str) -> Result<(), String> {
     let bin = game_binary(install_dir);
     #[cfg(target_os = "macos")]
     {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let cmd_path = PathBuf::from(home).join("Applications/Jogar Monzaire.command");
-        let body = format!("#!/bin/sh\nexec \"{}\"\n", bin.display());
-        fs::write(&cmd_path, body).map_err(|e| e.to_string())?;
         use std::os::unix::fs::PermissionsExt;
-        let mut perm = fs::metadata(&cmd_path).map_err(|e| e.to_string())?.permissions();
+        let home = std::env::var("HOME").unwrap_or_default();
+        let app_dir = PathBuf::from(home).join("Applications/Monzaire.app");
+        let _ = fs::remove_dir_all(&app_dir);
+        let macos_dir = app_dir.join("Contents/MacOS");
+        fs::create_dir_all(&macos_dir).map_err(|e| e.to_string())?;
+        let ver = tag.trim_start_matches('v');
+        let plist = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+<plist version=\"1.0\"><dict>\n\
+<key>CFBundleExecutable</key><string>Monzaire</string>\n\
+<key>CFBundleIdentifier</key><string>com.monzaire.game</string>\n\
+<key>CFBundleName</key><string>Monzaire</string>\n\
+<key>CFBundleDisplayName</key><string>Monzaire</string>\n\
+<key>CFBundlePackageType</key><string>APPL</string>\n\
+<key>CFBundleVersion</key><string>{tag}</string>\n\
+<key>CFBundleShortVersionString</key><string>{ver}</string>\n\
+<key>NSHighResolutionCapable</key><true/>\n\
+</dict></plist>\n"
+        );
+        fs::write(app_dir.join("Contents/Info.plist"), plist).map_err(|e| e.to_string())?;
+        let launcher_sh = macos_dir.join("Monzaire");
+        fs::write(&launcher_sh, format!("#!/bin/sh\ncd \"{}\" && exec \"{}\"\n", install_dir.display(), bin.display())).map_err(|e| e.to_string())?;
+        let mut perm = fs::metadata(&launcher_sh).map_err(|e| e.to_string())?.permissions();
         perm.set_mode(0o755);
-        fs::set_permissions(&cmd_path, perm).map_err(|e| e.to_string())?;
+        fs::set_permissions(&launcher_sh, perm).map_err(|e| e.to_string())?;
     }
     #[cfg(target_os = "linux")]
     {
+        let _ = tag;
         let home = std::env::var("HOME").unwrap_or_default();
         let apps = PathBuf::from(home).join(".local/share/applications");
         fs::create_dir_all(&apps).map_err(|e| e.to_string())?;
@@ -321,6 +470,8 @@ fn create_shortcut(install_dir: &Path) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        let _ = tag;
         if let Ok(profile) = std::env::var("USERPROFILE") {
             let lnk = PathBuf::from(profile).join("Desktop").join("Monzaire.lnk");
             let ps = format!(
@@ -329,21 +480,23 @@ fn create_shortcut(install_dir: &Path) -> Result<(), String> {
                 bin.display().to_string().replace('\'', "''"),
                 install_dir.display().to_string().replace('\'', "''"),
             );
-            let _ = Command::new("powershell").args(["-NoProfile", "-Command", &ps]).status();
+            let _ = Command::new("powershell").args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps]).creation_flags(0x0800_0000).status();
         }
     }
     Ok(())
 }
 
-fn launch_game(install_dir: &Path) -> Result<(), String> {
+fn launch_game(install_dir: &Path, direct_highway: bool) -> Result<(), String> {
     let bin = game_binary(install_dir);
     if !bin.exists() {
-        return Err("Executável não encontrado. Instale o Monzaire primeiro.".into());
+        return Err("Executável não encontrado. Clique em Instalar primeiro.".into());
     }
-    Command::new(bin)
-        .current_dir(install_dir)
-        .spawn()
-        .map_err(|e| format!("Falha ao abrir o Monzaire: {e}"))?;
+    let mut cmd = Command::new(bin);
+    cmd.current_dir(install_dir);
+    if direct_highway {
+        cmd.env("MONZAIRE_CAR", "m3-g80").env("MONZAIRE_TRACK", "rodovia-anel").env("MONZAIRE_COSTURA", "1");
+    }
+    cmd.spawn().map_err(|e| format!("Falha ao abrir o Monzaire: {e}"))?;
     Ok(())
 }
 
@@ -357,157 +510,426 @@ fn open_folder(dir: &Path) {
     let _ = Command::new("xdg-open").arg(dir).spawn();
 }
 
+fn setup_fonts_and_style(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+    fonts.font_data.insert("inter".into(), FontData::from_static(INTER_TTF).into());
+    fonts.font_data.insert("barlow".into(), FontData::from_static(BARLOW_TTF).into());
+    fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "inter".into());
+    fonts.families.insert(FontFamily::Name("display".into()), vec!["barlow".into(), "inter".into()]);
+    ctx.set_fonts(fonts);
+
+    let mut style = (*ctx.style()).clone();
+    let mut v = egui::Visuals::dark();
+    v.panel_fill = CANVAS_BG;
+    v.window_fill = CARD_BG;
+    v.extreme_bg_color = SIDEBAR_BG;
+    v.faint_bg_color = CARD_HOVER;
+    v.override_text_color = Some(TEXT_PRI);
+    v.widgets.noninteractive.bg_fill = CARD_BG;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    v.widgets.inactive.bg_fill = Color32::from_rgb(32, 36, 46);
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    v.widgets.inactive.corner_radius = CornerRadius::same(7);
+    v.widgets.hovered.bg_fill = Color32::from_rgb(42, 47, 60);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, COBALT);
+    v.widgets.hovered.corner_radius = CornerRadius::same(7);
+    v.widgets.active.bg_fill = COBALT;
+    v.widgets.active.corner_radius = CornerRadius::same(7);
+    style.visuals = v;
+    style.spacing.item_spacing = Vec2::new(8.0, 8.0);
+    ctx.set_style(style);
+}
+
 struct LauncherApp {
+    tab: Tab,
     install_dir: String,
+    direct_highway: bool,
     status: Arc<Mutex<Status>>,
 }
 
 impl LauncherApp {
-    fn new() -> Self {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        setup_fonts_and_style(&cc.egui_ctx);
         let dir = default_install_dir();
         let installed = read_installed(&dir);
         let status = Arc::new(Mutex::new(Status { installed, ..Default::default() }));
-        let st = status.clone();
-        std::thread::spawn(move || {
-            match fetch_latest() {
-                Ok(rel) => {
-                    let mut s = st.lock().unwrap();
-                    s.phase = format!("Última versão disponível: {}", rel.tag_name);
-                    s.latest = Some(rel);
-                }
-                Err(e) => {
-                    let mut s = st.lock().unwrap();
-                    s.error = Some(e);
-                    s.phase = "Não foi possível consultar atualizações.".into();
-                }
+        let app = Self { tab: Tab::Home, install_dir: dir.to_string_lossy().into_owned(), direct_highway: false, status };
+        app.check_updates();
+        app
+    }
+
+    fn check_updates(&self) {
+        let st = self.status.clone();
+        if let Ok(mut s) = st.lock() {
+            s.checking = true;
+            s.error = None;
+        }
+        std::thread::spawn(move || match fetch_latest() {
+            Ok(rel) => {
+                let mut s = st.lock().unwrap();
+                s.checking = false;
+                s.phase = format!("Release {} pronta para jogar", rel.tag_name);
+                s.latest = Some(rel);
+            }
+            Err(e) => {
+                let mut s = st.lock().unwrap();
+                s.checking = false;
+                s.error = Some(e);
+                s.phase = "Sem conexão com o GitHub.".into();
             }
         });
-        Self { install_dir: dir.to_string_lossy().into_owned(), status }
     }
+
+    fn start_install(&self, rel: Release) {
+        let st_arc = self.status.clone();
+        let target = PathBuf::from(&self.install_dir);
+        {
+            let mut s = st_arc.lock().unwrap();
+            s.busy = true;
+            s.error = None;
+            s.notice = None;
+            s.progress = 0.01;
+        }
+        std::thread::spawn(move || {
+            let res = download_and_install(&rel, &target, &st_arc);
+            let mut s = st_arc.lock().unwrap();
+            s.busy = false;
+            if let Err(e) = res {
+                s.error = Some(e);
+                s.phase = "Instalação interrompida.".into();
+            }
+        });
+    }
+}
+
+fn studio_card() -> egui::Frame {
+    egui::Frame::NONE
+        .fill(CARD_BG)
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(16))
+}
+
+fn pill(ui: &mut egui::Ui, label: &str, fg: Color32, bg: Color32, border: Color32) {
+    egui::Frame::NONE
+        .fill(bg)
+        .stroke(Stroke::new(1.0_f32, border))
+        .corner_radius(CornerRadius::same(99))
+        .inner_margin(Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            ui.label(RichText::new(label).size(11.5).strong().color(fg));
+        });
+}
+
+fn display_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, FontFamily::Name("display".into()))
 }
 
 impl eframe::App for LauncherApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let bg = egui::Color32::from_rgb(8, 10, 15);
-        let panel = egui::Color32::from_rgb(16, 20, 29);
-        let volt = egui::Color32::from_rgb(204, 255, 0);
-        let sub = egui::Color32::from_rgb(165, 176, 195);
-        let red = egui::Color32::from_rgb(255, 70, 70);
-
         let st = self.status.lock().unwrap().clone();
-        if st.busy || st.latest.is_none() && st.error.is_none() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        if st.busy || st.checking {
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
         }
 
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = bg;
-        visuals.override_text_color = Some(egui::Color32::from_rgb(246, 248, 252));
-        ctx.set_visuals(visuals);
+        let dir_path = PathBuf::from(&self.install_dir);
+        let has_bin = game_binary(&dir_path).exists();
+        let needs_update = match (&st.installed, &st.latest) {
+            (Some(i), Some(l)) => i.version != l.tag_name,
+            (None, Some(_)) => true,
+            _ => false,
+        };
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.colored_label(volt, egui::RichText::new("///").size(28.0).strong());
-                ui.label(egui::RichText::new("MONZAIRE LAUNCHER").size(28.0).strong());
-            });
-            ui.colored_label(sub, format!("Plataforma detectada: {}  ·  Repositório: {REPO}", platform_tag()));
-            ui.add_space(14.0);
+        // ---- Top Bar (Brixell-style 54px studio header) ----
+        egui::TopBottomPanel::top("header")
+            .exact_height(54.0)
+            .frame(egui::Frame::NONE.fill(SIDEBAR_BG).stroke(Stroke::new(1.0_f32, DIVIDER)).inner_margin(Margin::symmetric(18, 0)))
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.label(RichText::new("///").font(display_font(22.0)).color(COBALT));
+                    ui.label(RichText::new("MONZAIRE").font(display_font(22.0)).color(TEXT_PRI));
+                    ui.add_space(24.0);
 
-            egui::Frame::NONE
-                .fill(panel)
-                .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgba_unmultiplied(204, 255, 0, 90)))
-                .inner_margin(egui::Margin::same(16))
-                .corner_radius(egui::CornerRadius::same(6))
-                .show(ui, |ui| {
-                    let installed_ver = st.installed.as_ref().map(|m| m.version.as_str()).unwrap_or("não instalado");
-                    let latest_ver = st.latest.as_ref().map(|r| r.tag_name.as_str()).unwrap_or("...");
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Instalado:").color(sub));
-                        ui.strong(installed_ver);
-                        ui.add_space(20.0);
-                        ui.label(egui::RichText::new("Última release:").color(sub));
-                        ui.colored_label(volt, egui::RichText::new(latest_ver).strong());
-                    });
-                    ui.add_space(10.0);
-                    ui.label(egui::RichText::new("Pasta de instalação:").color(sub));
-                    ui.add_enabled(!st.busy, egui::TextEdit::singleline(&mut self.install_dir).desired_width(f32::INFINITY));
-                    ui.add_space(12.0);
-
-                    if st.busy || st.progress > 0.0 {
-                        ui.add(egui::ProgressBar::new(st.progress).fill(volt).text(&st.phase));
-                    } else {
-                        ui.colored_label(sub, &st.phase);
-                    }
-                    if let Some(err) = &st.error {
-                        ui.add_space(6.0);
-                        ui.colored_label(red, err);
-                    }
-                    if let Some(rel) = &st.latest {
-                        if !rel.body.trim().is_empty() {
-                            ui.add_space(8.0);
-                            egui::ScrollArea::vertical().max_height(88.0).show(ui, |ui| {
-                                ui.colored_label(sub, rel.body.trim());
-                            });
+                    for (tab, label) in [(Tab::Home, "Início"), (Tab::Garage, "Garagem"), (Tab::Mods, "Mods"), (Tab::Settings, "Ajustes")] {
+                        let active = self.tab == tab;
+                        let text = RichText::new(label).size(13.5).strong().color(if active { TEXT_PRI } else { TEXT_SEC });
+                        let btn = egui::Button::new(text)
+                            .fill(if active { COBALT_SOFT } else { Color32::TRANSPARENT })
+                            .stroke(if active { Stroke::new(1.0_f32, COBALT) } else { Stroke::NONE })
+                            .corner_radius(CornerRadius::same(7))
+                            .min_size(Vec2::new(76.0, 32.0));
+                        if ui.add(btn).clicked() {
+                            self.tab = tab;
                         }
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (status_txt, fg, bg, bd) = if st.busy {
+                            ("Instalando...", COBALT, COBALT_SOFT, COBALT)
+                        } else if has_bin && !needs_update {
+                            ("● Pronto", VOLT, Color32::from_rgba_unmultiplied(40, 52, 8, 90), Color32::from_rgba_unmultiplied(204, 255, 0, 120))
+                        } else if has_bin && needs_update {
+                            ("↑ Atualização", COBALT, COBALT_SOFT, COBALT)
+                        } else {
+                            ("Não instalado", ORANGE, Color32::from_rgba_unmultiplied(70, 32, 8, 90), ORANGE)
+                        };
+                        pill(ui, status_txt, fg, bg, bd);
+                        pill(ui, platform_label(), TEXT_SEC, CARD_BG, BORDER);
+                    });
+                });
+            });
+
+        // ---- Left Studio Sidebar (258px, Brixell filament-slot vibe) ----
+        egui::SidePanel::left("sidebar")
+            .exact_width(258.0)
+            .resizable(false)
+            .frame(egui::Frame::NONE.fill(SIDEBAR_BG).stroke(Stroke::new(1.0_f32, DIVIDER)).inner_margin(Margin::same(16)))
+            .show(ctx, |ui| {
+                ui.label(RichText::new("INSTALAÇÃO").size(11.0).strong().color(TEXT_MUTED));
+                ui.add_space(4.0);
+                studio_card().inner_margin(Margin::same(12)).show(ui, |ui| {
+                    let inst = st.installed.as_ref().map(|m| m.version.as_str()).unwrap_or("—");
+                    let lat = st.latest.as_ref().map(|r| r.tag_name.as_str()).unwrap_or("...");
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Local").size(12.5).color(TEXT_SEC));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(inst).size(12.5).strong().color(TEXT_PRI));
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("GitHub").size(12.5).color(TEXT_SEC));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(lat).size(12.5).strong().color(VOLT));
+                        });
+                    });
+                    ui.add_space(4.0);
+                    if ui.add_enabled(!st.checking && !st.busy, egui::Button::new(RichText::new("Verificar atualizações").size(12.0)).min_size(Vec2::new(ui.available_width(), 28.0))).clicked() {
+                        self.check_updates();
                     }
                 });
 
-            ui.add_space(16.0);
-            let dir_path = PathBuf::from(&self.install_dir);
-            let has_bin = game_binary(&dir_path).exists();
-            let needs_update = match (&st.installed, &st.latest) {
-                (Some(inst), Some(lat)) => inst.version != lat.tag_name,
-                (None, Some(_)) => true,
-                _ => false,
-            };
-
-            ui.horizontal(|ui| {
-                if has_bin && !st.busy {
-                    let btn = egui::Button::new(egui::RichText::new("JOGAR AGORA").color(egui::Color32::BLACK).strong().size(15.0))
-                        .fill(volt)
-                        .min_size(egui::vec2(170.0, 42.0));
-                    if ui.add(btn).clicked() {
-                        if let Err(e) = launch_game(&dir_path) {
-                            self.status.lock().unwrap().error = Some(e);
-                        }
-                    }
+                ui.add_space(16.0);
+                ui.label(RichText::new("CARROS 3D INCLUSOS").size(11.0).strong().color(TEXT_MUTED));
+                ui.add_space(4.0);
+                for car in &GARAGE_CARS {
+                    egui::Frame::NONE
+                        .fill(CARD_BG)
+                        .stroke(Stroke::new(1.0_f32, BORDER))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                egui::Frame::NONE
+                                    .fill(car.color)
+                                    .corner_radius(CornerRadius::same(5))
+                                    .inner_margin(Margin::symmetric(8, 3))
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new(car.slot).size(11.5).strong().color(Color32::WHITE));
+                                    });
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    ui.label(RichText::new(car.name).size(12.5).strong().color(TEXT_PRI));
+                                    ui.label(RichText::new(car.power).size(11.0).color(TEXT_MUTED));
+                                });
+                            });
+                        });
                 }
 
-                if let Some(rel) = st.latest.clone() {
-                    let label = if has_bin {
-                        if needs_update { format!("ATUALIZAR PARA {}", rel.tag_name) } else { "REINSTALAR".into() }
-                    } else {
-                        format!("INSTALAR {}", rel.tag_name)
-                    };
-                    let btn = egui::Button::new(egui::RichText::new(label).color(if has_bin { egui::Color32::WHITE } else { egui::Color32::BLACK }).strong().size(14.0))
-                        .fill(if has_bin { panel } else { volt })
-                        .min_size(egui::vec2(190.0, 42.0));
-                    if ui.add_enabled(!st.busy, btn).clicked() {
-                        let st_arc = self.status.clone();
-                        let target = dir_path.clone();
-                        {
-                            let mut s = st_arc.lock().unwrap();
-                            s.busy = true;
-                            s.error = None;
-                            s.progress = 0.01;
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    if ui.add(egui::Button::new(RichText::new("Recriar atalho nativo").size(12.0)).min_size(Vec2::new(ui.available_width(), 30.0))).clicked() {
+                        let ver = st.installed.as_ref().map(|m| m.version.as_str()).unwrap_or("v0.1.1");
+                        let _ = create_shortcut(&dir_path, ver);
+                        if let Ok(mut s) = self.status.lock() {
+                            s.notice = Some("Atalho nativo recriado!".into());
                         }
-                        std::thread::spawn(move || {
-                            let res = download_and_install(&rel, &target, &st_arc);
-                            let mut s = st_arc.lock().unwrap();
-                            s.busy = false;
-                            if let Err(e) = res {
-                                s.error = Some(e);
-                                s.phase = "Instalação interrompida.".into();
+                    }
+                    if ui.add(egui::Button::new(RichText::new("Abrir pasta de mods").size(12.0)).min_size(Vec2::new(ui.available_width(), 30.0))).clicked() {
+                        open_folder(&user_mods_dir());
+                    }
+                });
+            });
+
+        // ---- Main Studio Canvas (#1C1F28) ----
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(CANVAS_BG).inner_margin(Margin::same(22)))
+            .show(ctx, |ui| {
+                match self.tab {
+                    Tab::Home => {
+                        // Hero Card
+                        egui::Frame::NONE
+                            .fill(Color32::from_rgb(22, 26, 36))
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(47, 107, 255, 110)))
+                            .corner_radius(CornerRadius::same(12))
+                            .inner_margin(Margin::same(22))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new("SIMULADOR DE CORRIDA · 500 HZ").size(11.5).strong().color(COBALT));
+                                ui.add_space(2.0);
+                                ui.label(RichText::new("MONZAIRE STUDIO").font(display_font(42.0)).color(TEXT_PRI));
+                                ui.label(RichText::new("BMW M3 G80 com estralos reais S58, F1 2026 CC BY 4.0, Hypercar 499, SR3 XXR e Rodovia de 7 faixas.").size(13.5).color(TEXT_SEC));
+                                ui.add_space(12.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    for tag in ["3D .glb Esculpido", "Som S58 + Estralos", "Rodovia 14,3 km", "Node.js Embutido", "Sem CMD"] {
+                                        pill(ui, tag, TEXT_PRI, CARD_BG, BORDER);
+                                    }
+                                });
+                                ui.add_space(18.0);
+                                ui.horizontal(|ui| {
+                                    if has_bin && !st.busy {
+                                        let play = egui::Button::new(RichText::new("▶   JOGAR AGORA").size(14.5).strong().color(Color32::WHITE))
+                                            .fill(COBALT)
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(CornerRadius::same(8))
+                                            .min_size(Vec2::new(190.0, 44.0));
+                                        if ui.add(play).clicked() {
+                                            if let Err(e) = launch_game(&dir_path, self.direct_highway) {
+                                                self.status.lock().unwrap().error = Some(e);
+                                            }
+                                        }
+                                    }
+                                    if let Some(rel) = st.latest.clone() {
+                                        let label = if !has_bin {
+                                            format!("⬇   INSTALAR {}", rel.tag_name)
+                                        } else if needs_update {
+                                            format!("↑   ATUALIZAR PARA {}", rel.tag_name)
+                                        } else {
+                                            "Reinstalar".into()
+                                        };
+                                        let primary = !has_bin || needs_update;
+                                        let btn = egui::Button::new(RichText::new(label).size(13.5).strong().color(TEXT_PRI))
+                                            .fill(if primary { COBALT } else { CARD_HOVER })
+                                            .stroke(Stroke::new(1.0_f32, if primary { COBALT } else { BORDER }))
+                                            .corner_radius(CornerRadius::same(8))
+                                            .min_size(Vec2::new(if primary { 200.0 } else { 116.0 }, 44.0));
+                                        if ui.add_enabled(!st.busy, btn).clicked() {
+                                            self.start_install(rel);
+                                        }
+                                    }
+                                });
+                            });
+
+                        ui.add_space(14.0);
+
+                        // Status / Progress Card
+                        studio_card().show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("STATUS").size(11.0).strong().color(TEXT_MUTED));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(RichText::new(format!("{:.0}%", st.progress * 100.0)).size(12.0).strong().color(if st.progress >= 1.0 { VOLT } else { TEXT_SEC }));
+                                });
+                            });
+                            ui.add_space(4.0);
+                            ui.add(egui::ProgressBar::new(st.progress).fill(if st.progress >= 1.0 { GREEN } else { COBALT }).desired_height(10.0).corner_radius(CornerRadius::same(6)));
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(&st.phase).size(12.5).color(TEXT_SEC));
+                            if let Some(n) = &st.notice {
+                                ui.label(RichText::new(n).size(12.0).color(VOLT));
+                            }
+                            if let Some(e) = &st.error {
+                                ui.label(RichText::new(e).size(12.0).color(RED));
+                            }
+                        });
+
+                        // Release Notes
+                        if let Some(rel) = &st.latest {
+                            if !rel.body.trim().is_empty() {
+                                ui.add_space(14.0);
+                                studio_card().show(ui, |ui| {
+                                    ui.label(RichText::new(format!("NOTAS DA VERSÃO {}", rel.tag_name)).size(11.0).strong().color(TEXT_MUTED));
+                                    ui.add_space(6.0);
+                                    egui::ScrollArea::vertical().max_height(130.0).show(ui, |ui| {
+                                        ui.label(RichText::new(rel.body.trim()).size(12.5).color(TEXT_SEC));
+                                    });
+                                });
+                            }
+                        }
+                    }
+
+                    Tab::Garage => {
+                        ui.label(RichText::new("Garagem 3D").font(display_font(30.0)).color(TEXT_PRI));
+                        ui.label(RichText::new("Todos os carros vêm com modelo 3D .glb e banco de áudio próprio prontos no pacote.").size(13.0).color(TEXT_SEC));
+                        ui.add_space(12.0);
+                        egui::Grid::new("garage_grid").spacing(Vec2::new(14.0, 14.0)).num_columns(2).show(ui, |ui| {
+                            for (idx, car) in GARAGE_CARS.iter().enumerate() {
+                                ui.allocate_ui(Vec2::new(292.0, 168.0), |ui| {
+                                    studio_card().show(ui, |ui| {
+                                        ui.set_min_size(Vec2::new(260.0, 134.0));
+                                        ui.horizontal(|ui| {
+                                            egui::Frame::NONE.fill(car.color).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(8, 3)).show(ui, |ui| {
+                                                ui.label(RichText::new(car.slot).strong().color(Color32::WHITE));
+                                            });
+                                            ui.label(RichText::new(car.name).size(16.0).strong().color(TEXT_PRI));
+                                        });
+                                        ui.label(RichText::new(car.class).size(11.5).color(COBALT));
+                                        ui.add_space(4.0);
+                                        ui.label(RichText::new(car.desc).size(12.0).color(TEXT_SEC));
+                                        ui.add_space(6.0);
+                                        ui.horizontal(|ui| {
+                                            pill(ui, car.power, TEXT_PRI, SIDEBAR_BG, BORDER);
+                                            pill(ui, car.weight, TEXT_PRI, SIDEBAR_BG, BORDER);
+                                            pill(ui, car.vmax, VOLT, SIDEBAR_BG, BORDER);
+                                        });
+                                        let _ = car.id;
+                                    });
+                                });
+                                if idx % 2 == 1 {
+                                    ui.end_row();
+                                }
                             }
                         });
                     }
-                }
 
-                if ui.add(egui::Button::new("Pasta de mods").min_size(egui::vec2(120.0, 42.0))).clicked() {
-                    open_folder(&user_mods_dir());
+                    Tab::Mods => {
+                        ui.label(RichText::new("Mods Locais").font(display_font(30.0)).color(TEXT_PRI));
+                        ui.label(RichText::new("Carros e pistas colocados na sua pasta de dados têm prioridade automática sobre os embutidos.").size(13.0).color(TEXT_SEC));
+                        ui.add_space(12.0);
+                        let local_cars = list_local_entries("cars", "car.json");
+                        let local_tracks = list_local_entries("tracks", "track_data.json");
+                        studio_card().show(ui, |ui| {
+                            ui.label(RichText::new(format!("CARROS DETECTADOS ({})", local_cars.len())).size(11.0).strong().color(TEXT_MUTED));
+                            if local_cars.is_empty() {
+                                ui.label(RichText::new("Nenhum mod extra — usando os 4 carros 3D embutidos.").size(12.5).color(TEXT_SEC));
+                            } else {
+                                ui.horizontal_wrapped(|ui| {
+                                    for c in &local_cars {
+                                        pill(ui, c, VOLT, SIDEBAR_BG, BORDER);
+                                    }
+                                });
+                            }
+                            ui.add_space(10.0);
+                            ui.label(RichText::new(format!("PISTAS DETECTADAS ({})", local_tracks.len())).size(11.0).strong().color(TEXT_MUTED));
+                            if local_tracks.is_empty() {
+                                ui.label(RichText::new("Nenhuma pista extra — usando Anel Expresso e RISE Motordrome.").size(12.5).color(TEXT_SEC));
+                            } else {
+                                ui.horizontal_wrapped(|ui| {
+                                    for t in &local_tracks {
+                                        pill(ui, t, COBALT, SIDEBAR_BG, BORDER);
+                                    }
+                                });
+                            }
+                            ui.add_space(12.0);
+                            if ui.add(egui::Button::new("Abrir pasta de mods no sistema").fill(COBALT).corner_radius(CornerRadius::same(7)).min_size(Vec2::new(220.0, 34.0))).clicked() {
+                                open_folder(&user_mods_dir());
+                            }
+                        });
+                    }
+
+                    Tab::Settings => {
+                        ui.label(RichText::new("Ajustes").font(display_font(30.0)).color(TEXT_PRI));
+                        ui.add_space(10.0);
+                        studio_card().show(ui, |ui| {
+                            ui.label(RichText::new("PASTA DE INSTALAÇÃO").size(11.0).strong().color(TEXT_MUTED));
+                            ui.add_enabled(!st.busy, egui::TextEdit::singleline(&mut self.install_dir).desired_width(f32::INFINITY));
+                            ui.add_space(6.0);
+                            if ui.button("Restaurar pasta padrão").clicked() {
+                                self.install_dir = default_install_dir().to_string_lossy().into_owned();
+                            }
+                            ui.add_space(14.0);
+                            ui.label(RichText::new("INICIALIZAÇÃO").size(11.0).strong().color(TEXT_MUTED));
+                            ui.checkbox(&mut self.direct_highway, "Abrir direto na Rodovia (Costura) com BMW M3 G80");
+                        });
+                    }
                 }
             });
-        });
     }
 }
 
@@ -533,8 +955,11 @@ fn main() {
     }
 
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([640.0, 380.0]).with_resizable(false).with_title("Monzaire Launcher"),
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([920.0, 600.0])
+            .with_min_inner_size([840.0, 540.0])
+            .with_title("Monzaire Launcher"),
         ..Default::default()
     };
-    let _ = eframe::run_native("Monzaire Launcher", options, Box::new(|_cc| Ok(Box::new(LauncherApp::new()))));
+    let _ = eframe::run_native("Monzaire Launcher", options, Box::new(|cc| Ok(Box::new(LauncherApp::new(cc)))));
 }

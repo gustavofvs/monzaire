@@ -1,0 +1,18 @@
+{
+  "id": "lc26",
+  "model": "car.glb",
+  "sound": "audio/manifest.json",
+  "root": "CAR",
+  "source": "https://sketchfab.com/3d-models/f1-2026-release-car-outdatedinaccurate-b5c4f3ef041345c68b8e918190d32a9c",
+  "credit": {
+    "title": "F1 2026 Release Car",
+    "author": "Nimaxo",
+    "license": "CC BY 4.0",
+    "url": "https://sketchfab.com/3d-models/f1-2026-release-car-outdatedinaccurate-b5c4f3ef041345c68b8e918190d32a9c"
+  },
+  "finish": {
+    "paint": ["Livery"],
+    "carbon": [],
+    "metal": ["WheelCovers"]
+  }
+}

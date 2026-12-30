@@ -2,8 +2,28 @@
   "id": "m3-g80",
   "name": "M3 Competition (G80)",
   "class": "Sedã esportivo",
-  "procedural": true,
+  "model": "car.glb",
   "sound": "audio/manifest.json",
+  "root": "CAR",
+  "procedural": true,
+  "credit": {
+    "title": "Monzaire M3 G80 Sculpted Model",
+    "author": "Monzaire",
+    "license": "AGPL-3.0"
+  },
+  "finish": {
+    "paint": [
+      "paint_m3_green"
+    ],
+    "carbon": [
+      "carbon_m3"
+    ],
+    "metal": [
+      "metal_m3",
+      "rim_m3",
+      "rotor_m3"
+    ]
+  },
   "cameras": {
     "cockpit": {
       "pos": [

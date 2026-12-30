@@ -1,3 +1,4 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![recursion_limit = "256"]
 //! Monzaire: a racing simulator on LibreCorsa's own car physics. It opens on its menu: pick the car (an F1, a GT3,
 //! a Le Mans Hypercar), the circuit and the settings, then drive; Esc or Options pauses.
@@ -397,6 +398,9 @@ pub fn setup(
     let centres = if let Some(model) = &model {
         // LibreCorsa draws its car with the model's origin at the physics' ground-level origin
         car_model::spawn(&mut commands, &assets, model, body, model.wheel_centres);
+        if model.id == "m3-g80" {
+            car_visual::spawn_m3_exhaust_flames(&mut commands, &mut meshes, &mut materials, body);
+        }
         model.wheel_centres
     } else {
         rest.wheels.map(|w| Vec3::new(w.contact[0], w.contact[1] + w.loaded_radius, w.contact[2]))

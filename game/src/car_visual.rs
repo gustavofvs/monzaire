@@ -368,6 +368,34 @@ pub fn spawn_showroom_car(
     root
 }
 
+/// Attach the M3 G80's four live exhaust flame cones to a rigged `car.glb` body entity.
+pub fn spawn_m3_exhaust_flames(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    body: Entity,
+) {
+    let flame_mat = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.35, 0.72, 1.0),
+        emissive: LinearRgba::rgb(6.0, 12.0, 26.0),
+        unlit: true,
+        ..default()
+    });
+    let flame_mesh = meshes.add(Cone::new(0.062, 0.42));
+    let flame_rot = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+    commands.entity(body).with_children(|c| {
+        for x in [-0.50f32, -0.35, 0.35, 0.50] {
+            c.spawn((
+                ExhaustFlame,
+                Mesh3d(flame_mesh.clone()),
+                MeshMaterial3d(flame_mat.clone()),
+                Transform::from_xyz(x, 0.24 - 0.50, -2.62).with_rotation(flame_rot).with_scale(Vec3::ZERO),
+                Visibility::Hidden,
+            ));
+        }
+    });
+}
+
 /// Animate the procedural quad-exhaust flames when S58 / engine pops fire.
 pub fn update_exhaust_flames(
     flash: Res<crate::engine_audio::ExhaustFlash>,

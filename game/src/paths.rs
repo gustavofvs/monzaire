@@ -214,4 +214,14 @@ mod tests {
             assert!(find_car_audio_dir("m3-g80").is_some());
         }
     }
+
+    #[test]
+    fn all_four_bundled_cars_have_valid_glb_models() {
+        for id in ["lc26", "m3-g80", "lmh-499", "sr3-xxr"] {
+            let found = find_car_model_dir(id);
+            assert!(found.is_some(), "expected car.glb for {id}");
+            let model = crate::car_model::find(id);
+            assert!(model.is_some(), "expected car_model::find({id}) to parse GLB rig cleanly");
+        }
+    }
 }

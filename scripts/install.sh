@@ -42,11 +42,38 @@ Categories=Game;Simulation;
 Terminal=false
 EOF
 else
-  cat > "$HOME/Applications/Jogar Monzaire.command" <<EOF
-#!/bin/sh
-exec "$INSTALL_DIR/monzaire"
+  APP_DIR="$HOME/Applications/Monzaire.app"
+  rm -rf "$APP_DIR"
+  mkdir -p "$APP_DIR/Contents/MacOS"
+  cat > "$APP_DIR/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key>
+  <string>Monzaire</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.monzaire.game</string>
+  <key>CFBundleName</key>
+  <string>Monzaire</string>
+  <key>CFBundleDisplayName</key>
+  <string>Monzaire</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleVersion</key>
+  <string>$TAG</string>
+  <key>CFBundleShortVersionString</key>
+  <string>${TAG#v}</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+</dict>
+</plist>
 EOF
-  chmod +x "$HOME/Applications/Jogar Monzaire.command"
+  cat > "$APP_DIR/Contents/MacOS/Monzaire" <<EOF
+#!/bin/sh
+cd "$INSTALL_DIR" && exec "$INSTALL_DIR/monzaire"
+EOF
+  chmod +x "$APP_DIR/Contents/MacOS/Monzaire"
 fi
 
 echo "Monzaire $TAG instalado em $INSTALL_DIR!"

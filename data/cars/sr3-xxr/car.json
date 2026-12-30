@@ -1,0 +1,90 @@
+{
+  "id": "sr3-xxr",
+  "name": "SR3 XXR",
+  "class": "Protótipo de clube",
+  "model": "car.glb",
+  "sound": "audio/manifest.json",
+  "root": "CAR",
+  "procedural": true,
+  "credit": {
+    "title": "Monzaire SR3 XXR Sculpted Model",
+    "author": "Monzaire",
+    "license": "AGPL-3.0"
+  },
+  "finish": {
+    "paint": [
+      "paint_sr3_orange",
+      "paint_sr3_white"
+    ],
+    "carbon": [
+      "carbon_sr3"
+    ],
+    "metal": [
+      "metal_sr3",
+      "rim_sr3",
+      "rotor_sr3"
+    ]
+  },
+  "cameras": {
+    "cockpit": {
+      "pos": [
+        0.197,
+        0.85,
+        0
+      ],
+      "pitchDeg": -6,
+      "yawDeg": 0,
+      "fov": 60
+    },
+    "dash": {
+      "pos": [
+        0.197,
+        0.82,
+        0.15
+      ],
+      "pitchDeg": -6,
+      "yawDeg": 0,
+      "fov": 58
+    },
+    "tcam": {
+      "pos": [
+        0,
+        1.22,
+        -0.4
+      ],
+      "pitchDeg": -5,
+      "yawDeg": 0,
+      "fov": 58
+    },
+    "bumper": {
+      "pos": [
+        0,
+        0.48,
+        1.85
+      ],
+      "pitchDeg": -2,
+      "yawDeg": 0,
+      "fov": 62
+    },
+    "tyre": {
+      "pos": [
+        0.58,
+        0.76,
+        0.65
+      ],
+      "pitchDeg": -8,
+      "yawDeg": 3,
+      "fov": 62
+    },
+    "shoulder": {
+      "pos": [
+        0,
+        1.02,
+        -0.3
+      ],
+      "pitchDeg": -7,
+      "yawDeg": -3,
+      "fov": 62
+    }
+  }
+}

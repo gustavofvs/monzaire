@@ -141,14 +141,20 @@ jobs:
           body: |
             ## Monzaire ${{ github.ref_name }}
 
-            Simulador de corrida multiplataforma (macOS, Windows e Linux) com física 500 Hz do LibreCorsa, modo **Rodovia (Costura)** com tráfego de 7 faixas, **BMW M3 Competition (G80)** com motor **S58 biturbo e estralos reais (pops, bangs, crackles e upshift crack)**, modelos 3D procedurais e **Node.js embutido** (baixou, jogou).
+            Simulador de corrida multiplataforma (**macOS, Windows e Linux**) com **modelos 3D `.glb` reais/esculpidos** (zero carros quadrados!), física 500 Hz do LibreCorsa, modo **Rodovia (Costura)** com tráfego 3D suave de 7 faixas, **BMW M3 Competition (G80)** com motor **S58 biturbo e estralos reais**, **Launcher estilo studio (Brixell)**, **zero janela de CMD/Terminal** e **Node.js embutido** (baixou, jogou).
+
+            ### Carros 3D inclusos no pacote
+            - **BMW M3 Competition (G80)** — modelo 3D `.glb` esculpido + som S58 com estralos + 4 ponteiras com labaredas
+            - **F1 2026 (LC26)** — modelo 3D original por Nimaxo (CC BY 4.0)
+            - **Hypercar 499** — modelo 3D `.glb` esculpido
+            - **SR3 XXR** — modelo 3D `.glb` esculpido
 
             ### Downloads
-            - **Launcher (instala e atualiza sozinho):**
+            - **Launcher (visual studio, instala e atualiza sozinho):**
               - macOS (Apple Silicon): `Monzaire-Launcher-macos-arm64.tar.gz`
               - Windows (x64): `Monzaire-Launcher-windows-x64.exe`
               - Linux (x64): `Monzaire-Launcher-linux-x64.tar.gz`
-            - **Pacotes completos (com Node.js e conteúdo base embutidos):**
+            - **Pacotes completos (com Node.js, modelos 3D e áudio embutidos):**
               - `Monzaire-macos-arm64.tar.gz`
               - `Monzaire-windows-x64.zip`
               - `Monzaire-linux-x64.tar.gz`

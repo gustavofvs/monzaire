@@ -56,28 +56,124 @@ const CAR_COLOURS: [(f32, f32, f32); 8] = [
     (0.28, 0.30, 0.34), // gunmetal
 ];
 
-fn make_assets(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) -> TrafficAssets {
-    let body_dims = |k: Kind| {
-        let d = k.dims();
-        match k {
-            Kind::Sedan => Vec3::new(d.x, d.y * 0.52, d.z),
-            Kind::Hatch => Vec3::new(d.x, d.y * 0.50, d.z),
-            Kind::Van => Vec3::new(d.x, d.y * 0.86, d.z),
-            Kind::Truck => Vec3::new(d.x, d.y * 0.80, d.z * 0.78),
+/// Build a smooth lofted 3D vehicle body mesh along longitudinal stations `(z, half_w, y_bot, y_top, tumble)` so
+/// highway traffic looks like real curved cars instead of flat boxes while keeping draw calls tiny.
+fn loft_vehicle(stations: &[(f32, f32, f32, f32, f32)], segs: usize, roundness: f32) -> Mesh {
+    let mut mb = MeshBuilder::default();
+    let s_count = stations.len();
+    for (si, &(z, hw, y_bot, y_top, tumble)) in stations.iter().enumerate() {
+        let ym = (y_bot + y_top) * 0.5;
+        let hh = ((y_top - y_bot) * 0.5).max(0.02);
+        let v = si as f32 / (s_count - 1).max(1) as f32;
+        for ri in 0..segs {
+            let a = ri as f32 / segs as f32 * std::f32::consts::TAU;
+            let (sx, cy) = (a.sin(), a.cos());
+            let px = sx.signum() * sx.abs().powf(roundness);
+            let py = cy.signum() * cy.abs().powf(roundness);
+            let w_scale = 1.0 - tumble * cy.max(0.0).powf(1.6);
+            let p = Vec3::new(px * hw * w_scale, ym + py * hh, z);
+            let n = Vec3::new(sx, cy, 0.0).normalize_or(Vec3::Y);
+            mb.vertex(p, n, Vec2::new(ri as f32 / segs as f32, v), [1.0; 4]);
+        }
+    }
+    let r = segs as u32;
+    for si in 0..(s_count - 1) as u32 {
+        for ri in 0..r {
+            let rn = (ri + 1) % r;
+            let a = si * r + ri;
+            let b = si * r + rn;
+            let c = (si + 1) * r + rn;
+            let d = (si + 1) * r + ri;
+            mb.indices.extend_from_slice(&[a, b, c, a, c, d]);
+        }
+    }
+    // End caps
+    let cap = |mb: &mut MeshBuilder, ring_start: u32, z: f32, y: f32, n: Vec3, front: bool| {
+        let ci = mb.vertex(Vec3::new(0.0, y, z), n, Vec2::splat(0.5), [1.0; 4]);
+        for ri in 0..r {
+            let rn = (ri + 1) % r;
+            if front {
+                mb.indices.extend_from_slice(&[ci, ring_start + ri, ring_start + rn]);
+            } else {
+                mb.indices.extend_from_slice(&[ci, ring_start + rn, ring_start + ri]);
+            }
         }
     };
-    let cabin_dims = |k: Kind| {
+    let s0 = stations[0];
+    cap(&mut mb, 0, s0.0, (s0.2 + s0.3) * 0.5, -Vec3::Z, false);
+    let sn = stations[s_count - 1];
+    cap(&mut mb, (s_count - 1) as u32 * r, sn.0, (sn.2 + sn.3) * 0.5, Vec3::Z, true);
+    let mut mesh = mb.build();
+    mesh.compute_smooth_normals();
+    mesh
+}
+
+fn make_assets(meshes: &mut Assets<Mesh>, materials: &mut Assets<StandardMaterial>) -> TrafficAssets {
+    let body_mesh = |k: Kind| {
         let d = k.dims();
+        let (hw, l) = (d.x * 0.5, d.z * 0.5);
         match k {
-            Kind::Sedan => Vec3::new(d.x * 0.84, d.y * 0.44, d.z * 0.50),
-            Kind::Hatch => Vec3::new(d.x * 0.85, d.y * 0.46, d.z * 0.62),
-            Kind::Van => Vec3::new(d.x * 0.86, d.y * 0.30, d.z * 0.26),
-            Kind::Truck => Vec3::new(d.x * 0.90, d.y * 0.56, d.z * 0.22),
+            Kind::Sedan => loft_vehicle(&[
+                (-l, hw * 0.78, 0.24, 0.72, 0.14),
+                (-l * 0.88, hw * 0.96, 0.20, 0.84, 0.12),
+                (-l * 0.45, hw, 0.19, 0.86, 0.08),
+                (l * 0.55, hw, 0.19, 0.82, 0.08),
+                (l * 0.88, hw * 0.94, 0.20, 0.74, 0.14),
+                (l, hw * 0.76, 0.24, 0.60, 0.18),
+            ], 18, 0.58),
+            Kind::Hatch => loft_vehicle(&[
+                (-l, hw * 0.80, 0.22, 0.78, 0.14),
+                (-l * 0.86, hw * 0.98, 0.20, 0.88, 0.10),
+                (l * 0.50, hw, 0.19, 0.84, 0.08),
+                (l * 0.88, hw * 0.93, 0.20, 0.74, 0.14),
+                (l, hw * 0.76, 0.24, 0.60, 0.18),
+            ], 18, 0.58),
+            Kind::Van => loft_vehicle(&[
+                (-l, hw * 0.88, 0.26, d.y * 0.90, 0.08),
+                (-l * 0.92, hw, 0.24, d.y * 0.96, 0.06),
+                (l * 0.58, hw, 0.24, d.y * 0.96, 0.06),
+                (l * 0.84, hw * 0.96, 0.24, d.y * 0.64, 0.12),
+                (l, hw * 0.82, 0.26, d.y * 0.48, 0.16),
+            ], 18, 0.34),
+            Kind::Truck => loft_vehicle(&[
+                (-l, hw * 0.96, 0.62, d.y * 0.98, 0.02),
+                (-l * 0.96, hw, 0.58, d.y, 0.01),
+                (l * 0.48, hw, 0.58, d.y, 0.01),
+                (l * 0.52, hw * 0.96, 0.62, d.y * 0.98, 0.02),
+            ], 16, 0.16),
+        }
+    };
+    let cabin_mesh = |k: Kind| {
+        let d = k.dims();
+        let hw = d.x * 0.44;
+        match k {
+            Kind::Sedan => loft_vehicle(&[
+                (-d.z * 0.34, hw * 0.88, 0.0, 0.14, 0.18),
+                (-d.z * 0.20, hw * 0.96, -0.02, 0.56, 0.18),
+                (d.z * 0.06, hw * 0.96, -0.02, 0.58, 0.18),
+                (d.z * 0.24, hw * 0.86, 0.0, 0.14, 0.20),
+            ], 16, 0.55),
+            Kind::Hatch => loft_vehicle(&[
+                (-d.z * 0.44, hw * 0.90, 0.0, 0.20, 0.16),
+                (-d.z * 0.32, hw * 0.98, -0.02, 0.58, 0.16),
+                (d.z * 0.08, hw * 0.96, -0.02, 0.58, 0.18),
+                (d.z * 0.24, hw * 0.84, 0.0, 0.14, 0.20),
+            ], 16, 0.52),
+            Kind::Van => loft_vehicle(&[
+                (-d.z * 0.12, hw * 0.98, 0.0, 0.62, 0.12),
+                (d.z * 0.10, hw * 0.92, 0.0, 0.56, 0.16),
+                (d.z * 0.16, hw * 0.84, 0.0, 0.18, 0.18),
+            ], 14, 0.35),
+            Kind::Truck => loft_vehicle(&[
+                (-d.z * 0.11, hw * 1.02, -0.45, 1.05, 0.08),
+                (d.z * 0.08, hw * 1.00, -0.45, 1.00, 0.10),
+                (d.z * 0.12, hw * 0.90, -0.40, 0.62, 0.14),
+            ], 14, 0.28),
         }
     };
     let kinds = [Kind::Sedan, Kind::Hatch, Kind::Van, Kind::Truck];
-    let bodies = kinds.map(|k| meshes.add(Cuboid::from_size(body_dims(k))));
-    let cabins = kinds.map(|k| meshes.add(Cuboid::from_size(cabin_dims(k))));
+    let bodies = kinds.map(|k| meshes.add(body_mesh(k)));
+    let cabins = kinds.map(|k| meshes.add(cabin_mesh(k)));
     let wheel = meshes.add(Cylinder::new(0.34, 0.22));
     let lamp_brake = meshes.add(Cuboid::new(0.34, 0.14, 0.08));
     let lamp_blink = meshes.add(Cuboid::new(0.16, 0.12, 0.08));
@@ -146,22 +242,16 @@ pub fn spawn_car(commands: &mut Commands, assets: &TrafficAssets, car: &Car) -> 
     let d = car.kind.dims();
     let paint = assets.paints[car.colour % assets.paints.len()].clone();
     let body_mat = if car.kind == Kind::Truck { assets.cargo.clone() } else { paint.clone() };
-    let body_y = match car.kind {
-        Kind::Sedan => d.y * 0.44,
-        Kind::Hatch => d.y * 0.43,
-        Kind::Van => d.y * 0.52,
-        Kind::Truck => d.y * 0.60,
-    };
-    let (body_z, cabin_pos, cabin_mat) = match car.kind {
-        Kind::Sedan => (0.0, Vec3::new(0.0, d.y * 0.78, -d.z * 0.05), assets.glass.clone()),
-        Kind::Hatch => (0.0, Vec3::new(0.0, d.y * 0.77, -d.z * 0.10), assets.glass.clone()),
-        Kind::Van => (0.0, Vec3::new(0.0, d.y * 0.68, d.z * 0.36), assets.glass.clone()),
-        Kind::Truck => (-d.z * 0.11, Vec3::new(0.0, d.y * 0.44, d.z * 0.39), paint),
+    let (body_y, body_z, cabin_pos, cabin_mat) = match car.kind {
+        Kind::Sedan => (0.0, 0.0, Vec3::new(0.0, 0.80, -0.05), assets.glass.clone()),
+        Kind::Hatch => (0.0, 0.0, Vec3::new(0.0, 0.80, -0.06), assets.glass.clone()),
+        Kind::Van => (0.0, 0.0, Vec3::new(0.0, 1.32, d.z * 0.34), assets.glass.clone()),
+        Kind::Truck => (0.0, -d.z * 0.02, Vec3::new(0.0, 1.05, d.z * 0.38), paint),
     };
     let wheel_rot = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
     let half_w = d.x * 0.46;
     let half_l = d.z * 0.32;
-    let lamp_y = (body_y * 0.85).max(0.62);
+    let lamp_y = (body_y * 0.85_f32).max(0.62);
 
     commands
         .spawn((
