@@ -3694,7 +3694,7 @@ dependencies = [
 
 [[package]]
 name = "monzaire"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "bevy",
  "block2 0.6.2",
@@ -3711,7 +3711,7 @@ dependencies = [
 
 [[package]]
 name = "monzaire_physics"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "glam 0.30.10",
 ]

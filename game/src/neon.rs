@@ -39,7 +39,7 @@ pub struct NeonPlugin;
 
 impl Plugin for NeonPlugin {
     fn build(&self, app: &mut App) {
-        let driving = || in_state(crate::menu::AppState::Driving).and_then(resource_exists::<Circuit>);
+        let driving = || in_state(crate::menu::AppState::Driving).and_then(resource_exists::<Circuit>).and_then(not(resource_exists::<crate::rodovia::Costura>));
         app.add_systems(Update, (build, gauges, corner_texts, list, minimap, countdown).chain().after(crate::step_physics).run_if(driving()));
     }
 }

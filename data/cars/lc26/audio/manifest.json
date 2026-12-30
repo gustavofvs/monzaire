@@ -1,6 +1,6 @@
 {
   "source": "Monzaire procedural 1.6L V6 turbo-hybrid F1",
-  "sampleRate": 24000,
+  "sampleRate": 36000,
   "loopSeconds": 0.9,
   "engine": {
     "ext": [

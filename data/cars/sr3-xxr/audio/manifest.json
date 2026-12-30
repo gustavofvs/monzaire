@@ -1,6 +1,6 @@
 {
   "source": "Monzaire procedural 1.5L NA inline-4 prototype",
-  "sampleRate": 24000,
+  "sampleRate": 36000,
   "loopSeconds": 0.9,
   "engine": {
     "ext": [

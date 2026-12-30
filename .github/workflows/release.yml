@@ -69,7 +69,7 @@ jobs:
         working-directory: launcher
         run: |
           npm ci
-          npx tauri build --bundles dmg
+          npx tauri build --bundles app,dmg
 
       - name: Build Tauri Launcher (Windows)
         if: runner.os == 'Windows'
@@ -118,6 +118,7 @@ jobs:
           if [ "${{ runner.os }}" = "macOS" ]; then
             DMG="$(find launcher/src-tauri/target/release/bundle/dmg -maxdepth 1 -name '*.dmg' | head -n 1)"
             cp "$DMG" "artifacts/Monzaire-Launcher-${{ matrix.platform }}.dmg"
+            COPYFILE_DISABLE=1 tar -C launcher/src-tauri/target/release/bundle/macos -czf "artifacts/Monzaire-Launcher-${{ matrix.platform }}.app.tar.gz" "Monzaire Launcher.app"
           else
             DEB="$(find launcher/src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' | head -n 1)"
             cp "$DEB" "artifacts/Monzaire-Launcher-${{ matrix.platform }}.deb"
@@ -162,16 +163,51 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
 
-      - name: Generate SHA256SUMS.txt
-        working-directory: artifacts
+      - name: Generate SHA256SUMS.txt and manifest.json
         run: |
-          sha256sum * > SHA256SUMS.txt
-          ls -lh
+          python3 - <<'PY'
+          import hashlib, json, os, glob
+
+          launcher_ver = json.load(open("launcher/package.json"))["version"]
+          tag = os.environ.get("GITHUB_REF_NAME", f"v{launcher_ver}")
+          art_dir = "artifacts"
+          files = sorted(f for f in os.listdir(art_dir) if os.path.isfile(os.path.join(art_dir, f)) and f not in ("SHA256SUMS.txt", "manifest.json"))
+
+          sums = {}
+          lines = []
+          for name in files:
+              p = os.path.join(art_dir, name)
+              h = hashlib.sha256(open(p, "rb").read()).hexdigest()
+              sums[name] = (h, os.path.getsize(p))
+              lines.append(f"{h}  {name}")
+
+          launcher_assets = {}
+          for plat, preferred in [
+              ("macos-arm64", "Monzaire-Launcher-macos-arm64.app.tar.gz"),
+              ("windows-x64", "Monzaire-Launcher-windows-x64-setup.exe"),
+              ("linux-x64", "Monzaire-Launcher-linux-x64.tar.gz"),
+          ]:
+              if preferred in sums:
+                  launcher_assets[plat] = {"name": preferred, "sha256": sums[preferred][0], "size": sums[preferred][1]}
+
+          manifest = {
+              "gameVersion": tag,
+              "launcherVersion": launcher_ver,
+              "launcherAssets": launcher_assets,
+          }
+          with open(os.path.join(art_dir, "manifest.json"), "w") as f:
+              json.dump(manifest, f, indent=2)
+          with open(os.path.join(art_dir, "SHA256SUMS.txt"), "w") as f:
+              f.write("\n".join(lines) + "\n")
+          PY
+          ls -lh artifacts
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
@@ -181,24 +217,22 @@ jobs:
           body: |
             ## Monzaire ${{ github.ref_name }}
 
-            Simulador de corrida multiplataforma (**macOS, Windows e Linux**) com **tela cheia nativa (`F11` / `Alt+Enter`)**, **transição instantânea de volta ao menu (sem fechar/reabrir a janela)**, **suporte completo a controles (Xbox, DualSense, DualShock e genéricos)**, **5 modelos 3D `.glb` reais no rig padrão do Monzaire**, **circuito GP `RISE Short` incluso**, modo **Rodovia (Costura)** com **BMW M3 Competition (G80)** e som **S58 biturbo com estralos reais**, **Launcher Apple-style em Tauri v2 + shadcn/ui + Magic UI**, **zero janela de CMD/Terminal** e **Node.js + `node-hid` embutidos**.
+            Simulador de corrida multiplataforma (**macOS, Windows e Linux**) com **Rodovia Dark Fantasy** (catedrais góticas, aquedutos de pedra, gárgulas, árvores retorcidas e carros de tráfego 3D reais), **HUD Dark Fantasy sem Fim da Linha**, **destruição visual em batidas**, **câmera de 3ª pessoa elástica com sensação extrema de velocidade**, **preset gráfico Cinema Ultra**, **ronco dos motores renovado** e **Monzaire Launcher redesenhado com animações suaves e auto-atualização do próprio Launcher**.
 
-            ### Novidades da `v0.2.0`
-            - **Renderização PBR de estúdio e faróis detalhados:** iluminação PBR com reflexos de estúdio (cubemap softbox), clearcoat na pintura e vidros transparentes, tonemapping `TonyMcMapface`, FXAA e faróis internos detalhados na M3 G80 (DRLs CSL, projetores bi-LED e carcaça cromada) e GT3 296.
-            - **Jogo de verdade:** abre em tela cheia (`BorderlessFullscreen`, alternável por `F11` ou `Ajustes -> Gráficos`) e clicar em **Trocar carro ou pista** volta ao menu instantaneamente na mesma janela, sem reiniciar o app.
-            - **Suporte completo a controles:** leitura analógica e fallback por eixo Z (`RightZ`/`LeftZ`) para gatilhos no macOS/Windows/Linux, navegação suave no menu com analógico/D-pad/L1/R1/L2/R2, vibração nativa Bevy para Xbox/genéricos, indicador ao vivo de controle conectado no menu e **`node-hid` embutido** para gatilhos adaptativos, LEDs e lightbar do DualSense.
-            - **Carros 3D `.glb` reais inclusos (`data/cars/`):** `lc26` (F1 2026, CC BY 4.0), `m3-g80` (BMW M3 G80 2025, CC BY 4.0, no rig padrão `CAR -> BODY, STEER_BASE, WHEEL_{LF,RF,LR,RR}`), `gt3-296` (Ferrari 296 GT3, CC BY-NC 4.0) e `lmh-499` (Hypercar LMH, CC BY-NC-SA 4.0), além do `sr3-xxr` com banco de som próprio.
-            - **Pistas inclusas:** `rodovia-anel` (14,28 km, 7 faixas), `rise-short` (5,34 km GP) e `RISE Motordrome` procedural.
-            - **Launcher Tauri v2 estilo macOS/Apple:** interface moderna com React + Tailwind + shadcn/ui + Magic UI, barra de progresso em tempo real, verificação SHA-256 e atalho rápido para a pasta de mods locais.
+            ### Novidades da `v0.3.0`
+            - **Rodovia Dark Fantasy:** mapa atmosférico e bem iluminado em crepúsculo tempestuoso com Lua de Sangue, asfalto molhado reflexivo, catedrais góticas, arranha-céus, aquedutos de pedra, árvores secas, gárgulas nos postes e **6 modelos 3D reais de tráfego sem interior** (CC0).
+            - **Sem "Fim da Linha" + Nova HUD Dark Fantasy:** corrida infinita na rodovia salvando recordes continuamente, placar superior alado, combo/raspões com moldura gótica, radar de tráfego ao vivo e conta-giros shader WGSL em obsidiana e ouro envelhecido.
+            - **Destruição visual, câmera de 3ª pessoa e sensação absurda de velocidade:** deformação progressiva, faíscas, destroços e fumaça ao bater (reparo instantâneo com `R`), câmera elástica com FOV dinâmico até 94°, linhas de velocidade e labaredas + faíscas no escape.
+            - **Preset gráfico Cinema Ultra & M3 G80 refinada:** novo preset `Cinema Ultra` em Ajustes -> Gráficos (sombras 4K, MSAA 4×, Bloom, Motion Blur 8x e reflexos 2×), interior da M3 em couro Merino escuro com display aceso e pintura Isle of Man Green metálica com clearcoat.
+            - **Ronco dos motores renovado:** novos bancos 36 kHz orgânicos para todos os 5 carros com graves encorpados, aspereza metálica e estralos mais vivos.
+            - **Monzaire Launcher v0.3.0 com auto-atualização:** nova interface fluida com animações spring, artes exclusivas e atualização automática do próprio Launcher (com verificação SHA-256) sempre que houver nova versão.
 
             ### Downloads
-            - **Monzaire Launcher (instala e atualiza sozinho):**
-              - macOS (Apple Silicon): `Monzaire-Launcher-macos-arm64.dmg`
+            - **Monzaire Launcher (instala e atualiza jogo + Launcher sozinho):**
+              - macOS (Apple Silicon): `Monzaire-Launcher-macos-arm64.dmg` (e `.app.tar.gz` para auto-update)
               - Windows (x64): `Monzaire-Launcher-windows-x64-setup.exe`
               - Linux (x64): `Monzaire-Launcher-linux-x64.deb` (ou `.tar.gz`)
             - **Pacotes completos (com Node.js, `node-hid`, modelos 3D, pistas e áudio embutidos):**
               - `Monzaire-macos-arm64.tar.gz`
               - `Monzaire-windows-x64.zip`
               - `Monzaire-linux-x64.tar.gz`
-
-            > Sobre mods de uso pessoal (**Sebring** e **SR3 XXR AC mod**): permanecem fora do repositório público por licença/tamanho e continuam carregando automaticamente da sua pasta local de mods (`cars/` e `tracks/`).

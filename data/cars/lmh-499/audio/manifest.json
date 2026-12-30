@@ -1,6 +1,6 @@
 {
   "source": "Monzaire procedural 2.9L V6 twin-turbo hypercar",
-  "sampleRate": 24000,
+  "sampleRate": 36000,
   "loopSeconds": 0.9,
   "engine": {
     "ext": [

@@ -368,7 +368,7 @@ pub fn spawn_showroom_car(
     root
 }
 
-/// Attach the M3 G80's four live exhaust flame cones to a rigged `car.glb` body entity.
+/// Attach the M3 G80's four live fiery amber-gold exhaust flame cones to a rigged `car.glb` body entity.
 pub fn spawn_m3_exhaust_flames(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -376,39 +376,45 @@ pub fn spawn_m3_exhaust_flames(
     body: Entity,
 ) {
     let flame_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.35, 0.72, 1.0),
-        emissive: LinearRgba::rgb(6.0, 12.0, 26.0),
+        base_color: Color::srgb(1.0, 0.72, 0.22),
+        emissive: LinearRgba::rgb(28.0, 10.5, 1.8),
         unlit: true,
+        alpha_mode: AlphaMode::Add,
         ..default()
     });
-    let flame_mesh = meshes.add(Cone::new(0.062, 0.42));
+    let flame_mesh = meshes.add(Cone::new(0.075, 0.58));
     let flame_rot = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
     commands.entity(body).with_children(|c| {
-        for x in [-0.50f32, -0.35, 0.35, 0.50] {
+        for x in [-0.46f32, -0.32, 0.32, 0.46] {
             c.spawn((
                 ExhaustFlame,
                 Mesh3d(flame_mesh.clone()),
                 MeshMaterial3d(flame_mat.clone()),
-                Transform::from_xyz(x, 0.24 - 0.50, -2.62).with_rotation(flame_rot).with_scale(Vec3::ZERO),
+                Transform::from_xyz(x, -0.06, -2.56).with_rotation(flame_rot).with_scale(Vec3::ZERO),
                 Visibility::Hidden,
             ));
         }
     });
 }
 
-/// Animate the procedural quad-exhaust flames when S58 / engine pops fire.
+/// Animate the procedural quad-exhaust flames when S58 / engine pops fire or under full-throttle boost.
 pub fn update_exhaust_flames(
     flash: Res<crate::engine_audio::ExhaustFlash>,
+    drive: Option<Res<crate::Drive>>,
     time: Res<Time>,
     mut flames: Query<(&mut Transform, &mut Visibility), With<ExhaustFlame>>,
 ) {
-    let f = flash.0;
-    let flicker = 0.72 + 0.28 * (time.elapsed_secs() * 95.0).sin().abs();
+    let boost_fire = drive
+        .as_deref()
+        .map(|d| if d.frame.boost && d.frame.throttle > 0.7 { 0.85 } else if d.frame.throttle > 0.9 && d.frame.rpm > 6200.0 { 0.35 } else { 0.0 })
+        .unwrap_or(0.0);
+    let f = flash.0.max(boost_fire);
+    let flicker = 0.68 + 0.32 * (time.elapsed_secs() * 110.0).sin().abs();
     for (mut t, mut v) in &mut flames {
         if f > 0.05 {
             *v = Visibility::Inherited;
-            let s = (f * flicker).clamp(0.1, 1.25);
-            t.scale = Vec3::new(0.85 + 0.25 * s, s * 1.4, 0.85 + 0.25 * s);
+            let s = (f * flicker).clamp(0.15, 1.45);
+            t.scale = Vec3::new(0.85 + 0.32 * s, s * 1.65, 0.85 + 0.32 * s);
         } else {
             *v = Visibility::Hidden;
         }

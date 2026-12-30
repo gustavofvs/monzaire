@@ -165,6 +165,82 @@ fn toon_sky(images: &mut Assets<Image>) -> Handle<Image> {
     images.add(img)
 }
 
+/// Stormy Dark Fantasy twilight sky cubemap for Rodovia: luminous silver-slate storm clouds, moody gothic indigo
+/// zenith, misty silver horizon and a glowing crimson Blood Moon aura — atmospheric and well-lit, never pitch black.
+pub fn dark_fantasy_sky(images: &mut Assets<Image>, night: bool) -> Handle<Image> {
+    let n = 256u32;
+    let moon_dir = Vec3::new(0.28, 0.34, 0.89).normalize();
+    let (zenith, mid, horizon, ground, cloud_hi, cloud_lo) = if night {
+        (
+            Vec3::new(0.06, 0.08, 0.13),
+            Vec3::new(0.13, 0.17, 0.24),
+            Vec3::new(0.26, 0.30, 0.36),
+            Vec3::new(0.07, 0.08, 0.10),
+            Vec3::new(0.36, 0.40, 0.46),
+            Vec3::new(0.09, 0.11, 0.15),
+        )
+    } else {
+        (
+            Vec3::new(0.13, 0.17, 0.23),
+            Vec3::new(0.25, 0.30, 0.37),
+            Vec3::new(0.45, 0.50, 0.56),
+            Vec3::new(0.14, 0.16, 0.18),
+            Vec3::new(0.60, 0.64, 0.68),
+            Vec3::new(0.18, 0.22, 0.27),
+        )
+    };
+    let mut data = Vec::with_capacity((n * n * 6 * 4) as usize);
+    for face in 0..6 {
+        for y in 0..n {
+            for x in 0..n {
+                let u = 2.0 * (x as f32 + 0.5) / n as f32 - 1.0;
+                let v = 2.0 * (y as f32 + 0.5) / n as f32 - 1.0;
+                let d = match face {
+                    0 => Vec3::new(1.0, -v, -u),
+                    1 => Vec3::new(-1.0, -v, u),
+                    2 => Vec3::new(u, 1.0, v),
+                    3 => Vec3::new(u, -1.0, -v),
+                    4 => Vec3::new(u, -v, 1.0),
+                    _ => Vec3::new(-u, -v, -1.0),
+                }
+                .normalize();
+                let h = d.y;
+                let mut c = if h >= 0.0 {
+                    let t = h.powf(0.48);
+                    if t < 0.48 { horizon.lerp(mid, t / 0.48) } else { mid.lerp(zenith, ((t - 0.48) / 0.52).min(1.0)) }
+                } else {
+                    horizon.lerp(ground, (-h * 5.0).min(1.0))
+                };
+                if h > 0.01 {
+                    let p = Vec2::new(d.x, d.z) / (h + 0.18) * 1.35;
+                    let k = fbm(p);
+                    let k2 = fbm(p * 2.1 + Vec2::new(4.3, -2.7));
+                    let storm = ((k * 0.65 + k2 * 0.35 - 0.34) / 0.38).clamp(0.0, 1.0);
+                    let edge_lit = ((k2 - k + 0.15) * 2.2).clamp(0.0, 1.0);
+                    let cc = cloud_lo.lerp(cloud_hi, edge_lit);
+                    let fade = ((h - 0.01) / 0.16).clamp(0.0, 1.0);
+                    c = c.lerp(cc, storm * fade * 0.85);
+                }
+                let m = d.dot(moon_dir).max(0.0);
+                c += Vec3::new(0.95, 0.28, 0.16) * (m.powf(14.0) * 0.45 + m.powf(96.0) * 0.78);
+                if m > 0.9960 {
+                    let rim = ((m - 0.9960) / 0.0040).clamp(0.0, 1.0);
+                    let crater = 0.76 + 0.24 * fbm(Vec2::new(d.x * 42.0, d.y * 42.0));
+                    let disc = Vec3::new(1.0, 0.40, 0.24) * crater;
+                    c = c.lerp(disc, rim.sqrt());
+                }
+                for k in 0..3 {
+                    data.push((c[k].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8);
+                }
+                data.push(255);
+            }
+        }
+    }
+    let mut img = Image::new(Extent3d { width: n, height: n, depth_or_array_layers: 6 }, TextureDimension::D2, data, TextureFormat::Rgba8UnormSrgb, RenderAssetUsages::RENDER_WORLD);
+    img.texture_view_descriptor = Some(TextureViewDescriptor { dimension: Some(TextureViewDimension::Cube), ..default() });
+    images.add(img)
+}
+
 /// The sky's handle, made once
 #[derive(Resource)]
 pub struct SkyMap(pub Handle<Image>);
@@ -273,8 +349,21 @@ pub fn apply(commands: &mut Commands, cam: Entity, sun: Option<Entity>, settings
     if off("aa") { s2.aa = 0; }
     if off("shadows") { s2.shadow_q = 1; }
     let settings = &s2;
+    let cinema = settings.quality == 4;
     let mut e = commands.entity(cam);
-    e.insert((Tonemapping::TonyMcMapface, grade()));
+    e.insert((
+        Tonemapping::TonyMcMapface,
+        if cinema {
+            ColorGrading {
+                global: ColorGradingGlobal { post_saturation: 1.12, exposure: 0.14, ..default() },
+                shadows: ColorGradingSection { saturation: 1.04, contrast: 1.10, lift: -0.008, ..default() },
+                midtones: ColorGradingSection { saturation: 1.08, contrast: 1.16, ..default() },
+                highlights: ColorGradingSection { saturation: 1.06, gain: 1.10, ..default() },
+            }
+        } else {
+            grade()
+        },
+    ));
     e.insert(match settings.aa {
         2 => Msaa::Sample4,
         _ => Msaa::Off,
@@ -285,12 +374,16 @@ pub fn apply(commands: &mut Commands, cam: Entity, sun: Option<Entity>, settings
         e.remove::<Fxaa>();
     }
     if settings.bloom {
-        e.insert(Bloom { intensity: 0.12, low_frequency_boost: 0.6, ..Bloom::NATURAL });
+        e.insert(if cinema {
+            Bloom { intensity: 0.24, low_frequency_boost: 0.72, low_frequency_boost_curvature: 0.95, ..Bloom::NATURAL }
+        } else {
+            Bloom { intensity: 0.14, low_frequency_boost: 0.62, ..Bloom::NATURAL }
+        });
     } else {
         e.remove::<Bloom>();
     }
     if settings.motion_blur {
-        e.insert(MotionBlur { shutter_angle: 0.0, samples: if settings.quality >= 3 { 6 } else { 3 } });
+        e.insert(MotionBlur { shutter_angle: 0.0, samples: if cinema { 8 } else if settings.quality >= 3 { 6 } else { 3 } });
     } else {
         e.remove::<MotionBlur>();
     }
@@ -300,15 +393,15 @@ pub fn apply(commands: &mut Commands, cam: Entity, sun: Option<Entity>, settings
         e.remove::<DistanceFog>();
     }
     if settings.speed_fx {
-        e.insert((Vignette { intensity: 0.0, radius: 0.9, smoothness: 3.0, roundness: 1.6, ..default() }, ChromaticAberration { intensity: 0.0, max_samples: 6, ..default() }));
+        e.insert((Vignette { intensity: 0.0, radius: 0.9, smoothness: 3.0, roundness: 1.6, ..default() }, ChromaticAberration { intensity: 0.0, max_samples: if cinema { 8 } else { 6 }, ..default() }));
     } else {
         e.remove::<(Vignette, ChromaticAberration)>();
     }
     match sky {
         Some(s) => {
-            e.insert(Skybox { image: Some(s.0.clone()), brightness: 1100.0, ..default() });
+            e.insert(Skybox { image: Some(s.0.clone()), brightness: if cinema { 1300.0 } else { 1150.0 }, ..default() });
             if settings.reflections {
-                e.insert(GeneratedEnvironmentMapLight { environment_map: s.0.clone(), intensity: 260.0, ..default() });
+                e.insert(GeneratedEnvironmentMapLight { environment_map: s.0.clone(), intensity: if cinema { 460.0 } else { 320.0 }, ..default() });
             } else {
                 e.remove::<GeneratedEnvironmentMapLight>();
             }
@@ -317,13 +410,16 @@ pub fn apply(commands: &mut Commands, cam: Entity, sun: Option<Entity>, settings
             e.remove::<(Skybox, GeneratedEnvironmentMapLight)>();
         }
     }
-    commands.insert_resource(GlobalAmbientLight { color: Color::srgb(0.85, 0.9, 1.0), brightness: if settings.reflections { 260.0 } else { 700.0 }, ..default() });
-    // Shadows: the map's size and how far its cascades reach
-    let (size, cascades, reach) = match settings.shadow_q {
-        1 => (1024, 1, 60.0),
-        2 => (2048, 2, 110.0),
-        3 => (2048, 2, 160.0),
-        _ => (2048, 3, 200.0),
+    commands.insert_resource(GlobalAmbientLight { color: Color::srgb(0.86, 0.90, 0.98), brightness: if settings.reflections { if cinema { 420.0 } else { 340.0 } } else { 750.0 }, ..default() });
+    let (size, cascades, reach) = if cinema {
+        (4096, 4, 320.0)
+    } else {
+        match settings.shadow_q {
+            1 => (1024, 1, 60.0),
+            2 => (2048, 2, 110.0),
+            3 => (2048, 2, 160.0),
+            _ => (4096, 3, 240.0),
+        }
     };
     commands.insert_resource(DirectionalLightShadowMap { size });
     if let Some(sun) = sun {
@@ -331,37 +427,35 @@ pub fn apply(commands: &mut Commands, cam: Entity, sun: Option<Entity>, settings
     }
 }
 
-/// How fast it feels: 0 standing, 1 from about 300 km/h
+/// How fast it feels: 0 below 60 km/h, 1 at 290+ km/h
 fn rush(speed_ms: f32) -> f32 {
-    ((speed_ms - 15.0) / 70.0).clamp(0.0, 1.0)
+    ((speed_ms - 16.0) / 64.0).clamp(0.0, 1.0)
 }
 
 fn onboard(mode: CameraMode) -> bool {
     matches!(mode, CameraMode::Cockpit | CameraMode::TCam | CameraMode::Nose)
 }
 
-/// The speed effects: motion blur on the world rushing past, the edges of the view closing in and splitting into
-/// colour as the speed climbs, strongest from inside the car
+/// Absurd sense-of-speed post-processing: crisp motion blur, peripheral tunnel vignette and chromatic split at speed
 pub fn speed_post(car: Res<CarState>, mode: Res<CameraMode>, settings: Res<Settings>, mut cam: Query<(Option<&mut MotionBlur>, Option<&mut Vignette>, Option<&mut ChromaticAberration>), With<MainCamera>>) {
     let Ok((blur, vig, ca)) = cam.single_mut() else { return };
     let r = rush(car.speed_ms);
     let inside = onboard(*mode);
     if let Some(mut b) = blur {
-        // The camera cuts on the TV view: no blur, or every cut smears
         b.shutter_angle = match *mode {
             CameraMode::TV => 0.0,
-            CameraMode::Chase => 0.25 + 0.2 * r,
-            _ => 0.35 + 0.45 * r,
+            CameraMode::Chase => 0.18 + 0.52 * r * r,
+            _ => 0.30 + 0.60 * r,
         };
     }
     if !settings.speed_fx {
         return;
     }
     if let Some(mut v) = vig {
-        v.intensity = if inside { 0.25 + 0.55 * r * r } else { 0.15 + 0.2 * r };
+        v.intensity = if inside { 0.22 + 0.55 * r * r } else { 0.08 + 0.38 * r * r };
     }
     if let Some(mut c) = ca {
-        c.intensity = if inside { 0.004 + 0.022 * r * r } else { 0.006 * r };
+        c.intensity = if inside { 0.004 + 0.024 * r * r } else { 0.016 * r * r };
     }
 }
 
@@ -369,10 +463,9 @@ pub fn speed_post(car: Res<CarState>, mode: Res<CameraMode>, settings: Res<Setti
 #[derive(Component)]
 pub struct Streak;
 
-const STREAKS: usize = 44;
+const STREAKS: usize = 76;
 
-/// Thin bright streaks around the camera that the car flies through: cheap (a few dozen tiny boxes) and they
-/// give the eye the speed the scenery alone does not
+/// Thin luminous speed streaks around the camera that the car flies through for an exhilarating warp-speed rush
 #[allow(clippy::too_many_arguments)]
 pub fn speed_streaks(
     mut commands: Commands,
@@ -393,8 +486,13 @@ pub fn speed_streaks(
     };
     if streaks.is_empty() {
         let mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
-        // One material for all of them: changing it is one upload, not one per streak
-        let mat = materials.add(StandardMaterial { base_color: Color::srgba(1.0, 1.0, 1.0, 0.0), unlit: true, alpha_mode: AlphaMode::Add, ..default() });
+        let mat = materials.add(StandardMaterial {
+            base_color: Color::srgba(1.0, 0.94, 0.84, 0.0),
+            emissive: LinearRgba::rgb(2.2, 2.0, 1.8),
+            unlit: true,
+            alpha_mode: AlphaMode::Add,
+            ..default()
+        });
         for _ in 0..STREAKS {
             commands.spawn((crate::SessionEntity, Streak, Mesh3d(mesh.clone()), MeshMaterial3d(mat.clone()), Transform::from_translation(Vec3::splat(-1e4)), Visibility::Hidden, bevy::light::NotShadowCaster));
         }
@@ -402,9 +500,9 @@ pub fn speed_streaks(
     }
     let r = rush(car.speed_ms);
     let fwd = (car.rotation * Vec3::Z).normalize();
-    let on = settings.speed_fx && r > 0.25 && *mode != CameraMode::TV;
-    let alpha = ((r - 0.25) / 0.75).clamp(0.0, 1.0) * if *mode == CameraMode::Cockpit { 0.3 } else { 0.12 };
-    let len = 0.6 + car.speed_ms * 0.045;
+    let on = settings.speed_fx && r > 0.18 && *mode != CameraMode::TV;
+    let alpha = ((r - 0.18) / 0.82).clamp(0.0, 1.0).powf(1.25) * if *mode == CameraMode::Cockpit { 0.36 } else { 0.24 };
+    let len = 1.0 + car.speed_ms * 0.075;
     for (mut t, mut vis, _) in &mut streaks {
         if !on {
             *vis = Visibility::Hidden;
@@ -413,24 +511,22 @@ pub fn speed_streaks(
         let rel = t.translation - cam.translation;
         let ahead = rel.dot(fwd);
         let side = (rel - fwd * ahead).length();
-        // Behind the camera or too far: put it back ahead, somewhere round the view's edge
-        if ahead < -2.0 || ahead > 70.0 || side > 9.0 || side < 0.8 {
+        if ahead < -2.0 || ahead > 75.0 || side > 10.5 || side < 1.1 {
             let a = rnd() * std::f32::consts::TAU;
-            let rad = 1.6 + rnd() * 5.5;
+            let rad = 2.0 + rnd() * 6.2;
             let right = fwd.cross(Vec3::Y).normalize_or(Vec3::X);
             let up = right.cross(fwd);
-            let off = right * a.cos() * rad + up * (a.sin() * rad * 0.55).max(-0.6);
-            t.translation = cam.translation + fwd * (15.0 + rnd() * 50.0) + off;
+            let off = right * a.cos() * rad + up * (a.sin() * rad * 0.55).max(-0.5);
+            t.translation = cam.translation + fwd * (14.0 + rnd() * 55.0) + off;
         }
         t.rotation = Quat::from_rotation_arc(Vec3::Z, fwd);
-        t.scale = Vec3::new(0.012, 0.012, len);
+        t.scale = Vec3::new(0.015, 0.015, len);
         *vis = Visibility::Visible;
     }
-    // Touch the shared material only when its brightness really changes
     if on && (alpha - *shown).abs() > 0.01 {
         if let Some((_, _, m)) = streaks.iter().next() {
             if let Some(mut mat) = materials.get_mut(&m.0) {
-                mat.base_color = Color::srgba(1.0, 1.0, 1.0, alpha);
+                mat.base_color = Color::srgba(1.0, 0.94, 0.84, alpha);
             }
         }
         *shown = alpha;

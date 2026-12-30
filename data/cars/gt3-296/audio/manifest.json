@@ -1,6 +1,6 @@
 {
-  "source": "Monzaire procedural 2.9L V6 twin-turbo hypercar",
-  "sampleRate": 24000,
+  "source": "Monzaire 3.0L 120-degree V6 twin-turbo GT3",
+  "sampleRate": 36000,
   "loopSeconds": 0.9,
   "engine": {
     "ext": [
@@ -270,55 +270,55 @@
     {
       "role": "backfire_ext",
       "file": "backfire_ext_1.wav",
-      "gain": 0.92,
+      "gain": 0.98,
       "rate": 1
     },
     {
       "role": "backfire_int",
       "file": "backfire_int_1.wav",
-      "gain": 0.6624,
+      "gain": 0.7056,
       "rate": 1
     },
     {
       "role": "pop_ext",
       "file": "pop_ext_1.wav",
-      "gain": 0.8464,
+      "gain": 0.9016000000000001,
       "rate": 1
     },
     {
       "role": "backfire_ext",
       "file": "backfire_ext_2.wav",
-      "gain": 0.92,
+      "gain": 0.98,
       "rate": 1
     },
     {
       "role": "backfire_int",
       "file": "backfire_int_2.wav",
-      "gain": 0.6624,
+      "gain": 0.7056,
       "rate": 1
     },
     {
       "role": "pop_ext",
       "file": "pop_ext_2.wav",
-      "gain": 0.8464,
+      "gain": 0.9016000000000001,
       "rate": 1
     },
     {
       "role": "backfire_ext",
       "file": "backfire_ext_3.wav",
-      "gain": 0.92,
+      "gain": 0.98,
       "rate": 1
     },
     {
       "role": "backfire_int",
       "file": "backfire_int_3.wav",
-      "gain": 0.6624,
+      "gain": 0.7056,
       "rate": 1
     },
     {
       "role": "pop_ext",
       "file": "pop_ext_3.wav",
-      "gain": 0.8464,
+      "gain": 0.9016000000000001,
       "rate": 1
     },
     {
@@ -347,28 +347,19 @@
     }
   ],
   "lift": {
-    "popMinRpm": 4200,
-    "crackleMinRpm": 4000,
-    "downshiftPopChance": 0.72,
-    "popGain": 0.62,
-    "crackleGain": 0.4,
-    "downshiftGain": 0.65,
+    "popMinRpm": 4000,
+    "crackleMinRpm": 3800,
+    "downshiftPopChance": 0.78,
+    "popGain": 0.68,
+    "crackleGain": 0.44,
+    "downshiftGain": 0.72,
     "maxBurst": 3,
-    "crackleRate": 4.5,
-    "liftDurationS": 1.1
+    "crackleRate": 5,
+    "liftDurationS": 1
   },
   "shift": {
-    "upshiftPopGain": 0.56,
-    "upshiftPopMinRpm": 5800,
+    "upshiftPopGain": 0.62,
+    "upshiftPopMinRpm": 5600,
     "upshiftPopMinThrottle": 0.7
-  },
-  "mgu": {
-    "file": "mgu.wav",
-    "baseRpm": 11000,
-    "fullKw": 350,
-    "gain": {
-      "ext": 0.32,
-      "int": 0.42
-    }
   }
 }

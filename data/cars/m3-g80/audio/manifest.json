@@ -1,6 +1,6 @@
 {
   "source": "Monzaire procedural S58 3.0L twin-turbo inline-6 (Sport+ exhaust)",
-  "sampleRate": 24000,
+  "sampleRate": 36000,
   "loopSeconds": 0.9,
   "engine": {
     "ext": [

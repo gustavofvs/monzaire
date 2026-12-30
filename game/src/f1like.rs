@@ -84,7 +84,7 @@ impl Plugin for F1LikePlugin {
         bevy::asset::embedded_asset!(app, "dial.wesl");
         bevy::asset::embedded_asset!(app, "ring.wesl");
         app.add_plugins((UiMaterialPlugin::<DialMaterial>::default(), UiMaterialPlugin::<RingMaterial>::default()));
-        let driving = || in_state(crate::menu::AppState::Driving).and_then(resource_exists::<Circuit>);
+        let driving = || in_state(crate::menu::AppState::Driving).and_then(resource_exists::<Circuit>).and_then(not(resource_exists::<crate::rodovia::Costura>));
         app.add_systems(Update, (build, dial, tower, timing_card, minimap, tyres).chain().after(crate::step_physics).run_if(driving()));
     }
 }

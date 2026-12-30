@@ -2,7 +2,7 @@
 
 [package]
 name = "monzaire-launcher"
-version = "0.2.0"
+version = "0.3.0"
 description = "Apple-style Tauri v2 installer and launcher for Monzaire"
 edition = "2021"
 license = "AGPL-3.0-only"

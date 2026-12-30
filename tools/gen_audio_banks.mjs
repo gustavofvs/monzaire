@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const LOOP_SR = 24000;
+const LOOP_SR = 36000;
 const SHOT_SR = 44100;
 
 function makeRng(seed) {
@@ -97,64 +97,99 @@ function normalize(samples, targetRms) {
   return samples;
 }
 
-/** Synthesize a seamless phase-locked combustion engine loop. */
+/** Synthesize a rich, visceral, organic phase-locked combustion engine loop with cylinder firing impulses,
+ *  sub-bass exhaust manifold resonance, header reflections, metallic rasp and organic micro-jitter. */
 function synthEngineLoop(cfg) {
   const { rpm, on, inside, targetSeconds, sr, orders, bodyFreqs, drive, rasp, rng, bankSkew } = cfg;
-  // Engine cycle frequency (four-stroke: crank / 2)
   const fCycle = rpm / 120;
-  const cycles = Math.max(8, Math.round(fCycle * targetSeconds));
+  const cycles = Math.max(10, Math.round(fCycle * targetSeconds));
   const N = Math.round((cycles / fCycle) * sr);
   const out = new Float32Array(N);
-  const noiseLP = makeBiquadLP(inside ? 900 : 2800, sr);
+
+  // Per-cylinder acoustic filters: deep exhaust chest boom + snarling mid-growl + metallic bite
+  const noiseLP = makeBiquadLP(inside ? 1350 : 4200, sr);
+  const subLP = makeBiquadLP(145, sr);
+  const midGrowl = makeBiquadBP(260 + (rpm / 1000) * 38, 1.35, sr);
+  const raspBP = makeBiquadBP(1180 + (rpm / 1000) * 140, 1.9, sr);
   const resFilters = bodyFreqs.map(([f, q, g]) => ({ bp: makeBiquadBP(f, q, sr), g }));
 
   const phases = orders.map(() => rng() * Math.PI * 2);
+  // Pre-compute gentle per-cylinder energy variation (real engines never fire identically!)
+  const cylCount = Math.max(2, cfg.cylinders);
+  const cylVar = Array.from({ length: cylCount }, () => 0.86 + rng() * 0.28);
+  const fireCount = Math.round(cylCount * 0.5 * cycles);
+  const rpmNorm = Math.min(1, rpm / 9000);
+
+  // Exhaust collector waveguide delay (adds realistic throaty tailpipe resonance!)
+  const pipeDelay = Math.max(6, Math.min(Math.floor(sr * 0.0052), Math.floor(N / 16)));
+  const pipeBuf = new Float32Array(pipeDelay);
+  let pIdx = 0;
+
+  // Low-frequency organic combustion flutter
+  const flutterCycles = Math.max(2, Math.round(cycles * 0.25));
 
   for (let i = 0; i < N; i++) {
-    const t = i / N; // 0..1 exact integer cycles
+    const t = i / N;
     const cycleAngle = t * cycles * Math.PI * 2;
-    let s = 0;
+    const flutter = 1.0 + 0.065 * Math.sin(t * flutterCycles * Math.PI * 2 + 0.7);
+
+    // 1. Harmonic order stack with warm saw/asymmetric overtone richness
+    let harm = 0;
     for (let k = 0; k < orders.length; k++) {
       const [ord, amp, offAmp] = orders[k];
-      const w = on ? amp : offAmp;
-      // Integer multiple of half-cycle so the loop wraps cleanly
+      const w = (on ? amp : offAmp) * flutter;
       const mult = Math.round(ord * 2);
       const a = cycleAngle * (mult / 2) + phases[k];
-      // Slight harmonic asymmetry for real firing-pulse punch
-      s += w * Math.sin(a) + (bankSkew ? w * bankSkew * Math.sin(a * 2 + 0.4) : 0);
+      // Asymmetric combustion waveform (sharper positive pressure front than negative rarefaction)
+      const base = Math.sin(a);
+      const asym = 0.28 * Math.sin(a * 2 + 0.35) + 0.12 * Math.sin(a * 3 + 0.18);
+      harm += w * (base + (on ? asym : asym * 0.45) + (bankSkew ? bankSkew * Math.sin(a * 2 + 0.55) : 0));
     }
-    // Periodic combustion thump envelope (per firing event)
-    const fireCount = Math.round(cfg.cylinders * 0.5 * cycles);
-    const firePos = (t * fireCount) % 1;
-    const pulse = Math.exp(-firePos * (on ? 5.2 : 6.8)) * (0.55 + 0.45 * Math.sin(firePos * Math.PI * 2));
-    s *= 0.72 + (on ? 0.55 : 0.25) * pulse;
 
-    // Intake / exhaust airflow turbulence
+    // 2. Discrete cylinder combustion impulse train (gives real punchy "braaap" / bark instead of smooth organ!)
+    const fireFloat = t * fireCount;
+    const fireIdx = Math.floor(fireFloat) % cylCount;
+    const firePos = fireFloat - Math.floor(fireFloat);
+    const cv = cylVar[fireIdx];
+    const sharpAttack = Math.min(1, firePos / 0.055);
+    const decay = Math.exp(-firePos * (on ? 4.4 : 5.8));
+    const thump = sharpAttack * decay * cv;
+    const combustionWave = thump * (Math.sin(firePos * Math.PI * 2.5) * 0.75 + 0.55);
+
+    // 3. Exhaust airflow roar & metallic valve/header rasp
     const white = rng() * 2 - 1;
-    const grit = noiseLP(white) * (on ? rasp : rasp * 0.45) * (0.5 + 0.8 * pulse);
-    s = tanhDrive(s + grit, on ? drive : drive * 0.65);
+    const grit = noiseLP(white) * (on ? rasp * 1.45 : rasp * 0.65) * (0.45 + 1.15 * thump);
+    const raw = harm * (0.62 + (on ? 0.68 : 0.32) * thump) + combustionWave * (on ? 0.72 : 0.28) + grit;
 
-    // Exhaust / cabin body resonances
-    let body = s * 0.55;
-    for (const rf of resFilters) body += rf.bp(s) * rf.g;
-    out[i] = inside ? body * 0.82 : body;
+    // 4. Exhaust collector feedback echo + warm asymmetric tube saturation
+    const delayed = pipeBuf[pIdx];
+    const fed = raw + delayed * (on ? 0.24 : 0.14);
+    const driven = tanhDrive(fed + (on ? 0.08 * fed * fed : 0), on ? drive * 1.25 : drive * 0.78);
+    pipeBuf[pIdx] = driven * 0.85;
+    pIdx = (pIdx + 1) % pipeDelay;
+
+    // 5. Sub-bass chest punch + mid-range snarl + exhaust body formants + high-RPM metallic rasp
+    let body = driven * 0.54 + subLP(driven) * (on ? 0.78 : 0.45) + midGrowl(driven) * (on ? 0.56 : 0.30);
+    body += raspBP(driven) * (on ? (0.28 + 0.42 * rpmNorm) : 0.12);
+    for (const rf of resFilters) body += rf.bp(driven) * rf.g;
+    out[i] = inside ? body * 0.86 : body;
   }
 
-  // Interior cabin warmth filter (two-pass wrap-safe smoothing)
+  // Cabin warmth or crisp open-air tailpipe EQ (two-pass wrap-safe)
   if (inside) {
-    const fc = cfg.intCutoff ?? 1550;
+    const fc = (cfg.intCutoff ?? 1850) * 1.22;
     const lp1 = makeBiquadLP(fc, sr);
-    const lp2 = makeBiquadLP(fc * 1.25, sr);
-    for (let i = 0; i < N; i++) lp1(out[i]); // prime state for seamless wrap
+    const lp2 = makeBiquadLP(fc * 1.35, sr);
+    for (let i = 0; i < N; i++) lp1(out[i]);
     for (let i = 0; i < N; i++) out[i] = lp2(lp1(out[i]));
   } else {
-    const lp = makeBiquadLP(cfg.extCutoff ?? 5800, sr);
+    const lp = makeBiquadLP(cfg.extCutoff ?? 7800, sr);
     for (let i = 0; i < N; i++) lp(out[i]);
     for (let i = 0; i < N; i++) out[i] = lp(out[i]);
   }
 
-  // Gentle 8 ms cross-blend across wrap seam (guaranteed zero click)
-  const fade = Math.min(Math.floor(sr * 0.008), Math.floor(N / 8));
+  // Seamless 10 ms wrap blend
+  const fade = Math.min(Math.floor(sr * 0.010), Math.floor(N / 8));
   for (let i = 0; i < fade; i++) {
     const w = i / fade;
     const a = out[i];
@@ -162,7 +197,7 @@ function synthEngineLoop(cfg) {
     out[i] = b * (1 - w) + a * w;
   }
 
-  return normalize(out, on ? (inside ? 0.17 : 0.21) : (inside ? 0.12 : 0.15));
+  return normalize(out, on ? (inside ? 0.24 : 0.30) : (inside ? 0.16 : 0.21));
 }
 
 /** Synthesize a realistic exhaust pop/bang/crackle ("estralo") with fast shock front, pipe boom & metallic tail. */
@@ -604,26 +639,50 @@ const CARS = [
       liftDurationS: 0.8,
     },
   },
+  {
+    id: 'gt3-296',
+    source: 'Monzaire 3.0L 120-degree V6 twin-turbo GT3',
+    seed: 0x296_545,
+    cylinders: 6,
+    rpms: [2000, 3500, 5000, 6800, 8200],
+    orders: [
+      [1.5, 0.34, 0.38],
+      [3.0, 1.00, 0.85],
+      [4.5, 0.42, 0.24],
+      [6.0, 0.78, 0.46],
+      [9.0, 0.46, 0.22],
+      [12.0, 0.26, 0.10],
+    ],
+    bodyFreqs: [[125, 2.0, 0.54], [340, 2.4, 0.44], [1120, 2.6, 0.38]],
+    drive: 2.5,
+    rasp: 0.44,
+    bankSkew: 0.22,
+    intCutoff: 2400,
+    extCutoff: 8400,
+    turbo: true,
+    turboHz: 2350,
+    mgu: false,
+    popCount: 3,
+    popRoleGain: 0.98,
+    upshiftPop: true,
+    lift: {
+      popMinRpm: 4000,
+      crackleMinRpm: 3800,
+      downshiftPopChance: 0.78,
+      popGain: 0.68,
+      crackleGain: 0.44,
+      downshiftGain: 0.72,
+      maxBurst: 3,
+      crackleRate: 5.0,
+      liftDurationS: 1.0,
+    },
+    shift: {
+      upshiftPopGain: 0.62,
+      upshiftPopMinRpm: 5600,
+      upshiftPopMinThrottle: 0.7,
+    },
+  },
 ];
 
 for (const car of CARS) buildCarBank(car);
-
-// Write bundled car.json metadata for m3-g80
-const m3Meta = {
-  id: 'm3-g80',
-  name: 'M3 Competition (G80)',
-  class: 'Sedã esportivo',
-  procedural: true,
-  sound: 'audio/manifest.json',
-  cameras: {
-    cockpit: { pos: [0.35, 1.12, -0.05], pitchDeg: -4.0, yawDeg: 0.0, fov: 60.0 },
-    dash: { pos: [0.35, 1.06, 0.28], pitchDeg: -4.0, yawDeg: 0.0, fov: 58.0 },
-    tcam: { pos: [0.0, 1.54, -0.35], pitchDeg: -5.0, yawDeg: 0.0, fov: 58.0 },
-    bumper: { pos: [0.0, 0.54, 2.28], pitchDeg: -1.0, yawDeg: 0.0, fov: 64.0 },
-    tyre: { pos: [1.06, 0.58, 0.72], pitchDeg: -5.0, yawDeg: -2.0, fov: 62.0 },
-    shoulder: { pos: [0.12, 1.18, -0.22], pitchDeg: -5.0, yawDeg: 2.0, fov: 62.0 },
-  },
-};
-fs.mkdirSync(path.join(ROOT, 'data/cars/m3-g80'), { recursive: true });
-fs.writeFileSync(path.join(ROOT, 'data/cars/m3-g80/car.json'), JSON.stringify(m3Meta, null, 2));
-console.log('Generated all bundled audio banks and m3-g80 car.json.');
+console.log('Generated all upgraded 36kHz organic audio banks (preserving existing car.json metadata).');

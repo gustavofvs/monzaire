@@ -109,8 +109,8 @@ impl Default for Settings {
             lightbar: "revs".into(),
             volume: 0.9,
             fullscreen: true,
-            quality: 1,
-            shadow_q: 2,
+            quality: 3,
+            shadow_q: 4,
             aa: 1,
             bloom: true,
             motion_blur: true,
@@ -152,7 +152,7 @@ impl Settings {
         if let Some(v) = std::fs::read_to_string(settings_path()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
             s.apply_json(&v);
             // A named preset is read again from its definition, so a lighter Ultra reaches saved settings too
-            if (0..=3).contains(&s.quality) {
+            if (0..=4).contains(&s.quality) {
                 let q = s.quality;
                 s.set_quality(q);
             }
@@ -285,6 +285,7 @@ impl Settings {
             1 => (2, 1, true, false),
             2 => (3, 1, true, true),
             3 => (4, 1, true, true),
+            4 => (4, 2, true, true), // Cinema Ultra: 4K shadows, MSAA 4x, high bloom, 8-sample motion blur, 2x reflections
             _ => return,
         };
         self.shadow_q = sh;
@@ -895,7 +896,7 @@ fn row(item: &Item, s: &Settings) -> (String, Control) {
                 ),
                 Key::Volume => ("Volume do motor", slider(s.volume, 1.0)),
                 Key::Fullscreen => ("Tela cheia (F11)", Toggle(s.fullscreen)),
-                Key::Quality => ("Qualidade gráfica", Choice(["Baixa", "Média", "Alta", "Ultra", "Personalizada"][s.quality.clamp(0, 4) as usize].into())),
+                Key::Quality => ("Qualidade gráfica", Choice(["Baixa", "Média", "Alta", "Ultra", "Cinema Ultra", "Personalizada"][s.quality.clamp(0, 5) as usize].into())),
                 Key::Shadows => ("Sombras", Choice(["Desligadas", "Baixas", "Médias", "Altas", "Ultra"][s.shadow_q.clamp(0, 4) as usize].into())),
                 Key::Aa => ("Anti-serrilhado", Choice(["Desligado", "FXAA (leve)", "MSAA 4×"][s.aa.clamp(0, 2) as usize].into())),
                 Key::Bloom => ("Brilho das luzes", Toggle(s.bloom)),
@@ -906,7 +907,7 @@ fn row(item: &Item, s: &Settings) -> (String, Control) {
                 Key::Camera => ("Câmera inicial", Choice(camera_name(&s.camera).into())),
                 Key::Fov => ("Campo de visão", Slider((s.fov_offset + 15.0) / 35.0, format!("{:+.0}°", s.fov_offset))),
                 Key::Hud => ("Painel na tela", Toggle(s.hud)),
-                Key::HudStyle => ("Estilo do painel", Choice(match s.hud_style.as_str() { "neon" => "Moderno".into(), "f1" => "Monoposto".into(), _ => "Clássico".into() })),
+                Key::HudStyle => ("Estilo do painel", Choice(match s.hud_style.as_str() { "dark" => "Dark Fantasy".into(), "neon" => "Moderno".into(), "f1" => "Monoposto".into(), _ => "Clássico".into() })),
                 Key::Help => ("Ajuda dos controles", Toggle(s.help)),
                 Key::Units => ("Velocidade em", Choice(if s.kmh { "km/h".into() } else { "mph".into() })),
                 Key::HudMap => ("Mapa do circuito", Toggle(s.hud_map > 0)),
@@ -929,7 +930,7 @@ fn change(k: Key, s: &mut Settings, dir: i32) {
     let stepi = |v: &mut i32, lo: i32, hi: i32| *v = (*v + dir).clamp(lo, hi);
     let stepf = |v: &mut f32, step: f32, lo: f32, hi: f32| *v = (((*v + dir as f32 * step) / step).round() * step).clamp(lo, hi);
     match k {
-        Key::HudStyle => s.hud_style = match s.hud_style.as_str() { "f1" => "classic".into(), "classic" => "neon".into(), _ => "f1".into() },
+        Key::HudStyle => s.hud_style = match s.hud_style.as_str() { "f1" => "dark".into(), "dark" => "classic".into(), "classic" => "neon".into(), _ => "f1".into() },
         Key::RaceOpponents => stepi(&mut s.race_opponents, 1, 15),
         Key::RaceLaps => stepi(&mut s.race_laps, 1, 50),
         Key::RaceSkill => s.race_skill = (s.race_skill + dir * 5).clamp(0, 100),
@@ -972,30 +973,30 @@ fn change(k: Key, s: &mut Settings, dir: i32) {
         }
         Key::Volume => stepf(&mut s.volume, 0.05, 0.0, 1.0),
         Key::Fullscreen => s.fullscreen = !s.fullscreen,
-        Key::Quality => s.set_quality((s.quality.min(3) + dir).clamp(0, 3)),
+        Key::Quality => s.set_quality((s.quality.min(4) + dir).clamp(0, 4)),
         Key::Shadows => {
             stepi(&mut s.shadow_q, 0, 4);
-            s.quality = 4;
+            s.quality = 5;
         }
         Key::Aa => {
             stepi(&mut s.aa, 0, 2);
-            s.quality = 4;
+            s.quality = 5;
         }
         Key::Bloom => {
             s.bloom = !s.bloom;
-            s.quality = 4;
+            s.quality = 5;
         }
         Key::MotionBlur => {
             s.motion_blur = !s.motion_blur;
-            s.quality = 4;
+            s.quality = 5;
         }
         Key::Reflections => {
             s.reflections = !s.reflections;
-            s.quality = 4;
+            s.quality = 5;
         }
         Key::Fog => {
             s.fog = !s.fog;
-            s.quality = 4;
+            s.quality = 5;
         }
         Key::SpeedFx => s.speed_fx = !s.speed_fx,
         Key::Camera => {

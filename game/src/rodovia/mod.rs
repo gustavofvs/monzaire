@@ -32,9 +32,10 @@ pub struct RodoviaPlugin;
 impl Plugin for RodoviaPlugin {
     fn build(&self, app: &mut App) {
         let on = || in_state(AppState::Driving).and_then(resource_exists::<Costura>);
-        app.add_systems(OnEnter(AppState::Driving), (start, mundo::spawn).chain().after(crate::setup))
-            .add_systems(Update, hold_after_end.after(crate::read_input).before(crate::step_physics).run_if(on()))
-            .add_systems(Update, (simulate, spawn_cars, draw_cars, hud::update, finish, shots).chain().after(crate::sync_car).run_if(on()))
+        bevy::asset::embedded_asset!(app, "dark_dial.wesl");
+        app.add_plugins(bevy::ui_render::prelude::UiMaterialPlugin::<hud::DarkDialMaterial>::default())
+            .add_systems(OnEnter(AppState::Driving), (start, mundo::spawn).chain().after(crate::setup))
+            .add_systems(Update, (simulate, spawn_cars, draw_cars, mundo::update_fx, mundo::update_lamp_pool, hud::update, repair_on_key, shots).chain().after(crate::sync_car).run_if(on()))
             .add_systems(Update, (mundo::night, mundo::headlights).after(crate::apply_settings).run_if(in_state(AppState::Driving)));
     }
 }
@@ -272,9 +273,9 @@ pub struct Costura {
     pub night: bool,
     pub track: String,
     pub score: Score,
-    /// The spool of thread, 0..1: the run ends when it runs out
-    pub linha: f32,
-    pub ended: bool,
+    /// Progressive visual crash damage (0.0 spotless -> 1.0 wrecked); repaired instantaneously with R.
+    pub damage: f32,
+    pub pending_crash_burst: Option<Vec3>,
     pub new_record: bool,
     pub best: Best,
     pub pops: Vec<(Pop, f32)>,
@@ -318,7 +319,14 @@ fn save_best(track: &str, b: &Best) {
     let _ = std::fs::write(p, serde_json::to_string_pretty(&v).unwrap_or_default());
 }
 
-fn start(mut commands: Commands, menu: Res<crate::menu::Menu>, settings: Res<Settings>, circuit: Res<Circuit>, model: Option<Res<crate::car_model::CarModel>>) {
+fn start(
+    mut commands: Commands,
+    menu: Res<crate::menu::Menu>,
+    settings: Res<Settings>,
+    circuit: Res<Circuit>,
+    model: Option<Res<crate::car_model::CarModel>>,
+    mut dial_mats: ResMut<Assets<hud::DarkDialMaterial>>,
+) {
     if !active(&menu) {
         return;
     }
@@ -345,8 +353,8 @@ fn start(mut commands: Commands, menu: Res<crate::menu::Menu>, settings: Res<Set
         night,
         track: settings.track.clone(),
         score: Score::default(),
-        linha: 1.0,
-        ended: false,
+        damage: 0.0,
+        pending_crash_burst: None,
         new_record: false,
         best: load_best(&settings.track),
         pops: Vec::new(),
@@ -360,7 +368,7 @@ fn start(mut commands: Commands, menu: Res<crate::menu::Menu>, settings: Res<Set
         shake: 0.0,
         t: 0.0,
     });
-    hud::spawn(&mut commands);
+    hud::spawn(&mut commands, &mut dial_mats);
 }
 
 impl Costura {
@@ -372,8 +380,8 @@ impl Costura {
             }
         }
         self.score = Score::default();
-        self.linha = 1.0;
-        self.ended = false;
+        self.damage = 0.0;
+        self.pending_crash_burst = None;
         self.new_record = false;
         self.best = load_best(&self.track);
         self.pops.clear();
@@ -708,8 +716,8 @@ fn simulate(mut commands: Commands, time: Res<Time>, paused: Res<crate::menu::Pa
         place(c, &lanes, &circuit);
     }
 
-    // The contact with the player and the raspões
-    if !co.ended {
+    // The contact with the player and the raspões (always active in endless Rodovia)
+    {
         let (mp, hp) = (co.mass, co.half);
         let ip = mp * (hp.x * hp.x + hp.y * hp.y) * 4.0 / 12.0;
         let mut knock_player = (Vec2::ZERO, Vec2::ZERO, 0.0f32);
@@ -808,8 +816,8 @@ fn simulate(mut commands: Commands, time: Res<Time>, paused: Res<crate::menu::Pa
         }
     }
 
-    // The score
-    if !co.ended {
+    // Endless highway scoring (no "Fim da Linha" countdown — records save continuously!)
+    {
         let s = &mut co.score;
         let moved = co.vel.length() * dt;
         s.time += dt;
@@ -839,9 +847,7 @@ fn simulate(mut commands: Commands, time: Res<Time>, paused: Res<crate::menu::Pa
                 }
             }
         }
-        // The thread: slow costs it, a raspão gives it back; a grace at the start
-        let drain = if co.t < 8.0 && kmh < 80.0 { 0.0 } else { 1.0 / 95.0 + if kmh < 100.0 { 1.0 / 40.0 } else { 0.0 } };
-        co.linha = (co.linha - drain * dt).max(0.0);
+        let mut crashed_hard = false;
         for e in &events {
             let s = &mut co.score;
             match e {
@@ -849,9 +855,8 @@ fn simulate(mut commands: Commands, time: Res<Time>, paused: Res<crate::menu::Pa
                     s.raspoes += 1;
                     s.combo += 1;
                     s.best_combo = s.best_combo.max(s.combo);
-                    s.combo_t = 4.5;
+                    s.combo_t = 4.8;
                     s.chain += *points as f64 * s.mult() as f64;
-                    co.linha = (co.linha + 0.075).min(1.0);
                 }
                 Pop::Crash => {
                     s.crashes += 1;
@@ -860,16 +865,23 @@ fn simulate(mut commands: Commands, time: Res<Time>, paused: Res<crate::menu::Pa
                     s.combo_t = 0.0;
                     s.clean = 0.0;
                     s.next_km = 0.0;
-                    co.linha = (co.linha - 0.3).max(0.0);
+                    // Severe impact visibly wrecks the car (faster destruction at high speed!)
+                    let hit_dmg = (0.34 + (kmh / 260.0).clamp(0.0, 0.66)).clamp(0.35, 1.0);
+                    co.damage = (co.damage + hit_dmg).min(1.0);
                     co.shake = 1.0;
+                    crashed_hard = true;
                 }
                 Pop::Scrape => {
                     s.chain *= 0.5;
-                    co.linha = (co.linha - 0.04).max(0.0);
-                    co.shake = co.shake.max(0.4);
+                    co.damage = (co.damage + 0.12).min(1.0);
+                    co.shake = co.shake.max(0.45);
                 }
                 _ => {}
             }
+        }
+        if crashed_hard {
+            let fwd = car.rotation * Vec3::Z;
+            co.pending_crash_burst = Some(pos + fwd * 1.8);
         }
         for e in events {
             let e = match e {
@@ -878,8 +890,13 @@ fn simulate(mut commands: Commands, time: Res<Time>, paused: Res<crate::menu::Pa
             };
             co.pop(e);
         }
-        if co.linha <= 0.0 {
-            end_run(co);
+        let total_now = co.score.total();
+        if total_now > co.best.score {
+            co.new_record = true;
+            co.best.score = total_now;
+            co.best.combo = co.best.combo.max(co.score.best_combo);
+            co.best.clean_m = co.best.clean_m.max(co.score.best_clean);
+            save_best(&co.track, &co.best);
         }
     }
 
@@ -893,21 +910,12 @@ fn lane_lat(_c: &Circuit, car: &Car) -> f32 {
     car.lat
 }
 
-fn end_run(co: &mut Costura) {
-    if co.ended {
-        return;
+/// Repair car damage instantaneously when the player presses R (or B/Circle recover on gamepad).
+fn repair_on_key(keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut co: ResMut<Costura>) {
+    let repair = keys.just_pressed(KeyCode::KeyR) || pads.iter().any(|p| p.just_pressed(GamepadButton::East));
+    if repair && co.damage > 0.0 {
+        co.damage = 0.0;
     }
-    co.ended = true;
-    // The combo under way banks at the end
-    co.score.banked += co.score.chain;
-    co.score.chain = 0.0;
-    let score = co.score.total();
-    let mut best = co.best;
-    co.new_record = score > best.score;
-    best.score = best.score.max(score);
-    best.combo = best.combo.max(co.score.best_combo);
-    best.clean_m = best.clean_m.max(co.score.best_clean);
-    save_best(&co.track, &best);
 }
 
     /// Traffic in and out round the player: each lane kept at its density from 400 m behind to 1 km ahead
@@ -982,34 +990,16 @@ fn draw_cars(time: Res<Time>, co: Res<Costura>, mut q: Query<&mut Transform, Wit
         let Some(&idx) = map.get(&parent.parent()) else { continue };
         let c = &co.cars[idx];
         let on = match lamp {
+            mundo::Lamp::Tail => true,
             mundo::Lamp::Brake => c.braking,
             mundo::Lamp::Left => blink && ((c.signal > 0.0 && c.signal_side < 0.0) || c.hazards() || (c.change < 1.0 && c.signal_side < 0.0)),
             mundo::Lamp::Right => blink && ((c.signal > 0.0 && c.signal_side > 0.0) || c.hazards() || (c.change < 1.0 && c.signal_side > 0.0)),
-            mundo::Lamp::Head => co.night,
+            mundo::Lamp::Head => true,
         };
         let want = if on { Visibility::Inherited } else { Visibility::Hidden };
         if *vis != want {
             *vis = want;
         }
-    }
-}
-
-/// The run ended: the car rolls to a stop, Enter (or ✕) starts again
-fn hold_after_end(co: Option<Res<Costura>>, mut drive: ResMut<Drive>) {
-    if co.is_some_and(|c| c.ended) {
-        drive.controls.throttle = 0.0;
-        drive.controls.brake = 0.5;
-    }
-}
-
-fn finish(mut commands: Commands, keys: Res<ButtonInput<KeyCode>>, pads: Query<&Gamepad>, mut co: ResMut<Costura>, mut cmd: ResMut<crate::SessionCommand>) {
-    if !co.ended || co.t < 0.5 {
-        return;
-    }
-    let again = keys.just_pressed(KeyCode::Enter) || pads.iter().any(|p| p.just_pressed(GamepadButton::South));
-    if again {
-        co.restart(&mut commands);
-        *cmd = crate::SessionCommand::Restart;
     }
 }
 
@@ -1101,23 +1091,12 @@ fn shots(mut commands: Commands, mut co: ResMut<Costura>, circuit: Res<Circuit>,
             }
         }
         5 => {
-            if co.t > *mark + 1.5 {
-                end_run(&mut co);
-                *phase = 6;
-                *mark = co.t;
-            }
-        }
-        6 => {
-            if co.t > *mark + 1.2 {
-                shot(&mut commands, "resultado");
-                *phase = 7;
-                *mark = co.t;
-            }
-        }
-        _ => {
             if co.t > *mark + 1.0 {
                 exit.write(AppExit::Success);
             }
+        }
+        _ => {
+            exit.write(AppExit::Success);
         }
     }
 }

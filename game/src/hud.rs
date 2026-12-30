@@ -262,7 +262,7 @@ pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        let driving = || in_state(crate::menu::AppState::Driving).and_then(resource_exists::<Circuit>);
+        let driving = || in_state(crate::menu::AppState::Driving).and_then(resource_exists::<Circuit>).and_then(not(resource_exists::<crate::rodovia::Costura>));
         app.init_resource::<Rivals>()
             .init_resource::<Born>()
             .init_resource::<Trace>()

@@ -1,0 +1,22 @@
+Monzaire Dark Fantasy Highway ("Anel Expresso") 3D Assets
+License: CC0 1.0 Universal (Public Domain)
+Source: mint.gg Free 3D Models (https://github.com/mintdotgg/free-3d-models)
+
+Buildings & Dark Fantasy Props (data/rodovia/buildings/):
+- building_cathedral_1.glb  (Gothic Stone Cathedral, CC0)
+- building_cathedral_2.glb  (Cologne Cathedral, CC0)
+- building_cathedral_3.glb  (Milan Cathedral, CC0)
+- building_citadel.glb      (Dark Fantasy Castle, CC0)
+- building_skyscraper_1.glb (Art Deco Skyscraper, CC0)
+- building_skyscraper_2.glb (Glass Skyscraper Tower, CC0)
+- prop_aqueduct.glb         (Roman Aqueduct, CC0)
+- prop_dead_tree.glb        (Dead Leafless Tree, CC0)
+- prop_gargoyle.glb         (Stone Gargoyle Statue, CC0)
+
+Traffic Vehicles - Exterior Only (data/rodovia/traffic/):
+- traffic_sedan_1.glb       (Black Sedan Car, CC0)
+- traffic_sedan_2.glb       (Bronze Luxury Sedan, CC0)
+- traffic_hatch.glb         (Blue Hatchback Car, CC0)
+- traffic_suv.glb           (Black SUV, CC0)
+- traffic_van.glb           (Armored Security Van, CC0)
+- traffic_truck.glb         (Beverage Delivery Truck, CC0)

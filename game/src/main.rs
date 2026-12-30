@@ -232,6 +232,7 @@ fn main() {
     // `user://` reads the cars you imported; it has to exist before the asset plugin starts
     car_model::register_source(&mut app);
     track_model::register_source(&mut app);
+    rodovia::mundo::register_source(&mut app);
     let driving = in_state(AppState::Driving);
     // Paused, or still behind the loading screen: the physics waits
     let running = |p: Res<Paused>, l: Res<loading::Loading>| !p.0 && !l.on;

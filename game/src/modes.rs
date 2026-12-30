@@ -184,7 +184,7 @@ impl Timing {
             Mode::TimeAttack => "TIME ATTACK".into(),
             Mode::Career(k) => format!("CARREIRA  ·  {}", EVENTS[k].name.to_uppercase()),
             Mode::Race => "CORRIDA".into(),
-            Mode::Costura => "RODOVIA  ·  COSTURA".into(),
+            Mode::Costura => String::new(),
         }
     }
 }

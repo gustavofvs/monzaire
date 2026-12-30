@@ -78,6 +78,10 @@ pub fn bundled_tracks_dir() -> Option<PathBuf> {
     bundled_data_dir().map(|d| d.join("tracks")).filter(|d| d.is_dir())
 }
 
+pub fn bundled_rodovia_dir() -> Option<PathBuf> {
+    bundled_data_dir().map(|d| d.join("rodovia")).filter(|d| d.is_dir())
+}
+
 pub fn settings_path() -> PathBuf {
     user_data_dir().join("settings.json")
 }
